@@ -16,6 +16,7 @@ CREATE TABLE source(schema_version INTEGER, sha256 TEXT, needs_recovery INTEGER,
 CREATE TABLE journal_tx(seq INTEGER, first_jblk INTEGER, commit_time INTEGER, n_blocks INTEGER, csum_ok INTEGER);
 CREATE TABLE journal_inode_versions(ino INTEGER, seq INTEGER, jblk INTEGER, generation INTEGER, mode INTEGER, uid INTEGER, size INTEGER, mtime INTEGER, ctime INTEGER, dtime INTEGER, links INTEGER, flags INTEGER, extents_json TEXT, csum_ok INTEGER);
 CREATE TABLE journal_dirents(dir_fs_block INTEGER, dir_ino INTEGER, seq INTEGER, ino INTEGER, name TEXT, file_type INTEGER, csum_ok INTEGER);
+CREATE TABLE io_edges(source TEXT,operation TEXT,target_name TEXT,PRIMARY KEY(source,operation,target_name));
 CREATE TABLE candidates(ino INTEGER,generation INTEGER,path TEXT,engine TEXT,status TEXT,uid INTEGER,mtime INTEGER,deleted_at INTEGER,deleted_seq INTEGER,size_exact INTEGER,free_block_ratio REAL,damaged_ranges_json TEXT,content_sha256 TEXT,record_json TEXT,PRIMARY KEY(ino,generation));
 "#;
 
@@ -47,6 +48,9 @@ pub(crate) fn estimated_bytes(h: &History, rows: &[Candidate]) -> Result<u64> {
     }
     for name in &h.names {
         reserve(name.name.len())?;
+    }
+    for (source, operation, target) in &h.clues.edges {
+        reserve(source.len() + operation.len() + target.len())?;
     }
     for row in rows {
         reserve(serde_json::to_vec(row)?.len())?;
@@ -128,6 +132,10 @@ pub(crate) fn save(
                 n.csum_ok
             ])?;
         }
+        let mut edge = tx.prepare("INSERT INTO io_edges VALUES(?,?,?)")?;
+        for (source, operation, target) in &h.clues.edges {
+            edge.execute(params![source, operation, target])?;
+        }
         let mut q = tx.prepare("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
         for r in rows {
             let e = &r.event;
@@ -139,6 +147,7 @@ pub(crate) fn save(
                     crate::fs_ext::history::Engine::Journal => "journal",
                     crate::fs_ext::history::Engine::Orphan => "orphan",
                     crate::fs_ext::history::Engine::Carve => "carve",
+                    crate::fs_ext::history::Engine::Auxiliary => "auxiliary",
                 },
                 e.status,
                 e.uid,

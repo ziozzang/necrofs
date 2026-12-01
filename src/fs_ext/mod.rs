@@ -13,3 +13,6 @@ mod volume;
 
 mod carve;
 mod formats;
+
+mod auxiliary;
+mod naming;

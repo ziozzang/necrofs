@@ -78,6 +78,46 @@ pub(crate) fn escaped(bytes: &[u8]) -> String {
     label
 }
 
+/// Inspect only aligned record space after the live name. A broken chain ends that slack span.
+pub(super) fn slack(mut bytes: &[u8], typed: bool, max_ino: u32) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    while bytes.len() >= DE_NAME {
+        let Some((_, length, n)) = shape(bytes, typed) else {
+            break;
+        };
+        let mut tail = &bytes[(DE_NAME + n).next_multiple_of(4)..length];
+        while let Some((ino, span, n)) = shape(tail, typed) {
+            let name = &tail[DE_NAME..DE_NAME + n];
+            if ino == 0
+                || ino > max_ino
+                || name.is_empty()
+                || name.contains(&0)
+                || name.contains(&b'/')
+                || name == b"."
+                || name == b".."
+            {
+                break;
+            }
+            out.push((ino, escaped(name)));
+            tail = &tail[span..];
+        }
+        bytes = &bytes[length..];
+    }
+    out
+}
+
+fn shape(bytes: &[u8], typed: bool) -> Option<(u32, usize, usize)> {
+    let ino = le32(bytes, DE_INODE).ok()?;
+    let length = usize::from(le16(bytes, DE_RECORD).ok()?);
+    let n = if typed {
+        usize::from(*bytes.get(DE_NAME_LEN)?)
+    } else {
+        usize::from(le16(bytes, DE_NAME_LEN).ok()?)
+    };
+    (length >= DE_NAME + n && length.is_multiple_of(4) && length <= bytes.len())
+        .then_some((ino, length, n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -57,6 +57,7 @@ pub(crate) enum Engine {
     Journal,
     Orphan,
     Carve,
+    Auxiliary,
 }
 
 #[derive(Clone, Serialize, serde::Deserialize)]
@@ -69,6 +70,12 @@ pub(crate) struct OrphanMap {
 #[derive(Clone, Serialize, serde::Deserialize)]
 pub(crate) struct Evidence {
     pub engine: Engine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub name_hypotheses: Vec<super::naming::Hypothesis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orphan_map: Option<OrphanMap>,
     #[serde(default)]
@@ -129,12 +136,18 @@ pub(crate) struct History {
     pub versions: Vec<Version>,
     pub names: Vec<Name>,
     pub events: Vec<Event>,
+    pub clues: super::naming::Clues,
 }
 fn size(b: &[u8]) -> Result<u64> {
     Ok((u64::from(le32(b, I_SIZE_HI)?) << 32) | u64::from(le32(b, I_SIZE_LO)?))
 }
 
-fn current_dirs(vol: &mut Volume<'_>) -> Result<(BTreeMap<u32, String>, BTreeMap<u64, u32>)> {
+fn current_dirs(
+    vol: &mut Volume<'_>,
+    clues: &mut super::naming::Clues,
+    scan_names: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(BTreeMap<u32, String>, BTreeMap<u64, u32>)> {
     let mut paths = BTreeMap::new();
     let mut owners = BTreeMap::new();
     let mut queue = VecDeque::from([(2u32, String::new())]);
@@ -150,13 +163,38 @@ fn current_dirs(vol: &mut Volume<'_>) -> Result<(BTreeMap<u32, String>, BTreeMap
             for n in r.physical..r.physical + r.length {
                 owners.insert(n, ino);
                 let bytes = vol.block(n)?;
+                if scan_names {
+                    for (child, name) in
+                        dirent::slack(&bytes, vol.fs.incompat & 2 != 0, vol.fs.inodes)
+                    {
+                        clues.slack.entry(child).or_default().insert(name);
+                    }
+                }
                 for (child, name, _) in dirent::typed_entries(
                     &bytes,
                     vol.fs.block_size,
                     vol.fs.incompat & 2 != 0,
                     vol.fs.inodes,
                 )? {
-                    if le16(&vol.inode(child)?, I_MODE)? & 0xf000 == 0x4000 {
+                    let record = vol.inode(child)?;
+                    let mode = le16(&record, I_MODE)? & 0xf000;
+                    if scan_names && mode == 0x8000 && super::naming::interesting(&name) {
+                        let flags = le32(&record, I_FLAGS)?;
+                        let size = size(&record)?;
+                        if flags & (0x10000000 | 0x800 | 4) == 0 && size <= 65536 && size > 0 {
+                            let runs = match mapping::runs(vol, &record, size, flags) {
+                                Ok(runs) => runs,
+                                Err(crate::error::Error::Invalid(_)) => {
+                                    warnings.push(format!("UNREADABLE_NAME_TRACE {child}"));
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            };
+                            let bytes = super::naming::sample(vol, &runs, size, true)?;
+                            clues.trace(&format!("{path}/{name}"), &bytes, size);
+                        }
+                    }
+                    if mode == 0x4000 {
                         queue.push_back((child, format!("{path}/{name}")))
                     }
                 }
@@ -383,6 +421,10 @@ fn events(
             .map(|n| n.order + 1)
             .max()
             .unwrap_or(0);
+        let first_known = vs
+            .iter()
+            .find(|v| v.trusted && v.links > 0 && v.order >= birth);
+        let mut name_hypotheses = Vec::new();
         let mut paths = Vec::new();
         for n in names
             .iter()
@@ -399,6 +441,13 @@ fn events(
             ) {
                 let path = format!("{parent}/{}", n.name);
                 if !paths.contains(&path) {
+                    let matched = first_known.is_some_and(|v| v.order <= n.order);
+                    name_hypotheses.push(super::naming::Hypothesis::new(
+                        &n.name,
+                        if matched { 1 } else { 2 },
+                        if matched { 0.98 } else { 0.85 },
+                        &path,
+                    ));
                     paths.push(path)
                 }
             }
@@ -439,6 +488,9 @@ fn events(
             uid: Some(v.uid),
             evidence: Evidence {
                 engine: Engine::Journal,
+                git_oid: None,
+                name_hypotheses,
+                duplicate_group: None,
                 orphan_map: None,
                 confidence: "EXACT_EXTENT".into(),
                 size_known: true,
@@ -465,6 +517,15 @@ fn events(
 
 /// Read historical metadata and resolve candidates without modifying source blocks.
 pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History> {
+    read_with_names(reader, fs, false)
+}
+
+/// Optionally collect name clues while visiting the replayed directory tree for a scan.
+pub(crate) fn read_with_names(
+    reader: &mut BlockReader,
+    fs: &Superblock,
+    scan_names: bool,
+) -> Result<History> {
     let mut vol = Volume::bootstrap(reader, fs)?;
     let mut journal = if fs.compat & 4 == 0 && !fs.needs_recovery {
         Journal::absent()
@@ -488,7 +549,9 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
         bitmaps.insert(g.block_bitmap, "block_bitmap");
         bitmaps.insert(g.inode_bitmap, "inode_bitmap");
     }
-    let (current, owners) = current_dirs(&mut vol)?;
+    let mut clues = super::naming::Clues::default();
+    let mut warnings = Vec::new();
+    let (current, owners) = current_dirs(&mut vol, &mut clues, scan_names, &mut warnings)?;
     let mut copies = Copies::new();
     for (order, tx) in journal
         .transactions
@@ -505,7 +568,6 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
             }
         }
     }
-    let mut warnings = Vec::new();
     let versions = versions(&mut vol, &journal, &tables, &copies, &mut warnings)?;
     let mut names = Vec::new();
     let itable_len = (u64::from(fs.inodes_per_group) * u64::from(fs.inode_size))
@@ -622,6 +684,7 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
         journal.note_read_error();
     }
     Ok(History {
+        clues,
         replayed_blocks,
         journal,
         versions,

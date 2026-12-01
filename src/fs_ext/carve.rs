@@ -182,6 +182,7 @@ struct Discovery<'a, 'b> {
     probe_bytes: u64,
     deadline: Instant,
     warnings: BTreeSet<&'static str>,
+    clues: &'a mut super::naming::Clues,
 }
 impl Discovery<'_, '_> {
     fn stopped(&mut self) -> bool {
@@ -208,7 +209,7 @@ impl Discovery<'_, '_> {
         if self.stopped() {
             return Ok(false);
         }
-        let engine = if orphan_map.is_some() {
+        let mut engine = if orphan_map.is_some() {
             Engine::Orphan
         } else {
             Engine::Carve
@@ -225,6 +226,7 @@ impl Discovery<'_, '_> {
         let bs = u64::from(vol.fs.block_size);
         let capacity = map.last().map_or(0, |r| (r.logical + r.length) * bs);
         let readable_header = !first_run.unwritten && !vol.block_allocated(first)?;
+        let mut blob = None;
         let a = if !readable_header || orphan_map.as_ref().is_some_and(|m| m.logical_start != 0) {
             None // Reallocated data and interior leaves cannot supply a file header.
         } else {
@@ -235,19 +237,47 @@ impl Discovery<'_, '_> {
                 owned = vol.block(first)?;
                 &owned
             };
-            formats::analyze(start, capacity, cross_block, |at, n| {
-                if self.probe_bytes < n as u64 {
-                    self.probe_bytes = 0;
-                    return Ok(Vec::new());
-                }
-                self.probe_bytes -= n as u64;
-                if let Ok(begin) = usize::try_from(at)
-                    && let Some(slice) = begin.checked_add(n).and_then(|end| start.get(begin..end))
-                {
-                    return Ok(slice.to_vec());
-                }
-                prefix(vol, &self.used, &map, at, n)
-            })?
+            if engine == Engine::Carve && matches!(start.get(..2), Some([0x78, 0x01 | 0x9c | 0xda]))
+            {
+                let mut at = 0;
+                blob = super::auxiliary::blob(|| {
+                    let chunk = prefix(vol, &self.used, &map, at, bs as usize)?;
+                    at += chunk.len() as u64;
+                    Ok(chunk)
+                })?;
+            }
+            if let Some(b) = &blob {
+                engine = Engine::Auxiliary;
+                Some(Analysis {
+                    ext: "blob",
+                    size: Some(b.payload.len() as u64),
+                    complete: true,
+                    variables: Vec::new(),
+                })
+            } else if engine == Engine::Carve && start.starts_with(b"b0VIM") {
+                engine = Engine::Auxiliary;
+                Some(Analysis {
+                    ext: "swp",
+                    size: Some(bs),
+                    complete: false,
+                    variables: Vec::new(),
+                })
+            } else {
+                formats::analyze(start, capacity, cross_block, |at, n| {
+                    if self.probe_bytes < n as u64 {
+                        self.probe_bytes = 0;
+                        return Ok(Vec::new());
+                    }
+                    self.probe_bytes -= n as u64;
+                    if let Ok(begin) = usize::try_from(at)
+                        && let Some(slice) =
+                            begin.checked_add(n).and_then(|end| start.get(begin..end))
+                    {
+                        return Ok(slice.to_vec());
+                    }
+                    prefix(vol, &self.used, &map, at, n)
+                })?
+            }
         };
         if self.stopped() {
             return Ok(false);
@@ -272,8 +302,8 @@ impl Discovery<'_, '_> {
         } else {
             bs
         });
-        if size == 0
-            || size > capacity
+        if (size == 0 && blob.is_none())
+            || blob.as_ref().map_or(size, |b| b.compressed) > capacity
             || size > vol.fs.block_count * bs
             || size.div_ceil(bs) > 1u64 << 32
         {
@@ -283,7 +313,7 @@ impl Discovery<'_, '_> {
             self.warnings.insert("inferred output size limit");
             return Ok(false);
         }
-        let blocks = size.div_ceil(bs);
+        let blocks = blob.as_ref().map_or(size, |b| b.compressed).div_ceil(bs);
         let mut runs = Vec::new();
         for r in map {
             if r.logical >= blocks {
@@ -317,7 +347,7 @@ impl Discovery<'_, '_> {
                 .into(),
             );
         }
-        if engine == Engine::Carve || infer_direct {
+        if engine != Engine::Orphan || infer_direct {
             flags.push("CONTIG_ASSUMED".into())
         }
         let name = format!("block-{first}.{}", a.ext);
@@ -340,6 +370,9 @@ impl Discovery<'_, '_> {
             trusted: false,
             evidence: Evidence {
                 engine,
+                git_oid: blob.map(|b| b.oid),
+                name_hypotheses: Vec::new(),
+                duplicate_group: None,
                 confidence: confidence.into(),
                 orphan_map,
                 flags,
@@ -435,6 +468,7 @@ impl Discovery<'_, '_> {
                         self.orphan(addr, block, None)?;
                     }
                 } else {
+                    self.clues.pyc_block(addr, block);
                     // An HDF5 user block may be all zero, including on 1 KiB Ext.
                     let cross = bs <= 2048 && block.starts_with(formats::HDF);
                     if cross {
@@ -486,6 +520,7 @@ impl Recovery<'_> {
         &mut self,
         j: &Journal,
         rows: &mut Vec<Candidate>,
+        clues: &mut super::naming::Clues,
     ) -> Result<Vec<String>> {
         if self.0.fs.groups > 65536 {
             return Ok(vec!["Inference incomplete: metadata group limit".into()]);
@@ -507,6 +542,7 @@ impl Recovery<'_> {
             probe_bytes: OUTPUT_BYTES,
             deadline: Instant::now() + Duration::from_secs(180),
             warnings: BTreeSet::new(),
+            clues,
         };
         for tx in j.transactions.iter().rev().filter(|t| t.committed) {
             for c in tx.copies.iter().rev().filter(|c| {
@@ -554,6 +590,7 @@ mod tests {
         let mut scan = Discovery {
             recovery: &mut recovery,
             rows: &mut rows,
+            clues: &mut Default::default(),
             used: Claimed::default(),
             remaining: OUTPUT_BYTES,
             slots: MAX_CANDIDATES,

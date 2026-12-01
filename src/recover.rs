@@ -70,14 +70,15 @@ impl Evidence {
             let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
             return Ok((digest, view, plan));
         }
-        let mut h = history::read(&mut self.reader, &self.fs)?;
+        let mut h = history::read_with_names(&mut self.reader, &self.fs, true)?;
         let mut r = Recovery::new(&mut self.reader, &self.fs, &h.journal)?;
         let mut rows = std::mem::take(&mut h.events)
             .into_iter()
             .map(|e| r.stream(e, &mut io::sink()))
             .collect::<Result<Vec<_>>>()?;
-        let warnings = r.discover(&h.journal, &mut rows)?;
+        let warnings = r.discover(&h.journal, &mut rows, &mut h.clues)?;
         h.journal.warnings.extend(warnings);
+        r.infer_names(&mut h.clues, &mut rows)?;
         if self.digest()? != digest {
             return Err(Error::Invalid("source changed during scan".into()));
         }
@@ -190,6 +191,8 @@ fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Res
         let mut suffix = name.to_owned();
         if let (Some(ino), Some(generation)) = (c.event.ino, c.event.generation) {
             suffix.push(format!(".inode-{ino}-{generation}"));
+        } else if let Some(run) = c.event.runs.first() {
+            suffix.push(format!(".block-{}", run.physical));
         } else {
             suffix.push(".inferred");
         }

@@ -281,4 +281,37 @@ cargo test --locked --no-fail-fast (exit 0)
 test inference_limits_preserve_catalog_and_dump ... ok
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.45s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s
+
+## Stage 6 plan
+
+1. Freeze an overwrite on a private fixture and compare its prior bytes with the independent before-image oracle.
+2. Measure exact basenames by original digest on the existing expired-journal corpus.
+3. Test supporting objects and ranked naming evidence before implementation.
+4. Preserve raw provenance, partial output and source hashes through catalog reopen and dump.
+5. Run format, lint, full tests and record measurements and limits.
+
+### Stage 6 evidence
+
+| Gate | Observation |
+|---|---|
+| S3 name inference | All 9 output payloads matched the independent pre-deletion SHA-256 values. Exact original basename accuracy was 0/9 (0%). For the four small scripts it was 0/4. Two MAT files received the shared variable name `signal.mat`; both proposals were wrong. Seven files retained offset names. No file was reported as verified. |
+| S5 overwrite | Shell redirection replaced the live `/study/analyze.py` with a one-line script on a private kernel-mounted fixture. After detaching the loop, scan and dump recovered the original path and all 7,040 prior bytes by their before-image digest. The manifest reports `PREV_VERSION`, `ok=false`. |
+| Supporting traces | An independently generated image produced a Git payload identical to a carved script, with the expected object ID and duplicate group. A multi-block blob and an empty blob matched; invalid length and truncated zlib streams produced no objects. The Vim signature yielded a header fragment. Python cache, shell history, MATLAB autosave, internal declaration and script references supplied ranked names. SQLite retained read, write and invocation edges. |
+| Source protection | Read-only image hashes matched across scans and dumps. A separate 2 KiB-block holdout recovered the original UTF-8 path and 18,699 matching bytes. The syscall trace showed the image opened with O_RDONLY. Both private fixture loops were released. |
+
+Before implementation the S5 comparison already passed. The S3 gate failed on the missing name hypotheses, and the separate trace gate found only one copy of the script instead of two. The fixed stage 5 image, its expectations and all prior tests were retained.
+
+D29 and D30 record Git decoding limits, the confidence rules and catalog compatibility. The small S3 corpus measures the ambiguity of these particular files. Its four scripts contain repeated commands without filenames. A variable declaration alone suggested the same incorrect basename for two different files.
+
+Final checks used a canonical temporary directory under the work folder. An intermediate run with a literal `..` in TMPDIR failed the synthetic mount-parent test, which constructs its own mount path from TMPDIR. The canonical-path rerun passed the unchanged test and the full suite.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+cargo test --locked --no-fail-fast (exit 0; 60 passed, 0 failed, 0 ignored)
+S5: old bytes and name match; replacement is live
+S3 exact basenames 0/9
+S3 code basenames 0/4, 2 non-fallback proposals across recovered content
+scripts/test_unit_devices.sh: test result: ok. 39 passed; 0 failed; 0 ignored
+gitleaks protect --staged --redact: no leaks found
 ```

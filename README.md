@@ -14,7 +14,7 @@ necrofs scan --source copy.img --catalog /recovery/case.sqlite --json
 necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /recovery/output
 ```
 
-When the journal no longer identifies a file, scan also examines orphan maps and unclaimed free blocks. Look under `files_partial/recovered/` for these low-confidence, offset-named candidates. [Recovery engines](docs/agent/engines.md)
+When the journal no longer identifies a file, scan also examines orphan maps and unclaimed free blocks. Look under `files_partial/recovered/` for these low-confidence candidates. The manifest records the evidence for suggested names and identifies copies extracted from loose Git objects. [Recovery engines](docs/agent/engines.md)
 
 See `manifest.json` for each file’s status, damaged byte ranges and SHA-256. An independent original hash is the strongest check of recovered content.
 

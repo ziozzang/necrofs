@@ -63,6 +63,43 @@ impl<'a> Recovery<'a> {
                 .filter(|n| *n <= 1u64 << 32)
                 .ok_or_else(|| invalid("candidate map overflow"))?;
         }
+        if let Some(oid) = &event.evidence.git_oid {
+            let [run] = event.runs.as_slice() else {
+                return Err(invalid("invalid loose object mapping"));
+            };
+            if event.evidence.engine != Engine::Auxiliary
+                || run.unwritten
+                || run.logical != 0
+                || run.length > (super::auxiliary::MAX_OBJECT as u64).div_ceil(bs)
+            {
+                return Err(invalid("invalid loose object evidence"));
+            }
+            let mut blocks = run.physical..run.physical + run.length;
+            let blob = super::auxiliary::blob(|| {
+                let Some(n) = blocks.next() else {
+                    return Ok(Vec::new());
+                };
+                if vol.block_allocated(n)? {
+                    return Ok(Vec::new());
+                }
+                vol.block(n)
+            })?
+            .ok_or_else(|| invalid("invalid loose object"))?;
+            if &blob.oid != oid
+                || blob.payload.len() as u64 != event.size
+                || blob.compressed.div_ceil(bs) != run.length
+            {
+                return Err(invalid("loose object changed"));
+            }
+            out.write_all(&blob.payload)?;
+            event.status = "UNVERIFIED".into();
+            return Ok(Candidate {
+                event,
+                free_block_ratio: 1.0,
+                damaged_ranges: Vec::new(),
+                content_sha256: format!("{:x}", Sha256::digest(&blob.payload)),
+            });
+        }
         let mut hash = Sha256::new();
         let mut content = (event.evidence.engine == Engine::Journal)
             .then(|| super::content::ContentCheck::new(&event.name));
