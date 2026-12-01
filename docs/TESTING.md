@@ -1,0 +1,88 @@
+# necrofs v0.2 — TESTING
+
+## 7. Test strategy
+
+Separate privileged image creation from ordinary validation. Once kernel-deleted images are committed, ordinary tests read regular files without root. v0.1's per-run mount and losetup requirements prevented local/sandbox runs, and scanning a live mount prevented meaningful immutability checks.
+
+### 7.1 Four layers
+
+| Layer | Contents | Privilege and cadence |
+|---|---|---|
+| L0 | Byte-array parsers, synthetic journal, filters and names | Unprivileged, every commit |
+| L1 | Compare kernel-deleted .img.zst with expected.json | Unprivileged, every commit |
+| L2 | Compare parser against dumpe2fs/debugfs on regular files | Unprivileged, every commit |
+| L3 | Create filesystem, mount, delete, recover | Root, CI/manual |
+
+### 7.2 Create fixed images once
+
+scripts/make_fixtures.sh performs the following sequence, tested in a privileged kernel 6.18 container in the review.
+
+1. Create image with truncate and mkfs.
+2. Loop-mount, create files, sync.
+3. Unmount. Record each file's SHA-256, inode and debugfs stat extents before deletion.
+4. Remount, delete according to scenario, sync and unmount.
+5. Compress with zstd -19 and store with expected.json in tests/fixtures/images/.
+
+Use compressible pattern data such as np.arange and repeated text. Avoid random bytes. Default to 64 MiB and target 1–2 MB compressed.
+
+Local sudo is simplest. A privileged Docker/Podman container uses the host kernel. CI runners can generate downloadable artifacts. Unprivileged guestfish uses a QEMU appliance kernel but was unverified in the review. QEMU with a minimal guest allows pre-5.13 kernels. fuse2fs does not reproduce kernel journal deletion. debugfs -w rm leaves unrealistic extents. Neither is a fixture producer. Check guestfish availability in stage 0, since Ubuntu sometimes restricts /boot/vmlinuz-*.
+
+```bash
+guestfish --rw -a fx.img <<'EOF'
+run
+mount /dev/sda /
+mkdir-p /foo/bar
+upload analyze.py /foo/bar/analyze.py
+sync
+umount-all
+mount /dev/sda /
+rm /foo/bar/analyze.py
+umount-all
+EOF
+```
+
+### 7.3 Matrix
+
+Generate S1 for each variant and use default ext4 for other scenarios.
+
+| Variant | mkfs | Coverage |
+|---|---|---|
+| F1 | mkfs.ext4 | 4 KiB, 256-byte inodes, 64-bit descriptors and 16-byte journal tags |
+| F2 | mkfs.ext4 -b 1024 -I 128 | 1 KiB, first_data_block=1 and BGDT location |
+| F3 | mkfs.ext4 -O ^64bit,^metadata_csum | 32-byte descriptors and tags without checksums |
+| F4 | mkfs.ext3 | Indirect maps and eight-byte tags |
+
+e2fsprogs 1.47.0 produced 4 KiB blocks and 256-byte inodes even on a 128 MiB image in the experiment. Request 1 KiB explicitly for F2.
+
+| Scenario | Procedure and expected result |
+|---|---|
+| S1 | Create, sync, delete, unmount. Every name and SHA-256 matches, VERIFIED. |
+| S2 | Reallocate some deleted blocks. PARTIAL with exact damaged ranges and zero ok claims for those files. |
+| S3 | Cycle journal via tens of thousands of touches. Zero journal hits, recover small scripts by carving with fallback names. |
+| S4 | Copy mounted image just after deletion. Detect needs_recovery and obtain S1 results through overlay. |
+| S5 | Overwrite with >. Recover prior content as PREV_VERSION. |
+| S6 | rm -r foo. Reconstruct foo/bar/... paths. |
+| S7 | Alternate writes to two files to make ≥5 fragments. Recover a depth-1 file using journal leaf copies. |
+| S8 | Create another file after deletion in the same directory. Distinguish generations and avoid mistaking it for the old inode. |
+
+Use Python, R, shell and MATLAB .m scripts, small and approximately 2 MB .npy, MAT v5 compressed and uncompressed, and v7.3 with a 512-byte h5py user block.
+
+### 7.4 L2 oracles
+
+Store before.img as a rootless reference. Compare inspect JSON block size, group count, descriptor size and feature flags with dumpe2fs -h. Compare live inode maps, size and times with debugfs stat <ino> on before.img. Use debugfs testb <blk> <n> for allocation. Compare journal location/features to stat <8> and dumpe2fs journal fields. Use expected.json pre-deletion stat for recovered maps. A clean journal returned no logdump entries, so logdump is not a journal recovery oracle.
+
+### 7.5 L0 synthetic journals and robustness
+
+Construct all three tag layouts, escaped blocks, wrapped transactions, missing commits and checksum mismatches. Corrupt rec_len=0, self-referential extent index, eh_entries > eh_max and out-of-bounds block pointers must produce errors without loops or panic. Run 100 random fixture block flips with proptest and require zero panics. Add cargo fuzz entry points for each parser, running each for 60 seconds in CI.
+
+### 7.6 Safety
+
+L1 images have mode 0444. Compare SHA-256 before and after each test. A target, catalog or log on the source volume must each return 20. For L3 use a block-device source and a target inside its mount and require 20. This exercises st_rdev from §4.1.
+
+### 7.7 Acceptance
+
+Zero false successes across all scenarios. One ok file with incorrect hash fails. For S1, S4 and S6 (F1–F4) every name and SHA-256 must match. For S2 match status and damage ranges. For S3 match content for ≥90% of scripts up to three blocks. All source hashes stay unchanged. Scan a sparse 10 GiB image within five minutes.
+
+### 7.8 Rehearsal
+
+Before using evidence, reproduce deletion on another machine with the same distro, kernel and comparable files. Check recovery to catch kernel differences outside the fixed fixtures.

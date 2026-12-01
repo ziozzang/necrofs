@@ -1,0 +1,171 @@
+# necrofs v0.2 — SPEC
+
+## 4. Corrections to v0.1
+
+These corrections take precedence. Experimental observations, documented values and values recalled from memory have different evidence levels. Confirm recalled values against fixtures.
+
+### 4.1 Safety
+
+- A block node's st_dev identifies devtmpfs. Compare its st_rdev with the output's st_dev (recalled, requires L3).
+- Treat a regular file with ext magic 0xEF53 at 0x438 as ImageFile. Scanning its host disk would select the wrong source.
+- Apply the target guard to catalog, WAL, logs and plugin workspace. A violation exits 20. The default relative necrofs_catalog.sqlite could otherwise write to the source.
+- Refuse rw-mounted sources with exit 22 by default. Only explicit --force-live permits a human to proceed. Label the output LIVE_SOURCE.
+- On EIO, zero-fill the affected range, record it in bad_ranges and continue.
+
+### 4.2 Ext structures
+
+- s_desc_size is the u16 at 0xFE. Without 64BIT use 32 regardless of the field. The experiment found 64 at 0xFE and s_flags=1 at 0x160.
+- Group count is ceil((total_blocks − first_data_block) / blocks_per_group).
+- A deleted on-disk inode supplies its number, dtime and uid. Use historical maps for its contents.
+- At depth ≥1 each 12-byte ext4_extent_idx has ei_block u32, ei_leaf_lo u32, ei_leaf_hi u16 and a spare u16. Child blocks begin with the same 12-byte header.
+- Inode offsets are uid 0x02, atime 0x08, ctime 0x0C, mtime 0x10, dtime 0x14, links_count 0x1A and flags 0x20. EXTENTS is 0x80000 and INLINE_DATA 0x10000000.
+- Keep slack scanning as supporting evidence for older kernels. Since 5.13 deletion clears the entry.
+- Skip the 12-byte metadata_csum directory tail (ino 0, rec_len 12, type 0xDE) and dx_root/dx_node index structures. A type filter of 1 or 2 is insufficient.
+
+Descriptor offsets and deletion behavior were observed. Confirm the group formula, index and inode layouts, and directory-tail rules with fixtures.
+
+### 4.3 JBD2
+
+Flags are ESCAPE 1, SAME_UUID 2, DELETED 4 and LAST_TAG 8 (kernel documentation). Select tag format from the journal incompat word at 0x28 (§6.2, documentation and experiment). Scan blocks 1 through the end regardless of s_start or s_sequence (experiment). There is no designated directory region. Validate directory structure (§6.2).
+
+### 4.4 Format analyzers
+
+- MAT v5 bytes 126..128 are IM for little endian and MI for big endian. Little-endian bytes at 124..128 are 00 01 49 4D (experiment).
+- A nonzero upper half of the first u32 denotes a small element. Its lower half is the type, upper half is the byte count, and the next four bytes hold data (recalled).
+- miCOMPRESSED (15) contains its variable name inside zlib. Add flate2, inflate only the first 4 KiB of output to inspect the inner miMATRIX name, and sum compressed nbytes for file length. The experiment gave 128+8+1358=1494.
+- A MATLAB 7.3 MAT-file header plus an HDF5 signature at +512 identifies v7.3. Search offsets 0, 512, 1024 and 2048 for standalone HDF5 (documented, needs fixture).
+- For eight-byte offsets, proposed HDF5 EOF locations are v0 0x28, v1 0x2C and v2/v3 0x1C. Proposed length is base address + EOF address (recalled, verify).
+- Object dtype O and structured list descriptors in NumPy have size_known=false. Classify exact recovery only with journal extents.
+- Include bytes before the first NUL in the last text block. End normally only when the remainder of that block is all zero.
+
+### 4.5 CLI
+
+Provide --no-preserve-tree and --no-verify-hash for default-on features. When dump lacks a catalog, scan first. Integration tests use unmounted image files as sources.
+
+## 5. Five recovery engines and evidence fusion
+
+Run engines in confidence order. Merge candidates pointing at the same physical blocks. Later engines do not claim blocks already accounted for.
+
+| Order | Input and output | Confidence |
+|---|---|---|
+| A, journal inode history | Inode-table copies yield pre-deletion extents, size, times and uid | EXACT_EXTENT |
+| B, journal directory history | Directory copies yield inode, name and parent | Tier 1 name |
+| C, orphan maps | Free-space or journal extent leaves (0xF30A) and ext3 indirect blocks yield block maps without inodes | MAPPED_ORPHAN |
+| D, bitmap-aware carving | Unclaimed free blocks yield NumPy, MAT, HDF5 signatures or text candidates | HIGH_STRUCTURAL or HEURISTIC |
+| E, supporting traces | Git objects, Vim swaps, pyc and shell history supply copies or name clues | Depends on trace |
+
+Resolve and guard the source, parse superblock and group descriptors, then index the whole journal by transaction and block. For needs_recovery, overlay the latest committed copies in memory only. Build the current bitmap, live tree and block-to-owner map. Run A and B and join names, then C–E. Check current allocation for every candidate block and first-block consistency with the extension. Combine name evidence and record the catalog.
+
+VERIFIED requires all blocks free and matching content. PARTIAL means some blocks were reallocated. UNVERIFIED means evidence is insufficient. TRIMMED_SUSPECT means all blocks are zero. Dump partial candidates with damaged byte ranges in the manifest. Never report ok for potentially incorrect contents.
+
+## 6. Module specifications
+
+This chapter overrides v0.1 and chapter 4 in case of conflict.
+
+### 6.1 Safety layer
+
+Recognize BlockDevice, ImageFile and MountedPath, preferring an image, then an unmounted device, then a mounted path. BlockReader is the sole source I/O boundary. Open O_RDONLY | O_CLOEXEC. Route target, catalog, WAL, log and plugin workspace through guard::assert_not_on_source(). For an image, detect output on a loop mount of that image. Read sequentially in 1–4 MiB chunks where possible. Inspect reports rw mounts, needs_recovery, discard capability, fast_commit, inline_data, bigalloc, meta_bg, external journal and encryption.
+
+### 6.2 Journal engine (fs_ext/jbd2.rs and journal/)
+
+This is the main determinant of recovery rate. Locate it using inode 8's extent map, then the superblock s_jnl_blocks backup (17 u32 at 0x10C, confirm with fixture), then contiguous runs of block-leading 0xC03B3998 magic.
+
+| Journal superblock, big endian | Meaning |
+|---|---|
+| 0x0C s_blocksize | Block size |
+| 0x10 s_maxlen | Total blocks |
+| 0x14 s_first | First log block |
+| 0x18 s_sequence | Next expected transaction |
+| 0x1C s_start | Start, zero if clean |
+| 0x28 s_feature_incompat | REVOKE 1, 64BIT 2, ASYNC_COMMIT 4, CSUM_V2 8, CSUM_V3 0x10, FAST_COMMIT 0x20 |
+| 0x30 s_uuid | 16-byte checksum seed input |
+
+V3 tags use four big-endian u32 fields (block number, flags, high block number, checksum). Other 64BIT tags use u32 block number, u16 checksum, u16 flags and u32 high block number (12 bytes). Without either feature omit the high word (8 bytes). Unless SAME_UUID, skip a 16-byte UUID after the tag, usually only after the first tag. Stop at LAST_TAG. Exclude the four-byte descriptor checksum tail for V2/V3. Restore the magic at the start of escaped data blocks. Default ext4 in the experiment had incompat 0x13 and 16-byte tags, ext3 had 8-byte tags.
+
+Scan every journal block after its superblock. Decode magic, type and sequence. At a descriptor (type 1), associate its next N data blocks with tag home addresses, wrapping at the end to s_first. At a commit (type 2) record the u64 h_commit_sec at 0x30. Record revoke (type 5) count at 0x0C and block list. Apply revokes only to virtual replay, preserving historical versions. Classify unattached plausible inode tables and directories with unknown seq.
+
+An old descriptor can point at data overwritten by a later transaction. For V2/V3, proposed CRC32C seed is crc32c(~0, uuid), followed by big-endian sequence and block content. Compare the full V3 checksum or the lower 16 bits for V2. Add crc32c and validate all fixture copies. Without checksums require a matching commit and no intervening header with a different sequence. Keep failed copies as csum_ok=0 with lower priority.
+
+| Classification | Test and action |
+|---|---|
+| Inode table | Home block belongs to a group's inode table. Index every inode. Number = group × inodes_per_group + (block − table_start) × (block_size / inode_size) + slot + 1. |
+| Bitmap | Match a block or inode bitmap in the BGDT and save allocation history. |
+| Directory | A chain fills the block exactly. Each rec_len is divisible by 4 and ≥8+name_len. Check inode range. Save inode, name and type. An initial dot entry identifies the owner. |
+| Extent | Magic 0xF30A, eh_max=(block_size−12)/12. Store entries for C. |
+| Ext3 indirect | An array of u32 pointers. Nonzero values are in range and mostly increase. Store the list. |
+| Other | Keep home address and bytes, which might be file data from data=journal. |
+
+Sort inode versions by seq and journal position. Separate generations at inode offset 0x64. Use the most recent regular-file version with a nonempty map. Exclude a live same-generation inode with positive link count and identical extents. A changed map may yield a PREV_VERSION. Record dtime from the cleared version and commit time from its transaction.
+
+At depth ≥1 seek leaves in journal copies, orphan leaves, then current disk. If unavailable, mark EXTENT_TREE_INCOMPLETE and recover known ranges. Unwritten extents (ee_len > 32768) and holes read as zeros. Trim output to i_size. For bigalloc, allocation units are clusters. Detect and warn, with parsing deferred.
+
+Find directory entries within the inode's creation-to-deletion sequence interval. Determine directory ownership from the live and historical block-to-inode maps. Resolve parents through the live tree, then historical directories for deleted parents. Retain all hard-link and rename evidence, choosing the latest name.
+
+FAST_COMMIT incompat 0x20 places a TLV log in the final s_num_fc_blocks (0x54) blocks. It is normally disabled by mkfs. Detect and warn in v0.2. Parsing is deferred.
+
+### 6.3 Timeline output
+
+journal --source S [--json] lists transactions, copies, classification and checksums for debugging and oracle comparisons. timeline --source S [--csv] lists commit time, seq, inode, name, path, uid, size and recovery status. Add --deleted-after, --deleted-before, --uid and --path-prefix to scan, dump and filter, plus expressions such as deleted>=2026-11-28, uid:1000, engine:journal and status:verified.
+
+### 6.4 Engine C
+
+Collect structurally valid 0xF30A leaves from unallocated blocks. Most current leaves are empty after deletion. Prefer populated journal versions. Ext3 indirect blocks survived on disk and in the journal on kernel 6.18. If the first pointer is P, the 12 direct blocks often immediately precede P. Mark such reconstruction MAPPED_ORPHAN. Older kernels may have cleared indirect blocks.
+
+### 6.5 Engine D
+
+Use overlay-adjusted unallocated blocks unclaimed by A–C. Treat BLOCK_UNINIT groups (bg_flags at 0x12, mask 2) as free. Try file starts at block boundaries. Join adjacent text blocks, allowing split UTF-8 characters. Use §4.4 for the end. For NumPy and MAT v5 use header length and check all blocks for allocation and overlap. Assign HIGH_STRUCTURAL when all pass, otherwise PARTIAL. Skip group metadata blocks. Always attach CONTIG_ASSUMED when assuming contiguity. The 200 MB example occupied three runs.
+
+### 6.6 Engine E
+
+Find block-leading zlib headers 78 01, 78 9C or 78 DA. Inflate Git objects with a blob <length> followed by NUL, and use length and SHA-1 to verify. Add the sha1 crate. Recognize b0VIM swap files. D can find several versions left by editor temp-file renames. Group by content hash. pyc, asv and history supply v0.1 Tier 3 clues.
+
+### 6.7 Name evidence (replaces v0.1 §7.1)
+
+| Tier | Evidence | Weight |
+|---|---|---|
+| 1 | Journal dirent with inode and generation lifetime match | 0.98 |
+| 2 | Journal dirent with inode match | 0.85 |
+| 3 | Current directory slack on older kernels | 0.80 |
+| 4 | pyc, asv, history | 0.75–0.92 |
+| 5 | Cross-file I/O graph | 0.65–0.88 |
+| 6 | Internal function/variable names or comments | 0.50–0.85 |
+| 7 | Offset-based fallback | 0.10 |
+
+### 6.8 Catalog
+
+Extend candidates with engine, status, ino, generation, uid, mtime, deleted_at, deleted_seq, size_exact (0/1), free_block_ratio, damaged_ranges_json and content_sha256. Add journal_tx(seq, first_jblk, commit_time, n_blocks, csum_ok), journal_inode_versions(ino, seq, jblk, generation, mode, uid, size, mtime, ctime, dtime, links, flags, extents_json, csum_ok), and journal_dirents(dir_fs_block, dir_ino, seq, ino, name, file_type). Store per-block-group checkpoints in scan_progress to resume large scans.
+
+### 6.9 Dump
+
+Read extents in logical order up to i_size. Zero-fill holes. Add engine, status, damaged_ranges, deleted_at and original mtime to each manifest entry and restore original file mtime. Send every status other than VERIFIED to files_partial/ instead of files/.
+
+### 6.10 Agent mode
+
+Embed docs/agent/*.md with include_str! in the binary. Agent mode must be deterministic and noninteractive, without colors, prompts, progress bars or TUI. Every result gives next actions and prohibitions. Reject --force-live and --allow-same-device in agent mode and require a human decision.
+
+| Interface | Contract |
+|---|---|
+| --agent | Global, implies JSON and quiet. Only NDJSON events on stdout, logs on stderr, reject ui. |
+| agent-guide [TOPIC] | Print Markdown. Without topic print contents and standard workflow. |
+| agent-guide --all | Print the entire manual. |
+| plan --source S [--target T] | Read-only inspection followed by a JSON sequence. No writes. |
+| explain KEY | Explain one exit code, status, confidence, engine, filter key or manifest field, e.g. PARTIAL, 20, name_source. |
+| schema NAME | JSON Schema for inspect, plan, event, manifest, candidate, plugin-request or plugin-response. |
+| doctor | Check permissions, tools, target free space and source mount state. |
+
+Guide topics cover workflow (stop writes through verification), safety (forbidden actions and refusals), engines (A–E and failure conditions), status (confidence and what to tell the user), filters (full grammar and 20 examples), outputs (dump layout, manifest, recovery.log), troubleshooting (zero candidates, all partial, empty journal, permissions, TRIM), limits, plugins (protocol and example), and exit-codes (meaning and next action).
+
+Emit one JSON event per line, ending in result, including on failure. Example:
+
+```ndjson
+{"event":"start","command":"scan","version":"0.2.0","schema":1}
+{"event":"warning","code":"NEEDS_RECOVERY","message":"...","explain":"necrofs explain NEEDS_RECOVERY"}
+{"event":"progress","phase":"journal","done":4096,"total":4096}
+{"event":"result","ok":true,"exit_code":0,"summary":{"candidates":6,"verified":6,"partial":0},"next_actions":[{"why":"Identify the range of deletion events","command":"necrofs timeline --catalog c.sqlite --agent"}],"do_not":["Write files to the source volume","Mount the source read-write"]}
+```
+
+Failure results carry ok:false, exit_code, error.code, error.message, error.remedy and needs_human. Increment schema only for breaking changes. Plan steps include id, command, purpose, reads, writes, expected_exit_codes and on_failure.
+
+Use clap about/long_about and help/long_help for one-screen -h and full --help. Top-level after_long_help includes a six-step workflow, five safety rules, exit-code table and instruction for AI agents to start with agent-guide. Subcommand help gives purpose, reads/writes, prerequisites, defaults and units, ≥3 examples, exit codes and guide topics. Explain option ranges and pitfalls, e.g. --max-data-size in bytes, zero unlimited. No arguments prints a summary and guide hint and exits 2.
+
+Snapshot every command's help with insta. Parse all manual examples. Check explain coverage for every exit code, status and event code. Run plan's commands to successful recovery on S1.
