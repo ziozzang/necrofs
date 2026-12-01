@@ -34,25 +34,38 @@ class CarveIntegration(unittest.TestCase):
                         assert "not in use" in run("debugfs", "-R", f"testb {block}", image)
                     disk.seek(first * 4096)
                     disk.write(data)
+                # A later ordinary file must survive exhaustion of the Git budget.
+                last = image.stat().st_size // 4096 - 1
+                self.assertIn("not in use", run("debugfs", "-R", f"testb {last}", image))
+                disk.seek(last * 4096)
+                disk.write(b"#!/bin/sh\necho later\n".ljust(4096, b"\0"))
             image.chmod(0o444)
             before = sha(image)
+            scan = (BINARY, "scan", "--source", image, "--catalog", db, "--json")
             try:
-                report = json.loads(run(BINARY, "scan", "--source", image,
-                                        "--catalog", db, "--json"))
+                report = json.loads(run(*scan))
             finally:
                 self.assertEqual(before, sha(image))
             with sqlite3.connect(db) as catalog:
                 rows = [json.loads(r[0]) for r in catalog.execute(
                     "select record_json from candidates")]
+            # Either previous branch could produce version 6 without these objects.
+            with sqlite3.connect(db) as catalog:
+                catalog.execute("update source set schema_version=6")
+                catalog.execute("delete from candidates where engine='auxiliary'")
+            try:
+                self.assertEqual(report, json.loads(run(*scan)))
+            finally:
+                self.assertEqual(before, sha(image))
             self.assertTrue(any(r["engine"] == "journal" for r in rows))
+            self.assertTrue(any(r["name"] == f"block-{last}.sh" for r in rows))
             return report, objects, {r["git_oid"] for r in rows if r.get("git_oid")}
 
     def test_inflated_objects_do_not_abort_scan(self):
         report, objects, found = self.scan_objects(
             [bytes([i + 1]) * (14 << 20) for i in range(5)], 9)
-        self.assertTrue(found and found <= set(objects))
-        if found != set(objects):
-            self.assertTrue(any("LIMIT" in w or "BUDGET" in w for w in report["warnings"]))
+        self.assertEqual(set(objects[:4]), found)
+        self.assertIn("Inference incomplete: AUXILIARY_INFLATE_LIMIT", report["warnings"])
 
     def test_zlib_level_three_is_discovered(self):
         _, objects, found = self.scan_objects([b"sample level three"], 3)

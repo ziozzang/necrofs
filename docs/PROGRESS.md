@@ -315,3 +315,19 @@ S3 code basenames 0/4, 2 non-fallback proposals across recovered content
 scripts/test_unit_devices.sh: test result: ok. 39 passed; 0 failed; 0 ignored
 gitleaks protect --staged --redact: no leaks found
 ```
+
+## Stages 5 and 6 integrated
+
+The initial rebased image regressions both failed. The shared limit kept the scan alive but did not report a Git-specific warning, and level-3 zlib was missed. The final scan keeps four 14 MiB blobs, journal rows and a later script on a 64 MiB fixture. Git probe inflation has its own cumulative limit of the smaller of the filesystem size and 1 GiB. The shared inferred output limit still applies. The level-3 object ID matches the independent hash. Both source digests stayed unchanged. Version 6 catalogs from either branch are recomputed. All 73 Cargo tests passed with zero failures or ignored tests, including the two image cases in a single Cargo test.
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.18s
+cargo test --locked --no-fail-fast (exit 0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.77s
+python3 tests/stage6_carve_overlap.py ./target/debug/necrofs -v (exit 0)
+Ran 2 tests in 17.498s
+
+OK
+```

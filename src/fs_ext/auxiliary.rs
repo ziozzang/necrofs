@@ -10,7 +10,19 @@ pub(super) struct Blob {
     pub oid: String,
 }
 
-pub(super) fn blob(mut next: impl FnMut() -> Result<Vec<u8>>) -> Result<Option<Blob>> {
+pub(super) fn blob(next: impl FnMut() -> Result<Vec<u8>>) -> Result<Option<Blob>> {
+    let mut remaining = MAX_OBJECT as u64;
+    probe_blob(&mut remaining, next)
+}
+
+// Charge malformed streams too, since their decoded bytes cost the same work.
+pub(super) fn probe_blob(
+    remaining: &mut u64,
+    mut next: impl FnMut() -> Result<Vec<u8>>,
+) -> Result<Option<Blob>> {
+    if *remaining == 0 {
+        return Ok(None);
+    }
     let mut decoder = Decompress::new(true);
     let mut output = Vec::new();
     let mut scratch = [0; 8192];
@@ -37,6 +49,11 @@ pub(super) fn blob(mut next: impl FnMut() -> Result<Vec<u8>>) -> Result<Option<B
         if decoder.total_in() > MAX_OBJECT as u64 || decoder.total_out() > MAX_OBJECT as u64 {
             return Ok(None);
         }
+        if produced as u64 > *remaining {
+            *remaining = 0;
+            return Ok(None);
+        }
+        *remaining -= produced as u64;
         output.extend_from_slice(&scratch[..produced]);
         if output.len() >= 5 && !output.starts_with(b"blob ") {
             return Ok(None);

@@ -261,3 +261,19 @@ ext3 간접 블록으로 513블록 배열의 원본 해시를 재현했다. 미�
 S5에서는 셸로 덮어쓴 파일의 이전 경로와 7,040바이트 전체가 삭제 전 기준값과 일치했다. 이전 판으로 표시했으며 성공 판정은 거짓이었다. 구현 전에도 S5는 통과했고 S3 근거 출력과 Git 사본 추출 시험은 실패했다. 별도 이미지에서 빈 Git 객체·여러 블록의 객체·손상된 압축·Vim 헤더·파이썬 캐시·MATLAB 자동 저장본·셸 기록·코드 참조를 시험했다. 독립 이미지에서는 한글 경로와 원래 18,699바이트를 확인했다. 모든 복구 시험은 분리한 이미지에서 수행했으며 전후 원본 해시가 일치했다. 제약과 판정 근거는 D29·D30에 기록했다.
 
 최종 서식·Clippy 검사와 전체 시험 60개가 통과했다(실패 0개, 생략 0개). 임시 경로에 `..`를 넣은 중간 실행에서 가상 마운트 경로 비교 시험 하나가 실패해 작업 폴더 아래의 정규 절대 경로로 다시 실행했다. 장치 접근 추적 검사에서는 단위 시험 39개가 통과했다.
+
+## 5·6단계 통합
+
+합친 직후에는 스캔이 끝났지만 Git 전용 경고와 압축 레벨 3 객체가 누락돼 재현 시험 2건이 실패했다. 수정 후 64 MiB 이미지에서 14 MiB 객체 4개와 저널 파일, 뒤쪽 스크립트를 찾았다. Git 탐색에서 풀어 보는 바이트는 원본 파일시스템 크기와 1 GiB 중 작은 값까지 허용한다. 기존 전체 출력 한도도 유지했다. 레벨 3 객체의 식별값과 두 원본 이미지의 해시를 확인했다. 두 브랜치에서 만든 버전 6 카탈로그는 같은 이미지에서 다시 계산한다. 전체 Cargo 시험 73개가 통과했고 실패와 건너뜀은 0개였다. 이미지 재현 2건은 Cargo 시험 한 항목에 포함했다.
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.18s
+cargo test --locked --no-fail-fast (exit 0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.77s
+python3 tests/stage6_carve_overlap.py ./target/debug/necrofs -v (exit 0)
+Ran 2 tests in 17.498s
+
+OK
+```

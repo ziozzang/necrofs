@@ -178,6 +178,7 @@ struct Discovery<'a, 'b> {
     used: Claimed,
     rows: &'a mut Vec<Candidate>,
     remaining: u64,
+    inflate_remaining: u64,
     slots: usize,
     probe_bytes: u64,
     deadline: Instant,
@@ -237,14 +238,27 @@ impl Discovery<'_, '_> {
                 owned = vol.block(first)?;
                 &owned
             };
-            if engine == Engine::Carve && matches!(start.get(..2), Some([0x78, 0x01 | 0x9c | 0xda]))
+            if engine == Engine::Carve
+                && matches!(start.get(..2), Some([0x78, 0x01 | 0x5e | 0x9c | 0xda]))
             {
                 let mut at = 0;
-                blob = super::auxiliary::blob(|| {
+                blob = super::auxiliary::probe_blob(&mut self.inflate_remaining, || {
+                    if self.probe_bytes < bs {
+                        self.probe_bytes = 0;
+                        return Ok(Vec::new());
+                    }
+                    self.probe_bytes -= bs;
+                    if at == 0 {
+                        at = start.len() as u64;
+                        return Ok(start.to_vec());
+                    }
                     let chunk = prefix(vol, &self.used, &map, at, bs as usize)?;
                     at += chunk.len() as u64;
                     Ok(chunk)
                 })?;
+                if blob.is_none() && self.inflate_remaining == 0 {
+                    self.warnings.insert("AUXILIARY_INFLATE_LIMIT");
+                }
             }
             if let Some(b) = &blob {
                 engine = Engine::Auxiliary;
@@ -310,7 +324,11 @@ impl Discovery<'_, '_> {
             return Ok(false);
         }
         if size > self.remaining {
-            self.warnings.insert("inferred output size limit");
+            self.warnings.insert(if blob.is_some() {
+                "AUXILIARY_OUTPUT_LIMIT"
+            } else {
+                "inferred output size limit"
+            });
             return Ok(false);
         }
         let blocks = blob.as_ref().map_or(size, |b| b.compressed).div_ceil(bs);
@@ -538,6 +556,7 @@ impl Recovery<'_> {
             used,
             rows,
             remaining: remaining.min(OUTPUT_BYTES),
+            inflate_remaining: remaining.min(OUTPUT_BYTES),
             slots: MAX_CANDIDATES,
             probe_bytes: OUTPUT_BYTES,
             deadline: Instant::now() + Duration::from_secs(180),
@@ -593,6 +612,7 @@ mod tests {
             clues: &mut Default::default(),
             used: Claimed::default(),
             remaining: OUTPUT_BYTES,
+            inflate_remaining: OUTPUT_BYTES,
             slots: MAX_CANDIDATES,
             probe_bytes: OUTPUT_BYTES,
             deadline: Instant::now() + Duration::from_secs(180),
