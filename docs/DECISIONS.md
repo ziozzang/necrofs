@@ -64,3 +64,7 @@ D32. The agent stream wraps existing JSON payloads in a final result and carries
 D33. A surviving SHA256SUMS or .sha256 file can bind a basename to the exact bytes of a candidate. Treat a GNU digest line as a tier-four name clue under the existing trace budgets. A checksum list on the damaged image is evidence about a name and cannot promote file integrity. Rescan earlier catalogs in memory to apply the new name rules (schema 9).
 
 D34. The exact erase-path confirmation is a human decision. Agent mode rejects it even for a dry run and always requires directory output readback. In the manifest, ok=true requires VERIFIED. Human mode can skip directory readback, so a VERIFIED candidate can still have ok=false. Catalogs through version 9 are rescanned from the matching source to apply CRLF checksum-list name clues.
+
+## Stage 8
+
+D35. A residual directory entry stores an inode number without a generation. Two numbered siblings or a matching extent and size establish neither identity nor filename. The review changes the old acceptance criterion that credited such names in the controlled tree, series and journal scenarios. Keep their original image data and deletion oracles. Require independently supported names, and use a fallback on conflict. Catalogs through version 11 are recomputed.

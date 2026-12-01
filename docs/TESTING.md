@@ -118,3 +118,9 @@ Run `cargo build --release --locked`, then `python3 tests/stage7_acceptance.py t
 The Stage 7 cargo integration tests now run the 17-image matrix and use strace to observe the directory readback. They check the block-write confirmation with regular image paths before device access. Add `--dense` to the performance command to fill the image before formatting. Both performance scans enforce a 512 MiB address-space limit.
 
 To exercise the block writer without mounting anything, run `scripts/test_export_loop.sh "$PWD/target/release/necrofs" --unmounted-only`. This includes missing, mismatched and agent confirmations, source/backing overlap, too-small loop capacity and a successful human-confirmed export followed by readback.
+
+## Stage 8
+
+Run `cargo test --locked --test stage8`. For a paired comparison, build main at `2c80c32` in a separate checkout and pass its binary as `--baseline` to `python3 tests/stage8_names.py target/release/necrofs`. Both executables receive the same read-only image, separate catalogs and empty destinations. The oracle hashes the exported bytes before comparing the basename. It also checks the input hash and every success claim. The unmodified kernel S3 is the no-name control. The bulk, numbered-neighbor and removed-tree cases use debugfs on private copies to preserve selected records. The F3 journal case merges one entry's length on a private copy without journal tag checksums. These controlled cases measure specific surviving clues.
+
+The Stage 8 kernel case also reads the frozen F1 image made with Linux rm. It checks the deletion timestamp, zero size and empty block map before checking all nine exported paths and hashes. Separate regular-file tests exercise repeated inode allocation, conflicting hints, duplicate output basenames and damaged 64 KiB directory records.

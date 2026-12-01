@@ -81,6 +81,10 @@ pub(crate) const EI_HI: usize = 8;
 pub(crate) const DE_INODE: usize = 0;
 pub(crate) const DE_RECORD: usize = 4;
 pub(crate) const DE_NAME_LEN: usize = 6;
+pub(crate) const DX_DOTDOT_NAME: usize = 20;
+pub(crate) const DX_RESERVED: usize = 24;
+pub(crate) const DX_INFO_LENGTH: usize = 29;
+pub(crate) const DE_FILE_TYPE: usize = 7;
 pub(crate) const DE_NAME: usize = 8;
 
 pub(crate) const JOURNAL_INO: usize = 0xe0;

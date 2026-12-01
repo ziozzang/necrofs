@@ -15,4 +15,5 @@ mod carve;
 mod formats;
 
 mod auxiliary;
+mod directory_names;
 mod naming;

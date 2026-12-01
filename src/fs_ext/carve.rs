@@ -390,6 +390,7 @@ impl Discovery<'_, '_> {
                 engine,
                 git_oid: blob.map(|b| b.oid),
                 name_hypotheses: Vec::new(),
+                name_status: super::naming::NameStatus::Fallback,
                 duplicate_group: None,
                 confidence: confidence.into(),
                 orphan_map,
@@ -486,6 +487,15 @@ impl Discovery<'_, '_> {
                         self.orphan(addr, block, None)?;
                     }
                 } else {
+                    super::naming::optional_trace(
+                        self.clues
+                            .directory_names
+                            .inspect(&mut self.recovery.0, addr, block),
+                        || {
+                            self.warnings
+                                .insert("unreadable removed directory name trace");
+                        },
+                    )?;
                     self.clues.pyc_block(addr, block);
                     // An HDF5 user block may be all zero, including on 1 KiB Ext.
                     let cross = bs <= 2048 && block.starts_with(formats::HDF);

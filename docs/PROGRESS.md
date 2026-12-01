@@ -394,3 +394,32 @@ cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
 81 passed, 0 failed, 0 ignored (all test binaries combined)
 ```
+
+## Stage 8 name recovery
+
+Paired scans of the same unmounted images counted exact basenames after hashing each exported file. Bulk deletions improved from 0/48 to 32/48, a removed tree from 0/36 to 34/36, numbered siblings from 0/48 to 24/48, and a hidden journal entry from 8/9 to 9/9. Original S3 retained all four script bodies and zero basenames. A deliberately obsolete source header produced one wrong estimate and zero success claims. The 17-image matrix retained 118 correct successes in 141 outputs. Source hashes matched throughout.
+
+The unmounted private-loop export and unit device trace passed. The sparse and dense 10 GiB scans finished in 28.4 s and 58.6 s with the 512 MiB address-space limit. The release test run passed 83 tests across all binaries.
+
+83 passed, 0 failed, 0 ignored across all test binaries.
+
+```text
+cargo fmt --check  (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.52s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.19s
+```
+
+## Stage 8 reuse and name conflicts
+
+All nine kernel-unlinked F1 files had zero size and empty block maps in the home inode. All nine paths and content hashes matched the oracle. The controlled reuse case preserved both contradictory names as evidence and kept the fallback path. An early test setup overwrote the residual entry with its next insertion. Creating the control file before the deletion preserved both clues.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.80s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+87 passed, 0 failed, 0 ignored (all test binaries combined)
+```

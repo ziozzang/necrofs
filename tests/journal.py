@@ -33,7 +33,9 @@ def main(binary):
                     assert (r["ino"], r["size"]) == (f["inode"], f["size"])
                     assert blocks(r["runs"]) == blocks(f["runs"]), r
                     assert r["deleted_seq"] is not None and r["commit_time"] > 0
-                listed = list(csv.DictReader(run(binary, "timeline", "--source", path, "--csv").splitlines()))
+                lines = run(binary, "timeline", "--source", path, "--csv").splitlines()
+                assert all(line.endswith(",verified") for line in lines[1:])
+                listed = list(csv.DictReader(lines))
                 assert {r["path"] for r in listed} == by_path.keys()
                 print(f"{variant}: {len(rows)} historical files, {len(copies)} journal copies checked.")
             finally:
