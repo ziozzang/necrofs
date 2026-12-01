@@ -10,24 +10,41 @@ fn disk_export_contract() {
 #[test]
 fn help_matches_the_cli_manual() {
     use std::process::Command;
-    for name in ["root", "inspect", "journal", "timeline", "scan", "dump"] {
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_path("help");
+    settings.set_prepend_module_to_snapshot(false);
+    settings.set_omit_expression(true);
+    let _settings = settings.bind_to_scope();
+    for name in [
+        "root",
+        "inspect",
+        "journal",
+        "timeline",
+        "scan",
+        "dump",
+        "filter",
+        "plan",
+        "doctor",
+        "schema",
+        "explain",
+        "agent-guide",
+        "help",
+    ] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_necrofs"));
         if name != "root" {
             cmd.arg(name);
         }
-        let help = cmd.arg("--help").output().unwrap();
+        let help = cmd
+            .arg(if name == "help" { "help" } else { "--help" })
+            .output()
+            .unwrap();
         assert!(help.status.success());
-        assert_eq!(
-            String::from_utf8(help.stdout)
-                .unwrap()
-                .lines()
-                .map(str::trim_end)
-                .collect::<Vec<_>>()
-                .join("\n"),
-            std::fs::read_to_string(format!("tests/help/{name}.txt"))
-                .unwrap()
-                .trim_end(),
-            "{name} --help"
-        );
+        let text = String::from_utf8(help.stdout).unwrap();
+        let normalized = text
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        insta::assert_snapshot!(name, normalized);
     }
 }

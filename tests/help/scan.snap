@@ -1,0 +1,52 @@
+---
+source: tests/export.rs
+---
+Catalog journal evidence, orphan maps and files inferred from free blocks
+
+Usage: necrofs scan [OPTIONS] --source <SOURCE>
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+      --source <SOURCE>
+          Unmounted filesystem evidence. Opened read-only
+
+      --catalog <CATALOG>
+          Persistent SQLite catalog bound to the source SHA-256
+
+          [default: necrofs_catalog.sqlite]
+
+      --json
+          Report results as JSON
+
+      --deleted-after <DELETED_AFTER>
+          Select deletions at or after this UTC date, RFC3339 time or Unix second
+
+      --deleted-before <DELETED_BEFORE>
+          Select deletions strictly before this UTC date, RFC3339 time or Unix second
+
+      --uid <UID>
+          Select an original numeric user ID
+
+      --path-prefix <PATH_PREFIX>
+          Select paths beginning with this prefix
+
+      --filter <EXPR>
+          Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell.
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Reads an unmounted source. Builds a new source-bound SQLite catalog or reads the matching one. Selection applies to the report. Use an existing parent on recovery storage.
+
+Examples
+  necrofs scan --source copy.img --catalog case.sqlite
+  necrofs scan --source copy.img --filter engine:journal
+  necrofs scan --source copy.img --filter status:verified --json
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide filters.

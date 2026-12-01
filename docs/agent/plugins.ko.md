@@ -1,3 +1,15 @@
-# 플러그인 인터페이스
+# 플러그인 메시지
 
-플러그인 실행·왕복 시험은 7단계, plugin-request·plugin-response 스키마 출력은 8단계다. 현재 inspect는 예정된 플러그인 작업 경로를 검사한다. v0.1의 통신 규격 원본이 없어 실행 가능한 예제는 구현 단계에서 확정한다.
+외부 분석 프로그램은 filter의 후보 한 건을 담은 JSON 요청 한 줄을 읽는다. 요청 필드는 schema(1)와 candidate, 응답 필드는 schema(1)와 notes(문자열 목록)다. `necrofs schema plugin-request`와 `necrofs schema plugin-response`로 규격을 볼 수 있다. 이번 버전에서는 분석 프로그램을 별도로 실행한다. 복구 상태·해시·출력 경로는 necrofs가 관리한다.
+
+```python
+import json
+import sys
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["schema"] != 1:
+        raise ValueError("지원하지 않는 버전")
+    count = len(request["candidate"]["damaged_ranges"])
+    print(json.dumps({"schema": 1, "notes": [f"손상 구간 {count}개"]}))
+```

@@ -1,0 +1,36 @@
+---
+source: tests/export.rs
+---
+Read the embedded recovery manual
+
+Usage: necrofs agent-guide [OPTIONS] [TOPIC]
+
+Arguments:
+  [TOPIC]
+          Topic from the table of contents
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+      --all
+          Print every topic
+
+      --ko
+          Read the Korean edition
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Reads the manual embedded in this binary. The default prints its contents and workflow in English. Writes only stdout.
+
+Examples
+  necrofs agent-guide
+  necrofs agent-guide safety
+  necrofs agent-guide --all --ko
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide workflow.

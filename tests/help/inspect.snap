@@ -1,25 +1,50 @@
+---
+source: tests/export.rs
+---
 Inspect geometry, features and risks without creating output files
 
 Usage: necrofs inspect [OPTIONS] --source <SOURCE>
 
 Options:
       --agent
-          Noninteractive JSON output for dump, with all destination safeguards
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
       --source <SOURCE>
           Filesystem image, block device or mounted directory
+
       --live-tree
           List currently reachable files and hash their mapped contents (reads file data)
+
       --json
           Emit machine-readable JSON
+
       --force-live
           Permit reading a live rw mount and mark results LIVE_SOURCE
+
       --target <TARGET>
           Check a proposed recovery directory without creating it
+
       --catalog <CATALOG>
           Check a proposed SQLite catalog and its sidecars
+
       --log <LOG>
           Check a proposed log path
+
       --plugin-work-dir <PLUGIN_WORK_DIR>
           Check a proposed plugin working directory
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
+
+Reads the source superblock. --live-tree also reads file contents. Proposed output paths are checked without creating files.
+
+Examples
+  necrofs inspect --source copy.img
+  necrofs inspect --source copy.img --live-tree --json
+  necrofs inspect --source copy.img --target restored
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide safety.

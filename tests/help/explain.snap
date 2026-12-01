@@ -1,0 +1,30 @@
+---
+source: tests/export.rs
+---
+Explain a status, warning, exit code, engine, filter or manifest field
+
+Usage: necrofs explain [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>
+
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Looks up one key in the embedded glossary. Keys are case-insensitive. Writes only stdout.
+
+Examples
+  necrofs explain PARTIAL
+  necrofs explain 20
+  necrofs explain name_source
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide status.

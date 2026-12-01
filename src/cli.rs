@@ -4,11 +4,35 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Inspect and recover Ext3/Ext4 files from read-only evidence"
+    about = "Inspect and recover Ext3/Ext4 files from read-only evidence",
+    after_long_help = "Workflow
+  1. Stop writes and acquire an unmounted image.
+  2. Record its SHA-256 and run doctor.
+  3. Inspect geometry and review plan.
+  4. Scan and review the deletion timeline.
+  5. Filter candidates and dump to separate storage.
+  6. Check manifest hashes against independent evidence and rehash the source.
+
+Safety
+  Work on an unmounted copy.
+  Keep the source read-only.
+  Store catalogs and output on separate media.
+  Review damaged ranges before using recovered data.
+  Require human authorization for device writes.
+
+Exit codes
+  0 Completed   1 Read, format or verification error   2 Usage
+  20 Unsafe destination or capacity   22 Writable source or agent safety override
+
+AI agents should start with necrofs agent-guide."
 )]
 pub(crate) struct Cli {
-    /// Noninteractive JSON output for dump, with all destination safeguards.
-    #[arg(long, global = true)]
+    /// Emit noninteractive NDJSON events ending in a result, including on errors.
+    #[arg(
+        long,
+        global = true,
+        long_help = "Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides."
+    )]
     pub agent: bool,
     #[command(subcommand)]
     pub command: Cmd,
@@ -26,6 +50,39 @@ pub(crate) enum Cmd {
     Scan(Scan),
     /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),
+    /// List matching candidates without writing a catalog or recovering files.
+    Filter(Scan),
+    /// Read the embedded recovery manual.
+    AgentGuide {
+        /// Topic from the table of contents.
+        topic: Option<String>,
+        /// Print every topic.
+        #[arg(long, conflicts_with = "topic")]
+        all: bool,
+        /// Read the Korean edition.
+        #[arg(long)]
+        ko: bool,
+    },
+    /// Inspect an unmounted source and print a read-only recovery plan.
+    Plan {
+        #[arg(long)]
+        source: PathBuf,
+        /// Proposed directory on recovery storage. Defaults to ./recovered.
+        #[arg(long)]
+        target: Option<PathBuf>,
+    },
+    /// Explain a status, warning, exit code, engine, filter or manifest field.
+    Explain { key: String },
+    /// Print a JSON Schema for a report or protocol message.
+    Schema { name: String },
+    /// Inspect source access, mount state, target space and optional export tools.
+    Doctor {
+        #[arg(long)]
+        source: Option<PathBuf>,
+        /// Proposed recovery directory. Defaults to the working directory.
+        #[arg(long)]
+        target: Option<PathBuf>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -111,6 +168,13 @@ pub(crate) struct Scan {
     /// Select paths beginning with this prefix.
     #[arg(long)]
     pub path_prefix: Option<String>,
+    /// Require a predicate (repeat for AND). See agent-guide filters for grammar.
+    #[arg(
+        long = "filter",
+        value_name = "EXPR",
+        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell."
+    )]
+    pub predicates: Vec<Predicate>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub(crate) enum TargetKind {
@@ -143,14 +207,6 @@ fn capacity(value: &str) -> Result<u64, String> {
 }
 
 #[derive(clap::Args)]
-#[command(after_long_help = "Examples
-  necrofs dump --source case.img --target restored
-  necrofs dump --source case.img --target restored.img --target-kind image --dry-run
-  necrofs dump --source case.img --target restored.img --target-kind image --mkfs-option label=RESTORED
-  necrofs dump --source case.img --target /dev/loopN --target-kind block --i-understand-this-erases /dev/loopN
-
-Image and block outputs require e2fsprogs with tar input. Every file is verified on readback.
-Exit 0 on success, 1 on I/O or verification errors, 2 on usage errors, 20 on unsafe output or insufficient space, 22 on a writable source. See docs/agent/workflow.md.")]
 pub(crate) struct Dump {
     #[command(flatten)]
     pub scan: Scan,
@@ -161,24 +217,197 @@ pub(crate) struct Dump {
     #[arg(long)]
     pub dry_run: bool,
     /// Filesystem size in bytes or KiB/MiB/GiB/TiB. Defaults to the compact estimate.
-    #[arg(long, value_parser=capacity)]
+    #[arg(long, value_parser=capacity, hide_short_help = true)]
     pub size: Option<u64>,
     /// Filesystem to create on image or block output (default ext4).
-    #[arg(long, value_parser=["ext4","ext3"])]
+    #[arg(long, value_parser=["ext4","ext3"], hide_short_help = true)]
     pub fs_type: Option<String>,
     /// Repeatable mke2fs setting: label=NAME, block-size=1024|2048|4096, reserved-percent=0..10.
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub mkfs_option: Vec<String>,
     /// Authorize block writes by repeating the exact spelling of --target.
-    #[arg(long, value_name = "DEVICE")]
+    #[arg(long, value_name = "DEVICE", hide_short_help = true)]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Directory, new filesystem image or existing block-device path.
     #[arg(long)]
     pub target: PathBuf,
     /// Flatten the original directory hierarchy.
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub no_preserve_tree: bool,
     /// Skip rereading output files for hash verification (directory output only).
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub no_verify_hash: bool,
+}
+
+#[derive(Clone)]
+pub(crate) enum Predicate {
+    After(i64),
+    Before(i64),
+    Uid(u32),
+    Prefix(String),
+    Engine(crate::fs_ext::history::Engine),
+    Status(String),
+}
+
+impl std::str::FromStr for Predicate {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        use crate::fs_ext::history::Engine;
+        if let Some(value) = s.strip_prefix("deleted>=") {
+            return instant(value).map(Self::After);
+        }
+        if let Some(value) = s.strip_prefix("deleted<") {
+            return instant(value).map(Self::Before);
+        }
+        let (key, value) = s
+            .split_once(':')
+            .filter(|(_, v)| !v.is_empty())
+            .ok_or("expected a nonempty key:value or deleted time predicate")?;
+        match key {
+            "uid" => value
+                .parse()
+                .map(Self::Uid)
+                .map_err(|_| "expected numeric uid".into()),
+            "path-prefix" => Ok(Self::Prefix(value.into())),
+            "engine" => match value.to_ascii_lowercase().as_str() {
+                "journal" => Ok(Self::Engine(Engine::Journal)),
+                "orphan" => Ok(Self::Engine(Engine::Orphan)),
+                "carve" => Ok(Self::Engine(Engine::Carve)),
+                "auxiliary" => Ok(Self::Engine(Engine::Auxiliary)),
+                _ => Err("unknown recovery engine".into()),
+            },
+            "status" => match value.to_ascii_uppercase().as_str() {
+                v @ ("VERIFIED" | "PARTIAL" | "UNVERIFIED" | "TRIMMED_SUSPECT") => {
+                    Ok(Self::Status(v.into()))
+                }
+                _ => Err("unknown recovery status".into()),
+            },
+            _ => Err("unknown filter key".into()),
+        }
+    }
+}
+
+struct ManualEntry {
+    name: &'static str,
+    scope: &'static str,
+    examples: &'static [&'static str],
+    topic: &'static str,
+}
+
+macro_rules! entry {
+    ($name:literal, $scope:literal, $topic:literal, $($example:literal),+) => {
+        ManualEntry { name:$name, scope:$scope, topic:$topic, examples:&[$($example),+] }
+    };
+}
+const HELP: &[ManualEntry] = &[
+    entry!(
+        "inspect",
+        "Reads the source superblock. --live-tree also reads file contents. Proposed output paths are checked without creating files.",
+        "safety",
+        "--source copy.img",
+        "--source copy.img --live-tree --json",
+        "--source copy.img --target restored"
+    ),
+    entry!(
+        "journal",
+        "Reads journal metadata from an unmounted source. Prints transactions in journal order and their checksums. Writes only stdout.",
+        "engines",
+        "--source copy.img",
+        "--source copy.img --json",
+        "--source copy.img --agent"
+    ),
+    entry!(
+        "timeline",
+        "Reads journal history and candidate blocks from an unmounted source. Prints recorded deletions in transaction order. Default JSON includes provenance. CSV times are Unix seconds and sizes are bytes.",
+        "status",
+        "--source copy.img",
+        "--source copy.img --csv",
+        "--source copy.img --agent"
+    ),
+    entry!(
+        "scan",
+        "Reads an unmounted source. Builds a new source-bound SQLite catalog or reads the matching one. Selection applies to the report. Use an existing parent on recovery storage.",
+        "filters",
+        "--source copy.img --catalog case.sqlite",
+        "--source copy.img --filter engine:journal",
+        "--source copy.img --filter status:verified --json"
+    ),
+    entry!(
+        "filter",
+        "Reads an unmounted source and a matching catalog if present. With no catalog, scans in memory. Outputs matching candidate records as JSON. All predicates must match.",
+        "filters",
+        "--source copy.img --uid 1000",
+        "--source copy.img --filter status:partial",
+        "--source copy.img --catalog case.sqlite --path-prefix /study/"
+    ),
+    entry!(
+        "dump",
+        "Reads an unmounted source and its catalog. By default, writes to a new or empty directory, creating a catalog if necessary. Disk outputs require tar-capable mke2fs and debugfs. Review required_bytes before writing.",
+        "outputs",
+        "--source copy.img --target restored",
+        "--source copy.img --target restored.img --target-kind image --dry-run",
+        "--source copy.img --target restored.img --target-kind image --mkfs-option label=RESTORED"
+    ),
+    entry!(
+        "agent-guide",
+        "Reads the manual embedded in this binary. The default prints its contents and workflow in English. Writes only stdout.",
+        "workflow",
+        "",
+        "safety",
+        "--all --ko"
+    ),
+    entry!(
+        "plan",
+        "Inspects the source read-only and checks the proposed destination. Prints steps and argv without creating a catalog or output. The default target is ./recovered.",
+        "workflow",
+        "--source copy.img",
+        "--source copy.img --target restored",
+        "--source copy.img --agent"
+    ),
+    entry!(
+        "explain",
+        "Looks up one key in the embedded glossary. Keys are case-insensitive. Writes only stdout.",
+        "status",
+        "PARTIAL",
+        "20",
+        "name_source"
+    ),
+    entry!(
+        "schema",
+        "Prints a draft 2020-12 JSON Schema. Input is the report or protocol name. No filesystem access is needed.",
+        "outputs",
+        "event",
+        "manifest",
+        "plugin-request"
+    ),
+    entry!(
+        "doctor",
+        "Checks effective access permissions and free bytes at the proposed destination. Specify a source to inspect its mount state. Reports optional disk export tools at the paths used by dump. Default target is the working directory. Creates no files.",
+        "troubleshooting",
+        "",
+        "--source copy.img",
+        "--source copy.img --target restored"
+    ),
+];
+
+pub(crate) fn command_name(name: &str) -> Option<&'static str> {
+    HELP.iter().find(|e| e.name == name).map(|e| e.name)
+}
+
+pub(crate) fn with_help(mut command: clap::Command) -> clap::Command {
+    for e in HELP {
+        let examples = e
+            .examples
+            .iter()
+            .map(|args| format!("  necrofs {} {args}", e.name).trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let detail = format!(
+            "{}\n\nExamples\n{examples}\n\nExit codes\n  0 Completed   1 I/O, format or verification error   2 Usage\n  20 Unsafe output or capacity   22 Writable source or safety override\n\nSee necrofs agent-guide {}.",
+            e.scope, e.topic
+        );
+        command = command.mut_subcommand(e.name, |cmd| cmd.after_long_help(detail));
+    }
+    command
 }

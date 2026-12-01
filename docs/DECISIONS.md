@@ -54,3 +54,11 @@ D28. S7 has several committed revisions of one extent leaf with the same entry c
 D29. Use the sha1 crate for the Git loose-object identifier specified in §6.6. Check the complete zlib stream, blob header and exact payload length. Recheck free allocation and decode again on dump. Bound input and output to 16 MiB per object. The object ID permits comparison with a known repository. A Vim swap signature preserves only the header block. Keep auxiliary output in the partial tree.
 
 D30. Keep legacy name provenance, ranked name hypotheses and content verification separate in catalog schema 6. Score each basename by its strongest observation per tier and compare tiers in order. Preserve offset names on ties. A literal reference can identify an inferred target when its extension has one recovered content hash or an internal declaration supports the name. Record the graph even for unresolved references. Group duplicate output hashes without discarding locations. Reopen earlier catalogs by checking their source digest and rescanning in memory.
+
+## Stage 7
+
+D31. Stage 7 follows the requested §§6.3, 6.10 and 7.7. Selection has five documented keys, inclusive/exclusive UTC bounds and repeatable conjunctive predicates. Filter reads a digest-matched catalog or performs an in-memory scan. Timeline reports recorded deletions in journal transaction order, with inode ordering within a transaction. Earlier live versions remain in scan and dump.
+
+D32. The agent stream wraps existing JSON payloads in a final result and carries actionable failures even for invalid arguments. The installed binary includes both manuals. Plans emit argv for shell-free execution and quote a POSIX display command. The seven schemas describe version-one messages. Plugin request/response schemas and a standalone example cover §6.10. Plugin launching is outside this stage. Use insta for help snapshots and shlex to parse shell examples in tests. Neither adds a production dependency.
+
+D33. A surviving SHA256SUMS or .sha256 file can bind a basename to the exact bytes of a candidate. Treat a GNU digest line as a tier-four name clue under the existing trace budgets. A checksum list on the damaged image is evidence about a name and cannot promote file integrity. Rescan earlier catalogs in memory to apply the new name rules (schema 9).

@@ -1,0 +1,32 @@
+---
+source: tests/export.rs
+---
+Inspect source access, mount state, target space and optional export tools
+
+Usage: necrofs doctor [OPTIONS]
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+      --source <SOURCE>
+
+
+      --target <TARGET>
+          Proposed recovery directory. Defaults to the working directory
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Checks effective access permissions and free bytes at the proposed destination. Specify a source to inspect its mount state. Reports optional disk export tools at the paths used by dump. Default target is the working directory. Creates no files.
+
+Examples
+  necrofs doctor
+  necrofs doctor --source copy.img
+  necrofs doctor --source copy.img --target restored
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide troubleshooting.

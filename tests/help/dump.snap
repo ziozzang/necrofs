@@ -1,10 +1,13 @@
+---
+source: tests/export.rs
+---
 Recover catalog candidates to a directory, new image or unmounted block device
 
 Usage: necrofs dump [OPTIONS] --source <SOURCE> --target <TARGET>
 
 Options:
       --agent
-          Noninteractive JSON output for dump, with all destination safeguards
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
 
       --source <SOURCE>
           Unmounted filesystem evidence. Opened read-only
@@ -28,6 +31,9 @@ Options:
 
       --path-prefix <PATH_PREFIX>
           Select paths beginning with this prefix
+
+      --filter <EXPR>
+          Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell.
 
       --target-kind <TARGET_KIND>
           Output format. Directory keeps the existing new-or-empty directory behavior
@@ -64,11 +70,15 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 
-Examples
-  necrofs dump --source case.img --target restored
-  necrofs dump --source case.img --target restored.img --target-kind image --dry-run
-  necrofs dump --source case.img --target restored.img --target-kind image --mkfs-option label=RESTORED
-  necrofs dump --source case.img --target /dev/loopN --target-kind block --i-understand-this-erases /dev/loopN
+Reads an unmounted source and its catalog. By default, writes to a new or empty directory, creating a catalog if necessary. Disk outputs require tar-capable mke2fs and debugfs. Review required_bytes before writing.
 
-Image and block outputs require e2fsprogs with tar input. Every file is verified on readback.
-Exit 0 on success, 1 on I/O or verification errors, 2 on usage errors, 20 on unsafe output or insufficient space, 22 on a writable source. See docs/agent/workflow.md.
+Examples
+  necrofs dump --source copy.img --target restored
+  necrofs dump --source copy.img --target restored.img --target-kind image --dry-run
+  necrofs dump --source copy.img --target restored.img --target-kind image --mkfs-option label=RESTORED
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide outputs.

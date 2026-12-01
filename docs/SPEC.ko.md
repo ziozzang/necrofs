@@ -241,7 +241,7 @@ incompat 0x20이면 저널 끝 `s_num_fc_blocks`(0x54) 영역이 TLV 로그다. 
 - `status`가 `VERIFIED`가 아닌 항목은 `files/` 대신 `files_partial/` 아래에 둔다.
 
 
-`dump --target 경로 --target-kind directory|image|block`으로 출력 대상을 지정한다. 기본값은 디렉터리다. 이미지는 새 파일이어야 한다. 블록 장치는 마운트가 해제되어 있고 독점으로 열 수 있어야 한다. 실제 기록 시 `--i-understand-this-erases`에 대상 경로를 글자 그대로 다시 쓴다. `--agent dump`도 같은 검사를 거치며 표준 출력에 JSON 한 줄을 쓴다.
+`dump --target 경로 --target-kind directory|image|block`으로 출력 대상을 지정한다. 기본값은 디렉터리다. 이미지는 새 파일이어야 한다. 블록 장치는 마운트가 해제되어 있고 독점으로 열 수 있어야 한다. 실제 기록 시 `--i-understand-this-erases`에 대상 경로를 글자 그대로 다시 쓴다. `--agent dump`도 같은 검사를 거치며 표준 출력에 한 줄씩 NDJSON 이벤트를 쓰고 result로 끝낸다.
 
 `--dry-run [--json]`은 카탈로그나 대상을 만들지 않고 절대 경로·파일 수·최소 용량·예정 크기(바이트)를 출력한다. 복구 파일의 논리 크기, 기본 16 MiB, 경로 요소당 16 KiB, 매니페스트 용량에 여유분 25%를 더하고 MiB 단위로 올림한다. 이미지·블록의 `--size`는 바이트 또는 KiB/MiB/GiB/TiB로 지정하며 추정치 이상, 4 KiB 배수여야 한다. 쓰기 전에 임시 공간과 장치 용량을 검사한다.
 

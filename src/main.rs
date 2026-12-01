@@ -1,3 +1,4 @@
+mod agent;
 mod catalog;
 mod cli;
 mod error;
@@ -5,8 +6,10 @@ mod export;
 mod fs_ext;
 mod recover;
 mod safety;
+mod schema;
 
-use clap::Parser;
+use agent::Output;
+use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Cmd, Inspect};
 use error::{Error, Result};
 use fs_ext::superblock::Superblock;
@@ -30,7 +33,7 @@ struct Report<'a> {
     bad_ranges: &'a [safety::reader::BadRange],
 }
 
-fn inspect(opts: Inspect) -> Result<()> {
+fn inspect(opts: Inspect, output: Output) -> Result<()> {
     let src = Source::resolve(&opts.source)?;
     for path in [&opts.target, &opts.log, &opts.plugin_work_dir]
         .into_iter()
@@ -69,11 +72,11 @@ fn inspect(opts: Inspect) -> Result<()> {
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
-    let mut out = io::stdout().lock();
-    if opts.json {
-        serde_json::to_writer(&mut out, &report).map_err(io::Error::other)?;
-        writeln!(out)?;
-    } else {
+    if opts.json || output.agent {
+        return output.report(&report);
+    }
+    {
+        let mut out = io::stdout().lock();
         writeln!(
             out,
             "{}: {} blocks of {} bytes, {} groups, {}-byte descriptors",
@@ -140,10 +143,10 @@ fn json(value: &impl Serialize) -> Result<()> {
     writeln!(out)?;
     Ok(())
 }
-fn journal(opts: cli::JournalArgs) -> Result<()> {
+fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     let h = history(&opts.source, false)?;
-    if opts.json {
-        return json(&h.journal);
+    if opts.json || output.agent {
+        return output.report(&h.journal);
     }
     let mut out = io::stdout().lock();
     for w in &h.journal.warnings {
@@ -171,13 +174,29 @@ fn journal(opts: cli::JournalArgs) -> Result<()> {
     )?;
     Ok(())
 }
-fn timeline(opts: cli::Timeline) -> Result<()> {
-    let h = history(&opts.input.source, true)?;
+fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
+    let mut h = history(&opts.input.source, true)?;
+    h.events
+        .retain(|e| e.deleted_seq.is_some() && e.kind == "DELETED");
+    let order: std::collections::HashMap<_, _> = h
+        .journal
+        .transactions
+        .iter()
+        .enumerate()
+        .map(|(index, t)| (t.seq, index))
+        .collect();
+    h.events.sort_by_key(|e| {
+        (
+            e.deleted_seq.and_then(|seq| order.get(&seq)),
+            e.ino,
+            e.generation,
+        )
+    });
     for w in &h.journal.warnings {
-        eprintln!("Warning: {w}")
+        output.warning(w)?;
     }
-    if !opts.csv {
-        return json(&h.events);
+    if !opts.csv || output.agent {
+        return output.report(&h.events);
     }
     let mut out = io::stdout().lock();
     writeln!(out, "commit_time,seq,inode,name,path,uid,size,status")?;
@@ -198,25 +217,85 @@ fn timeline(opts: cli::Timeline) -> Result<()> {
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = match cli.command {
-        _ if cli.agent && !matches!(cli.command, Cmd::Dump(_)) => Err(Error::Invalid(
-            "--agent is currently supported by dump".into(),
-        )),
-        Cmd::Inspect(opts) => inspect(opts),
-        Cmd::Journal(o) => journal(o),
-        Cmd::Timeline(o) => timeline(o),
-        Cmd::Scan(o) => recover::scan(o),
-        Cmd::Dump(mut o) => {
-            o.scan.json |= cli.agent;
-            recover::dump(o)
+fn execute(cmd: Cmd, output: Output) -> Result<()> {
+    match cmd {
+        Cmd::Inspect(o) => inspect(o, output),
+        Cmd::Journal(o) => journal(o, output),
+        Cmd::Timeline(o) => timeline(o, output),
+        Cmd::Scan(o) => recover::scan(o, output, false),
+        Cmd::Filter(o) => recover::scan(o, output, true),
+        Cmd::Dump(o) => recover::dump(o, output),
+        Cmd::Plan { source, target } => output.report(&agent::plan(&source, target.as_deref())?),
+        Cmd::Doctor { source, target } => {
+            output.report(&agent::doctor(source.as_deref(), target.as_deref())?)
         }
+        Cmd::AgentGuide { topic, all, ko } => {
+            output.text(&agent::guide(topic.as_deref(), all, ko)?)
+        }
+        Cmd::Explain { key } => output.text(
+            agent::explanation(&key)
+                .ok_or_else(|| Error::Usage(format!("unknown explanation key {key}")))?,
+        ),
+        Cmd::Schema { name } => output.report(&schema::get(&name)?),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().collect();
+    let options = || args.iter().skip(1).take_while(|a| *a != "--");
+    let agent = options().any(|a| a == "--agent");
+    let command = cli::with_help(Cli::command()).color(clap::ColorChoice::Never);
+    let mut output = Output {
+        agent,
+        command: "necrofs",
     };
+    // Identify the command even if clap refuses its options.
+    if let Some(name) = options()
+        .filter_map(|a| a.to_str())
+        .find_map(cli::command_name)
+    {
+        output.command = name;
+    }
+    let parsed = command.try_get_matches_from(args.iter());
+    if let Ok(matches) = &parsed
+        && let Some(name) = matches.subcommand_name().and_then(cli::command_name)
+    {
+        output.command = name;
+    }
+    let result = output.start().and_then(|()| {
+        if agent
+            && options().filter_map(|a| a.to_str()).any(|a| {
+                matches!(
+                    a.split('=').next(),
+                    Some("--force-live" | "--allow-same-device")
+                )
+            })
+        {
+            return Err(Error::AgentOverride);
+        }
+        match parsed {
+            Ok(matches) => {
+                let cli =
+                    Cli::from_arg_matches(&matches).map_err(|e| Error::Usage(e.to_string()))?;
+                execute(cli.command, output)
+            }
+            Err(e) if e.exit_code() == 0 => output.text(&e.to_string()),
+            Err(e) if args.len() == 1 => Err(Error::Usage(format!(
+                "{e}\nStart with necrofs agent-guide."
+            ))),
+            Err(e) => Err(Error::Usage(e.to_string())),
+        }
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("necrofs: {e}");
+            if agent {
+                if output.failure(e.code(), e.key(), &e.to_string()).is_err() {
+                    return ExitCode::FAILURE;
+                }
+            } else {
+                eprintln!("necrofs: {e}");
+            }
             ExitCode::from(e.code())
         }
     }

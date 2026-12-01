@@ -1,0 +1,69 @@
+0	Operation completed. Review warnings and file-level status before using recovered data.
+1	Read, format or verification failure. Check the input and diagnostic before trying again.
+2|USAGE	Review the command's --help and correct the arguments.
+20|UNSAFE_OUTPUT	Choose a safe destination with sufficient space and review overlap and overwrite checks.
+22	Use an unmounted image and separate output storage. A human must review the source and destination.
+HUMAN_REQUIRED	Remove the safety override and use an unmounted copy. Refer any decision about live acquisition to a human.
+LIVE_SOURCE	The source filesystem is writable through a mount. Obtain an unmounted copy.
+IO_ERROR	Read or output I/O failed. Check access, the selected paths and storage health.
+INVALID_INPUT	The source, catalog or recovered output failed validation. Inspect the diagnostic and keep the original evidence.
+RESOURCE_LIMIT	The parser reached a resource limit. Retain the image and review the reported operation.
+SCAN_WARNING	Inspect the full diagnostic. Some metadata or candidate evidence may be incomplete.
+NEEDS_RECOVERY	Journal replay is pending. Scan uses a committed metadata overlay in memory.
+DISCARD_SUPPORTED	The underlying device advertises discard. Consult discard history if data blocks read as zero.
+FAST_COMMIT	The journal uses fast-commit records. Their contents cannot be reconstructed here.
+INLINE_DATA	File data may reside inside an inode. Recovery of inline contents is limited.
+BIGALLOC	Allocation is measured in clusters. Block-level recovery requires a supported allocation layout.
+META_BG	Descriptor placement differs from the supported conventional block-group layout.
+EXTERNAL_JOURNAL	The journal lives outside this filesystem. The supplied source lacks those journal blocks.
+ENCRYPT	The filesystem supports encryption. Encrypted names and contents require the appropriate keys.
+BAD_RANGES	Sector reads failed. The reader recorded byte ranges and returned zeros for unavailable bytes.
+JOURNAL_BACKUP	The journal was located using its superblock backup mapping.
+JOURNAL_LOCATION_INFERRED	The journal location was inferred from signatures. Treat its evidence conservatively.
+UNSUPPORTED_JOURNAL_COMPAT	The journal has unsupported features. Review the journal report before relying on an event.
+INVALID_TRANSACTION	A journal transaction failed structural validation. Its copies cannot establish reliable history.
+NO_JOURNAL	The source has no usable internal journal. Review free-space candidates.
+UNREADABLE_NAME_TRACE	The name evidence could not be read. Review remaining name hypotheses and their sources.
+UNSUPPORTED_INODE	The historical inode uses unsupported features. Its file mapping may be unavailable.
+EXTENT_TREE_INCOMPLETE	Only part of the extent map survived. Check the damaged ranges before using the output.
+OLDER_INODE_COPY	An older inode version supplied the available mapping. It can describe earlier bytes.
+VERIFIED	Deletion evidence, allocation and supported content checks passed. Compare with an independent pre-deletion digest.
+PARTIAL	Some byte ranges are damaged or missing. Report the half-open damaged_ranges intervals.
+UNVERIFIED	Evidence is insufficient to verify the historical contents. Keep the output separate for review.
+TRIMMED_SUSPECT	Data reads as zero. Check independent discard history before attributing a cause.
+EXACT_EXTENT	The inode journal records logical to physical block mappings.
+MAPPED_ORPHAN	A surviving extent leaf or indirect block supplies a map. Its file identity remains inferred.
+HIGH_STRUCTURAL	A parsed format supplies boundaries with consistent block availability. Compare the inferred file with independent evidence.
+HEURISTIC	Content or adjacency suggests a file. Review boundaries and estimated length.
+journal|A|B	The journal engines combine historical inode maps and directory names. Overwritten history can leave gaps.
+orphan|C	An orphan mapping block supplies part or all of a historical file layout.
+carve|D	Free blocks and recognizable file formats supply candidates when inode maps are missing.
+auxiliary|E	A Git object or editor artifact supplies a copy or fragment with separate provenance.
+engine	Select the recovery method: journal, orphan, carve or auxiliary.
+status	Select VERIFIED, PARTIAL, UNVERIFIED or TRIMMED_SUSPECT.
+uid	Original numeric file owner from inode evidence. Unknown values do not match a uid filter.
+path-prefix	Case-sensitive prefix of the displayed candidate path.
+deleted|deleted_at|deleted-after|deleted-before	Deletion time in Unix seconds. Selection uses inode deletion time, falling back to transaction commit time.
+name_source|name_evidence|name_hypotheses	Review the observed names, ranked hypotheses, evidence tier, weight and source independently of file integrity.
+source_sha256	SHA-256 of the source image bytes, binding this catalog or manifest to its input.
+content_sha256	SHA-256 of the recovered bytes. Compare it with a digest recorded before deletion.
+files	List of candidate records. Inspect ok and status independently for each recovered file.
+ok	File-level true requires VERIFIED status and successful output verification. An agent result's ok describes command completion.
+damaged_ranges	Half-open byte intervals [start,end) in the logical file that could not be recovered intact.
+output|output_encoding	Relative path in the dump and encoding used for non-UTF-8 output names.
+path|name	Displayed historical path or inferred name. Use name_hypotheses to inspect provenance.
+size|size_known|size_exact	Logical file length in bytes and evidence about its precision.
+ino|generation	Historical inode number and reuse generation. These may be absent for inferred candidates.
+commit_time|deleted_seq	Deletion transaction commit time in Unix seconds and its journal sequence number.
+free_block_ratio	Fraction of candidate blocks currently free in the allocation bitmap.
+mtime|attributes	Recorded modification time and historical inode ownership, mode and timestamps when available.
+runs	Logical and physical storage runs, with length measured in filesystem blocks.
+kind	DELETED, an earlier version (PREV_VERSION), or an inferred candidate kind.
+trusted	The historical identity meets journal evidence checks. Review status for current data survival.
+flags|confidence	Evidence qualifications and confidence in the file mapping or inferred format.
+git_oid	Git object identifier for an extracted blob.
+duplicate_group	Shared content digest linking multiple candidates with identical recovered bytes.
+orphan_map	Location and provenance of the orphan block mapping.
+variables	Internal variable names extracted by a supported format analyzer.
+warnings	Diagnostics encountered while reading the source and inferring candidates.
+replayed_blocks	Number of committed metadata blocks applied to the virtual recovery overlay.

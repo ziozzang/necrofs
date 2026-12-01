@@ -1,0 +1,32 @@
+---
+source: tests/export.rs
+---
+Inspect an unmounted source and print a read-only recovery plan
+
+Usage: necrofs plan [OPTIONS] --source <SOURCE>
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+      --source <SOURCE>
+
+
+      --target <TARGET>
+          Proposed directory on recovery storage. Defaults to ./recovered
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Inspects the source read-only and checks the proposed destination. Prints steps and argv without creating a catalog or output. The default target is ./recovered.
+
+Examples
+  necrofs plan --source copy.img
+  necrofs plan --source copy.img --target restored
+  necrofs plan --source copy.img --agent
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide workflow.
