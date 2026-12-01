@@ -42,6 +42,18 @@ pub(crate) struct Journal {
     invalid_headers: BTreeSet<(u32, u32)>,
 }
 
+// Bound the total decoded copy payload and revoke entries across all transactions.
+const MAX_EVIDENCE_BYTES: usize = 256 * 1024 * 1024;
+
+fn charge_evidence(remaining: &mut usize, bytes: usize) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(bytes)
+        .ok_or(crate::error::Error::ResourceLimit(
+            "journal evidence exceeds the 256 MiB limit",
+        ))?;
+    Ok(())
+}
+
 struct Ring {
     map: Vec<mapping::Run>,
     first: u32,
@@ -131,6 +143,7 @@ impl Ring {
         start: u32,
         seq: u32,
         claimed: &mut BTreeSet<u32>,
+        remaining: &mut usize,
     ) -> Result<Transaction> {
         let mut tx = Transaction {
             seq,
@@ -148,10 +161,14 @@ impl Ring {
             if be32(&b, 0)? != J_MAGIC || be32(&b, J_SEQ)? != seq {
                 break;
             }
-            claimed.insert(pos);
+            if !claimed.insert(pos) {
+                break;
+            }
             match be32(&b, J_KIND)? {
                 1 => {
-                    let control_ok = !checksummed || valid_control(&b, b.len() - 4, self.seed)?;
+                    if checksummed && !valid_control(&b, b.len() - 4, self.seed)? {
+                        return Err(invalid("invalid descriptor checksum"));
+                    }
                     for tag in self.tags(&b)? {
                         if tag.home >= vol.fs.block_count {
                             return Err(invalid("journal home block outside filesystem"));
@@ -161,20 +178,21 @@ impl Ring {
                             return Err(invalid("descriptor exceeds journal ring"));
                         }
                         let mut data = self.block(vol, pos)?;
-                        let sum = journal_crc(journal_crc(self.seed, &seq.to_be_bytes()), &data);
-                        let mask = if self.features & 16 != 0 {
-                            u32::MAX
-                        } else {
-                            0xffff
-                        };
-                        let ok = checksummed.then_some(control_ok && sum & mask == tag.sum);
-                        if !checksummed && be32(&data, 0)? == J_MAGIC {
+                        if be32(&data, 0)? == J_MAGIC || !claimed.insert(pos) {
                             return Ok(tx);
                         }
-                        // A stale descriptor may overlap a newer transaction header.
-                        if be32(&data, 0)? != J_MAGIC {
-                            claimed.insert(pos);
-                        }
+                        charge_evidence(remaining, data.len())?;
+                        let ok = checksummed.then(|| {
+                            let sum =
+                                journal_crc(journal_crc(self.seed, &seq.to_be_bytes()), &data);
+                            let mask = if self.features & 16 != 0 {
+                                u32::MAX
+                            } else {
+                                0xffff
+                            };
+                            sum & mask == tag.sum
+                        });
+                        // Escape restoration is safe only after claiming a unique slot.
                         if tag.flags & 1 != 0 {
                             data.get_mut(..4)
                                 .ok_or_else(|| invalid("short escape"))?
@@ -209,6 +227,7 @@ impl Ring {
                     if list.len() % stride != 0 {
                         return Err(invalid("partial revoke entry"));
                     }
+                    charge_evidence(remaining, list.len() / stride * size_of::<u64>())?;
                     for item in list.chunks_exact(stride) {
                         tx.revoked.push(if stride == 8 {
                             u64::from_be_bytes(field(item, 0)?)
@@ -375,11 +394,12 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
             })
             .unwrap_or(first)
     };
+    let mut remaining = MAX_EVIDENCE_BYTES;
     for (&pos, &(seq, _)) in heads.range(boundary..).chain(heads.range(..boundary)) {
         if claimed.contains(&pos) {
             continue;
         }
-        match ring.transaction(vol, pos, seq, &mut claimed) {
+        match ring.transaction(vol, pos, seq, &mut claimed, &mut remaining) {
             Ok(t) => transactions.push(t),
             Err(crate::error::Error::Invalid(s)) => {
                 invalid_headers.insert((seq, pos));
@@ -455,6 +475,7 @@ impl Journal {
             for c in &t.copies {
                 blocks.insert(c.fs_block, c.bytes.clone());
             }
+            // Linux jbd2_journal_test_revoke includes the revoke transaction itself.
             for n in &t.revoked {
                 blocks.remove(n);
             }
@@ -500,6 +521,18 @@ mod tests {
         }
     }
     #[test]
+    fn journal_evidence_budget_stops_at_the_last_byte() {
+        let mut remaining = 8192;
+        charge_evidence(&mut remaining, 4096).unwrap();
+        charge_evidence(&mut remaining, 4096).unwrap();
+        assert!(matches!(
+            charge_evidence(&mut remaining, 1),
+            Err(crate::error::Error::ResourceLimit(_))
+        ));
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
     fn replay_follows_head_sequence_wrap_and_revokes_only_committed_blocks() -> Result<()> {
         let mut j = Journal {
             first: 1,
@@ -512,13 +545,19 @@ mod tests {
             transactions: vec![
                 transaction(91, 2, 4, true, &[10], &[]),
                 transaction(u32::MAX, 8, 1, true, &[20, 21], &[]),
-                transaction(0, 1, 4, true, &[22], &[20]),
+                transaction(0, 1, 4, true, &[20, 22], &[20]),
                 transaction(1, 4, 7, false, &[23], &[21]),
             ],
         };
         let overlay = j.overlay(true)?;
         assert_eq!(overlay.keys().copied().collect::<Vec<_>>(), vec![21, 22]);
         assert!(j.overlay(false)?.is_empty());
+        // A subsequent committed copy is newer than the revoke.
+        j.transactions[3] = transaction(1, 4, 7, true, &[20], &[]);
+        assert_eq!(
+            j.overlay(true)?.get(&20),
+            Some(&1u32.to_be_bytes().to_vec())
+        );
         j.transactions[1].copies[0].csum_ok = Some(false);
         assert!(j.overlay(true).is_err());
         Ok(())

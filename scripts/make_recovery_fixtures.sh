@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Derive additional real-kernel scenarios from the frozen pre-deletion images.
 set -euo pipefail
+[[ $(id -u) != 0 ]] || { echo "Run as an ordinary user" >&2; exit 1; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 source "$ROOT/scripts/private_loop.sh"
 dest="$ROOT/tests/fixtures/recovery"

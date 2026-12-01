@@ -78,4 +78,15 @@ refuse dump "${confirm[@]}"
 unmount_image
 detach_image
 [[ $(sha256sum "$work/source") == "$source_hash" ]]
+# Verify the confidence flags in the filesystem written to a disposable block target.
+python3 "$ROOT/tests/confidence.py" --fixture "$work/uncertain"
+attach_image
+our_loop
+sudo -n "$bin" dump --source "$work/uncertain" --catalog "$work/uncertain.db" \
+    --target-kind block --target "$loop" --i-understand-this-erases "$loop"
+mount_image ro,noload
+our_mount
+sudo -n cat "$mnt/manifest.json" | python3 "$ROOT/tests/confidence.py" --manifest
+unmount_image
+detach_image
 echo "PASS: 9 file hashes, missing/mismatched confirmation, insufficient capacity, source overlap, shared and nested loop backing, mounted refusal, detached."

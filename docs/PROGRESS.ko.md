@@ -176,3 +176,22 @@ F4 (DIND) sparse and large file hashes match
 8 MiB 장치는 쓰기 전에 거부했고 32 MiB 장치에는 정상 기록했다. 중간 시험에서 원본이 빈 백킹 이미지일 때 겹침 판정보다 Ext 서명 오류가 먼저 나와 검사 순서를 고쳤다. 스트리밍 적용 뒤 관리자 소유 매니페스트의 권한이 0600이 되어 독립 재검사도 일회용 마운트에서 관리자 권한으로 읽도록 했다. 종료 후 남은 시험용 루프와 마운트는 0개였다.
 
 전체 cargo test --locked에서 Rust 시험 27개가 통과했고 실패와 무시된 시험은 0개였다. 기존 디렉터리 복구도 원본 이미지 13개에서 파일 117개를 대조했다.
+
+## 삭제 파일 성공 판정과 원본 보호
+
+수정 전에는 디렉터리, 파일시스템 이미지, 루프 장치에 덤프할 때 세 파일이 잘못 성공 처리됐다. 수정 후에는 세 출력 모두 files_partial/에 기록하고 ok=false로 표시한다. 체크섬이 틀린 inode 표에서 특정 파일 기록 전체를 잃은 네 번째 사례도 이전 사본을 성공 처리하지 않는다. 기존 시험 이미지 13개의 파일 117개는 경로·내용 해시·수정 시각이 모두 일치했다.
+
+기존 코드는 경로 상태 4개를 15번 방문했고, 파티션 상위 디스크를 점유한 장치를 빠뜨렸다. 그룹 크기가 1블록인 입력과 체크섬이 틀린 저널 블록 목록도 통과시켰다. 시험 이미지 생성기는 root로 실행한 상황을 모의했을 때 준비 단계에 진입했다. 이 시험은 모두 수정 후 통과했다. 바이너리 취소 기록, 손상된 취소 기록, 같은 트랜잭션의 취소 순서는 기존 구현도 커널의 동작과 일치했다.
+
+최종 Cargo 시험은 33개 통과, 실패 0개, 건너뜀 0개였다. 세 루프 시험 뒤 작업 폴더에 연결된 장치와 마운트는 각각 0개였다.
+
+```text
+cargo fmt --check (종료 코드 0)
+cargo clippy --locked --all-targets -- -D warnings (종료 코드 0)
+cargo test --locked (종료 코드 0)
+checksum_lost_inode_identity: UNVERIFIED False
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+scripts/test_loop_safety.sh: output guards 20; live refusal 22; LIVE_SOURCE; detached.
+scripts/test_export_loop.sh: latest_extent_unreadable: ('UNVERIFIED', False, 'files_partial/study/large.npy')
+scripts/test_live_maps.sh: F4 (DIND) sparse and large file hashes match
+```

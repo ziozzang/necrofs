@@ -56,11 +56,19 @@ done
 # Covering the workspace hides the backing pathname and exercises the loop status lookup.
 # The bind disappears when the namespace exits, including on test failure.
 our_mount
-sudo -n unshare --mount --propagation private bash -eu -c '
-    mount --bind "$1" "$2"
-    [[ ! -e "$2/disk.img" ]]
-    "$3" inspect --source "$2" --json
-' _ "$mnt" "$work" "$bin" > "$work/result"
+(
+    alias_dir=$(mktemp -d "$ROOT/.fixture-alias-XXXXXXXX")
+    trap 'rm -f -- "$alias_dir/source"; rmdir -- "$alias_dir"' EXIT
+    ln -- "$image" "$alias_dir/source"
+    sudo -n unshare --mount --propagation private bash -eu -c '
+        mount --bind "$1" "$2"
+        [[ ! -e "$2/disk.img" ]]
+        "$3" inspect --source "$2" --json
+        code=0
+        "$3" inspect --source "$2" --target "$4" >/dev/null || code=$?
+        [[ $code == 20 ]]
+    ' _ "$mnt" "$work" "$bin" "$alias_dir/source"
+) > "$work/result"
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["source_kind"] == "MountedPath" and r["mounted_rw"] is False' "$work/result"
 # A safe sibling shares a staging parent with the source mount.
 "$bin" dump --source "$image" --catalog "$work/catalog.sqlite" --target "$work/restored"

@@ -43,7 +43,7 @@ pub(crate) fn save(
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     tx.execute(
-        "INSERT INTO source VALUES(1,?,?,?,?)",
+        "INSERT INTO source VALUES(2,?,?,?,?)",
         params![
             digest,
             dirty,
@@ -136,7 +136,7 @@ pub(crate) struct Snapshot {
 }
 
 /// Open an immutable catalog without SQLite sidecar I/O and require the exact source digest.
-pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Snapshot> {
+pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Option<Snapshot>> {
     let path = opts.catalog.canonicalize()?;
     let encoded: String = path
         .as_os_str()
@@ -149,15 +149,21 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Snapshot> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY")?;
-    let (hash, replayed, dirty, warnings): (String, i64, bool, String) = db.query_row(
-        "SELECT sha256,replayed_blocks,needs_recovery,warnings FROM source WHERE schema_version=1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    let (version, hash, replayed, dirty, warnings): (u32, String, i64, bool, String) = db
+        .query_row(
+            "SELECT schema_version,sha256,replayed_blocks,needs_recovery,warnings FROM source",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
     if hash != digest {
         return Err(Error::Invalid(
             "catalog belongs to different source bytes".into(),
         ));
+    }
+    match version {
+        1 => return Ok(None), // Recompute confidence from the digest-matched source.
+        2 => (),
+        _ => return Err(Error::Invalid("unsupported catalog version".into())),
     }
     let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation")?;
     let mut rows = Vec::new();
@@ -167,12 +173,12 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Snapshot> {
             rows.push(c)
         }
     }
-    Ok(Snapshot {
+    Ok(Some(Snapshot {
         rows,
         replayed,
         dirty,
         warnings: serde_json::from_str(&warnings)?,
-    })
+    }))
 }
 
 pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {

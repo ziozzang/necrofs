@@ -64,38 +64,47 @@ fn backing_identity(sys: &Path, strict: bool) -> Result<Option<LoopBacking>> {
             )));
         }
     };
-    // A visible pathname may refer to a different inode in another mount namespace.
-    if strict {
-        return loop_status(sys);
-    }
-    let name = name.strip_suffix(b"\n").unwrap_or(&name);
-    let path = Path::new(std::ffi::OsStr::from_bytes(name));
-    // A deleted or unreachable pathname can coincide with a different local name.
-    // Only the kernel can identify that backing inode.
-    let reason = if path.is_absolute() && !name.ends_with(b" (deleted)") {
-        match fs::metadata(path) {
-            Ok(meta) => {
-                return Ok(Some(if meta.file_type().is_block_device() {
-                    LoopBacking::Device(meta.rdev())
-                } else {
-                    LoopBacking::Image(meta.dev(), meta.ino())
-                }));
-            }
-            Err(e) => e.to_string(),
+    identify_active_backing(sys, strict, &name, || loop_status(sys))
+}
+
+fn identify_active_backing(
+    sys: &Path,
+    strict: bool,
+    name: &[u8],
+    status: impl FnOnce() -> Result<Option<LoopBacking>>,
+) -> Result<Option<LoopBacking>> {
+    // In another mount namespace the same spelling may name a different inode.
+    let error = match status() {
+        Ok(identity) => return Ok(identity),
+        Err(_) if !sys.join("loop/backing_file").try_exists()? => return Ok(None),
+        Err(Error::Io(e))
+            if !strict && matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::NotFound) =>
+        {
+            e
         }
-    } else {
-        "backing path is detached or unreachable".into()
+        Err(e) => {
+            return Err(Error::Invalid(format!(
+                "cannot identify active loop {}: {e}",
+                sys.display()
+            )));
+        }
     };
-    match loop_status(sys) {
-        Ok(id) => Ok(id),
-        Err(_) if matches!(fs::metadata(&backing),Err(e) if e.kind() == ErrorKind::NotFound) => {
-            Ok(None)
-        }
-        Err(status) => Err(Error::Invalid(format!(
-            "cannot identify active loop backing file for {}: {reason} (loop status: {status})",
-            sys.display()
-        ))),
+    let name = name.strip_suffix(b"\n").unwrap_or(name);
+    let path = Path::new(std::ffi::OsStr::from_bytes(name));
+    if path.is_absolute()
+        && !name.ends_with(b" (deleted)")
+        && let Ok(meta) = fs::metadata(path)
+    {
+        return Ok(Some(if meta.file_type().is_block_device() {
+            LoopBacking::Device(meta.rdev())
+        } else {
+            LoopBacking::Image(meta.dev(), meta.ino())
+        }));
     }
+    Err(Error::Invalid(format!(
+        "cannot identify active loop backing file for {}: {error}",
+        sys.display()
+    )))
 }
 
 fn loop_aliases(root: &Path, strict: bool) -> Result<HashMap<LoopBacking, Vec<u64>>> {
@@ -176,7 +185,11 @@ pub(super) fn inventory(
         }
         // A partition can inherit a stack from its disk. Follow the disk's
         // underlying devices without expanding its independent partitions.
-        for edges in [node.join("holders"), disk.join("slaves")] {
+        let parent_holders = (disk != node).then(|| disk.join("holders"));
+        for edges in [node.join("holders"), disk.join("slaves")]
+            .into_iter()
+            .chain(parent_holders)
+        {
             for entry in fs::read_dir(edges)? {
                 work.push(LoopBacking::Device(sys_id(&entry?.path())?));
             }
@@ -316,6 +329,7 @@ mod tests {
         let disk = root.join("disk");
         fs::create_dir(&disk).unwrap();
         fs::create_dir(disk.join("slaves")).unwrap();
+        fs::create_dir(disk.join("holders")).unwrap();
         for id in ["8:3", "8:4"] {
             fs::rename(devices.join(id), disk.join(id)).unwrap();
             fs::write(disk.join(id).join("partition"), "1").unwrap();
@@ -327,11 +341,30 @@ mod tests {
             root.join("dev/block/8:3/holders/array"),
         )
         .unwrap();
+        // A mapping may hold the whole disk even when the source is a partition.
+        symlink(devices.join("9:0"), disk.join("holders/whole")).unwrap();
+        let part = inventory(root, Some(libc::makedev(8, 4)), None).unwrap();
+        assert!(part.devices.contains(&libc::makedev(9, 0)));
         let ids = inventory(root, Some(libc::makedev(9, 0)), None)
             .unwrap()
             .devices;
         assert!(ids.contains(&libc::makedev(8, 3)));
         assert!(!ids.contains(&libc::makedev(8, 4)));
+    }
+
+    #[test]
+    fn active_loop_uses_the_kernel_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("visible");
+        fs::write(&path, []).unwrap();
+        let kernel = Some(LoopBacking::Image(11, 29));
+        assert_eq!(
+            identify_active_backing(dir.path(), false, path.as_os_str().as_bytes(), || Ok(
+                kernel
+            ))
+            .unwrap(),
+            kernel
+        );
     }
 
     #[test]
@@ -373,9 +406,9 @@ mod tests {
         fs::write(&second, []).unwrap();
         for (name, id, file) in [
             ("md0", "9:0", None),
-            ("loop1", "7:1", Some(&first)),
-            ("loop2", "7:2", Some(&second)),
-            ("loop3", "7:3", Some(&first)),
+            ("loop4000001", "7:1", Some(&first)),
+            ("loop4000002", "7:2", Some(&second)),
+            ("loop4000003", "7:3", Some(&first)),
         ] {
             let node = root.join("class/block").join(name);
             fs::create_dir_all(node.join("holders")).unwrap();
@@ -387,7 +420,7 @@ mod tests {
                 fs::write(node.join("loop/backing_file"), file.as_os_str().as_bytes()).unwrap();
             }
         }
-        for member in ["loop1", "loop2"] {
+        for member in ["loop4000001", "loop4000002"] {
             symlink(
                 root.join("class/block").join(member),
                 root.join("class/block/md0/slaves").join(member),

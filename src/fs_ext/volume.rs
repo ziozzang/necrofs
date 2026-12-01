@@ -52,7 +52,7 @@ impl<'a> Volume<'a> {
             || fs.inodes_per_group == 0
             || fs.inodes_per_group > bits
             || fs.blocks_per_group > bits
-            || u64::from(fs.inodes).div_ceil(fs.inodes_per_group.into()) > fs.groups
+            || u64::from(fs.inodes).div_ceil(fs.inodes_per_group.into()) != fs.groups
         {
             return Err(invalid("invalid group bitmap geometry"));
         }

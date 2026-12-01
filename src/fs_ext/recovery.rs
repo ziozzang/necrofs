@@ -19,13 +19,13 @@ pub(crate) struct Candidate {
     pub damaged_ranges: Vec<[u64; 2]>,
     pub content_sha256: String,
 }
-fn signature(name: &str, first: &[u8]) -> bool {
+fn signature(name: &str, first: &[u8], file_size: u64) -> bool {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     match ext.as_deref() {
         Some("py" | "r" | "sh" | "m" | "txt" | "csv") => {
             let text = match std::str::from_utf8(first) {
                 Ok(s) => Some(s),
-                Err(e) if e.error_len().is_none() => {
+                Err(e) if (first.len() as u64) < file_size && e.error_len().is_none() => {
                     std::str::from_utf8(&first[..e.valid_up_to()]).ok()
                 }
                 _ => None,
@@ -140,7 +140,7 @@ impl<'a> Recovery<'a> {
             "UNVERIFIED"
         } else if !nonzero {
             "TRIMMED_SUSPECT"
-        } else if event.trusted && mapped > 0 && signature(&event.name, &first) {
+        } else if event.trusted && mapped > 0 && signature(&event.name, &first, event.size) {
             "VERIFIED"
         } else {
             "UNVERIFIED"

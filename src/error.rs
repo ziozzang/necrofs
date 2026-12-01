@@ -6,6 +6,7 @@ pub(crate) enum Error {
     Invalid(String),
     Output(String),
     Live,
+    ResourceLimit(&'static str),
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -32,6 +33,7 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "{e}"),
             Self::Invalid(s) => write!(f, "{s}"),
             Self::Output(s) => write!(f, "unsafe output: {s}"),
+            Self::ResourceLimit(message) => f.write_str(message),
             Self::Live => write!(
                 f,
                 "source is mounted read-write; inspect an unmounted copy or explicitly use --force-live"

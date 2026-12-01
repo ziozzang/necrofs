@@ -58,40 +58,44 @@ impl Evidence {
         prepare: impl Fn(&mut dyn Iterator<Item = &Candidate>) -> Result<T>,
     ) -> Result<(String, Snapshot, T)> {
         let digest = self.digest()?;
-        if !opts.catalog.try_exists()? {
-            let mut h = history::read(&mut self.reader, &self.fs)?;
-            let mut r = Recovery::new(&mut self.reader, &self.fs, &h.journal)?;
-            let mut rows = std::mem::take(&mut h.events)
-                .into_iter()
-                .map(|e| r.stream(e, &mut io::sink()))
-                .collect::<Result<Vec<_>>>()?;
-            if self.digest()? != digest {
-                return Err(Error::Invalid("source changed during scan".into()));
-            }
-            if !self.reader.bad_ranges.is_empty() {
-                h.journal.warnings.push("BAD_RANGES".into());
-            }
-            let plan = prepare(&mut rows.iter().filter(|c| catalog::selected(opts, c)))?;
-            self.source.guard_catalog(&opts.catalog)?;
-            if dry_run || catalog::save(&opts.catalog, &digest, self.fs.needs_recovery, &h, &rows)?
-            {
-                rows.retain(|c| catalog::selected(opts, c));
-                return Ok((
-                    digest,
-                    Snapshot {
-                        rows,
-                        dirty: self.fs.needs_recovery,
-                        replayed: h.replayed_blocks as i64,
-                        warnings: h.journal.warnings,
-                    },
-                    plan,
-                ));
-            }
-            // Another scan published first. Require its source identity and plan from its records.
+        let existing = opts.catalog.try_exists()?;
+        if existing && let Some(view) = catalog::load(opts, &digest)? {
+            let plan = prepare(&mut view.rows.iter())?;
+            return Ok((digest, view, plan));
         }
-        let view = catalog::load(opts, &digest)?;
-        let plan = prepare(&mut view.rows.iter())?;
-        Ok((digest, view, plan))
+        let mut h = history::read(&mut self.reader, &self.fs)?;
+        let mut r = Recovery::new(&mut self.reader, &self.fs, &h.journal)?;
+        let mut rows = std::mem::take(&mut h.events)
+            .into_iter()
+            .map(|e| r.stream(e, &mut io::sink()))
+            .collect::<Result<Vec<_>>>()?;
+        if self.digest()? != digest {
+            return Err(Error::Invalid("source changed during scan".into()));
+        }
+        if !self.reader.bad_ranges.is_empty() {
+            h.journal.warnings.push("BAD_RANGES".into());
+        }
+        let plan = prepare(&mut rows.iter().filter(|c| catalog::selected(opts, c)))?;
+        self.source.guard_catalog(&opts.catalog)?;
+        if !existing
+            && !dry_run
+            && !catalog::save(&opts.catalog, &digest, self.fs.needs_recovery, &h, &rows)?
+            && let Some(view) = catalog::load(opts, &digest)?
+        {
+            let plan = prepare(&mut view.rows.iter())?;
+            return Ok((digest, view, plan));
+        }
+        rows.retain(|c| catalog::selected(opts, c));
+        Ok((
+            digest,
+            Snapshot {
+                rows,
+                dirty: self.fs.needs_recovery,
+                replayed: h.replayed_blocks as i64,
+                warnings: h.journal.warnings,
+            },
+            plan,
+        ))
     }
 }
 

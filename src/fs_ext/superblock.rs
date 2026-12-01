@@ -140,6 +140,25 @@ impl Superblock {
         {
             return Err(Error::Invalid("invalid descriptor or inode size".into()));
         }
+        // Every group needs two allocation bitmaps plus space for its inode table.
+        // flex_bg may move those blocks between groups, but cannot remove them.
+        let inodes_per_group = le32(b, INODES_PER_GROUP)?;
+        let table_blocks =
+            (u64::from(inodes_per_group) * u64::from(inode_size)).div_ceil(block_size.into());
+        if u64::from(blocks_per_group) < 2 + table_blocks || groups > u64::from(u32::MAX) {
+            return Err(Error::Invalid("invalid group metadata geometry".into()));
+        }
+        if incompat & 16 == 0 {
+            let descriptors = groups
+                .checked_mul(descriptor_size.into())
+                .ok_or_else(|| Error::Invalid("group descriptor table overflow".into()))?;
+            let available = block_count - u64::from(first_data_block) - 1;
+            if descriptors.div_ceil(block_size.into()) > available {
+                return Err(Error::Invalid(
+                    "group descriptor table exceeds filesystem".into(),
+                ));
+            }
+        }
         let mut features = Vec::new();
         for (class, word, table) in [
             ("compat", compat, COMPAT_NAMES),
@@ -166,7 +185,7 @@ impl Superblock {
             descriptor_size,
             inode_size,
             inodes: le32(b, INODES)?,
-            inodes_per_group: le32(b, INODES_PER_GROUP)?,
+            inodes_per_group,
             compat,
             incompat,
             ro_compat,
@@ -256,6 +275,13 @@ mod tests {
                 "field {at:#x} = {value}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_groups_too_small_for_their_metadata() {
+        let mut b = header();
+        b[BLOCKS_PER_GROUP..BLOCKS_PER_GROUP + 4].copy_from_slice(&1u32.to_le_bytes());
+        assert!(Superblock::parse(&b, 64 * 4096).is_err());
     }
 
     #[test]

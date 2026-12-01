@@ -177,3 +177,22 @@ F4 (DIND) sparse and large file hashes match
 The loop gate used an 8 MiB target for the space refusal and a 32 MiB target for the successful transfer. The initial implementation checked the Ext signature before the block overlap check. The loop gate caught the wrong exit code on a blank backing image, and destination checks now precede source parsing. During streaming conversion the generated manifest became root-owned with mode 0600. The independent mounted readback runs with fixture privileges. All fixture loops and mounts were released.
 
 The full cargo test --locked run passed all 27 Rust test entries, with zero failed or ignored. The directory regression checked 117 files across 13 source images.
+
+## Recovery confidence and source protection
+
+The baseline marked three uncertain files VERIFIED in directory, filesystem-image and loop-device dumps. The repaired manifests put all three in files_partial/ with ok=false. A fourth case erased an inode record in a checksum-failing table copy. Its older readable version also lost verified status. All 117 files in the 13 unchanged reference images still matched the captured names, hashes and modification times.
+
+Before the fixes a shared directory ancestry took 15 visits to search four states, the device inventory missed a whole-disk holder, and the parser accepted one-block groups and an invalid descriptor checksum. The fixture generator entered setup when asked to simulate root. Binary revoke decoding, corrupt revoke records and the same-transaction replay order already behaved as Linux specifies.
+
+Final gate output excerpts follow. The Cargo suite passed 33 tests with zero failures or ignored tests. The loop gates released their mounts and devices.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+cargo test --locked (exit 0)
+checksum_lost_inode_identity: UNVERIFIED False
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+scripts/test_loop_safety.sh: output guards 20; live refusal 22; LIVE_SOURCE; detached.
+scripts/test_export_loop.sh: latest_extent_unreadable: ('UNVERIFIED', False, 'files_partial/study/large.npy')
+scripts/test_live_maps.sh: F4 (DIND) sparse and large file hashes match
+```

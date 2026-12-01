@@ -21,7 +21,7 @@ def crc(data, state=0xffffffff):
     return state
 
 
-def build(path, feature, commit, corrupt):
+def build(path, feature, commit, corrupt, *, revoke=None, damage=None):
     addresses = [int(run("debugfs", "-R", f"bmap <8> {i}", path)) for i in range(9)]
     ring = [bytearray(BS) for _ in addresses]
     seq = 17
@@ -50,12 +50,32 @@ def build(path, feature, commit, corrupt):
         if not flags & 2:
             desc[pos:pos+16] = UUID
             pos += 16
+    if damage == "missing_last":
+        # Zero is a legal legacy tag with no LAST_TAG bit.
+        desc[12:] = bytes(BS-12)
+    if revoke is not None:
+        ring[4][:] = ring[3]
+        ring[3] = bytearray(BS)
+        stride = 8 if feature & 2 else 4
+        struct.pack_into(">4I", ring[3], 0, MAGIC, 5, seq, 16 + stride)
+        ring[3][16:16+stride] = revoke.to_bytes(stride, "big")
+        if damage == "revoke_count":
+            struct.pack_into(">I", ring[3], 12, 17)
+        if feature & 24:
+            struct.pack_into(">I", ring[3], BS-4, crc(ring[3], crc(UUID)))
     if feature & 24:
         struct.pack_into(">I", desc, BS-4, crc(desc, crc(UUID)))
         if commit:
-            struct.pack_into(">I", ring[3], 16, crc(ring[3], crc(UUID)))
+            control = ring[3 if revoke is None else 4]
+            struct.pack_into(">I", control, 16, crc(control, crc(UUID)))
         ring[0][80] = 4
         struct.pack_into(">I", ring[0], 252, crc(ring[0][:1024]))
+    if damage == "super_checksum":
+        ring[0][252] ^= 1
+    if damage == "descriptor_checksum":
+        desc[-1] ^= 1
+    if damage == "revoke_checksum":
+        ring[3][-1] ^= 1
     if corrupt:
         ring[2][7] ^= 1
     with path.open("r+b") as stream:
@@ -83,6 +103,37 @@ def main(binary):
                 assert [a["jblk"], b["jblk"]] == [1, 2] and a["first_word"] == MAGIC
                 if feature & 24:
                     assert a["csum_ok"] and b["csum_ok"] == (not corrupt)
+        for feature, revoke in [(1, 81), (19, 2**32 + 81)]:
+            img.chmod(0o600)
+            build(img, feature, True, False, revoke=revoke)
+            journal = json.loads(run(binary, "journal", "--source", img, "--json"))
+            tx, = journal["transactions"]
+            assert tx["committed"] and tx["revoked"] == [revoke]
+        for feature, revoke, damage, expected in [
+            (19, 81, "revoke_count", "partial revoke entry"),
+            (19, 81, "revoke_checksum", "invalid revoke checksum"),
+            (0, None, "missing_last", "lacks LAST_TAG"),
+            (18, None, "super_checksum", "superblock checksum"),
+            (32, None, "fast_commit", "cannot safely replay"),
+            (18, None, "descriptor_checksum", "invalid descriptor checksum"),
+        ]:
+            build(img, feature, True, False, revoke=revoke, damage=damage)
+            if damage == "fast_commit":
+                with img.open("r+b") as stream:
+                    stream.seek(1024 + 0x60)
+                    word, = struct.unpack("<I", stream.read(4))
+                    stream.seek(-4, 1)
+                    stream.write(struct.pack("<I", word | 4))
+            result = subprocess.run([binary, "timeline" if damage == "fast_commit" else "journal",
+                                     "--source", img, "--json"], capture_output=True, text=True)
+            if damage in ("super_checksum", "fast_commit"):
+                assert result.returncode != 0 and expected in result.stderr, result
+            else:
+                assert result.returncode == 0, result.stderr
+                journal = json.loads(result.stdout)
+                assert any(expected in w for w in journal["warnings"]), (damage, journal["warnings"])
+                assert not any(t["copies"] for t in journal["transactions"])
+            print(damage, "checked")
         print("Synthetic rings: five tag layouts, wrap, escape, missing commit and checksum mismatch.")
 
 

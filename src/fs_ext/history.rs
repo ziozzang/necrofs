@@ -18,6 +18,8 @@ pub(crate) struct Version {
     pub ino: u32,
     pub seq: u32,
     pub jblk: u32,
+    #[serde(skip)]
+    table_block: u64,
     pub generation: u32,
     pub mode: u16,
     pub attributes: Attributes,
@@ -110,28 +112,51 @@ fn current_dirs(vol: &mut Volume<'_>) -> Result<(BTreeMap<u32, String>, BTreeMap
     }
     Ok((paths, owners))
 }
+type ParentNames<'a> = BTreeMap<u32, Vec<&'a Name>>;
+
+fn parents_by_inode(names: &[Name]) -> ParentNames<'_> {
+    let mut parents = ParentNames::new();
+    for n in names.iter().filter(|n| n.trusted) {
+        parents.entry(n.ino).or_default().push(n);
+    }
+    parents
+}
+
 fn paths_at(
     ino: u32,
     order: usize,
-    names: &[Name],
+    parents: &ParentNames<'_>,
     current: &BTreeMap<u32, String>,
-    seen: &mut BTreeSet<u32>,
+    active: &mut BTreeSet<u32>,
+    visited: &mut BTreeMap<(u32, usize), usize>,
 ) -> Option<String> {
     if ino == 2 {
         return Some(String::new());
     }
-    if seen.len() >= 128 || !seen.insert(ino) {
+    let depth = active.len();
+    if depth >= 128
+        || active.contains(&ino)
+        || visited
+            .get(&(ino, order))
+            .is_some_and(|&prior| prior <= depth)
+    {
         return None;
     }
-    let path = names
-        .iter()
-        .rev()
-        .filter(|n| n.ino == ino && n.order <= order && n.trusted)
-        .find_map(|n| {
-            paths_at(n.dir_ino, n.order, names, current, seen).map(|p| format!("{p}/{}", n.name))
+    visited.insert((ino, order), depth);
+    #[cfg(test)]
+    PATH_VISITS.with(|n| n.set(n.get() + 1));
+    active.insert(ino);
+    let path = parents
+        .get(&ino)
+        .and_then(|names| {
+            let end = names.partition_point(|n| n.order <= order);
+            names[..end].iter().rev().find_map(|n| {
+                paths_at(n.dir_ino, n.order, parents, current, active, visited)
+                    .map(|p| format!("{p}/{}", n.name))
+            })
         })
         .or_else(|| current.get(&ino).cloned());
-    seen.remove(&ino);
+    active.remove(&ino);
     path
 }
 
@@ -151,7 +176,9 @@ fn versions(
             let Some((&base, &first_ino)) = tables.range(..=copy.fs_block).next_back() else {
                 continue;
             };
-            let local = (copy.fs_block - base) * u64::from(per);
+            let Some(local) = (copy.fs_block - base).checked_mul(u64::from(per)) else {
+                continue;
+            };
             if local >= u64::from(vol.fs.inodes_per_group) {
                 continue;
             }
@@ -201,6 +228,7 @@ fn versions(
                     ino: ino as u32,
                     seq: tx.seq,
                     jblk: copy.jblk,
+                    table_block: copy.fs_block,
                     generation: le32(b, I_GENERATION)?,
                     mode,
                     attributes: Attributes::read(b)?,
@@ -228,6 +256,7 @@ fn events(
     versions: &[Version],
     names: &[Name],
     current: &BTreeMap<u32, String>,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<Event>> {
     let mut groups: BTreeMap<(u32, u32), Vec<&Version>> = BTreeMap::new();
     for v in versions
@@ -236,7 +265,25 @@ fn events(
     {
         groups.entry((v.ino, v.generation)).or_default().push(v)
     }
+    // A failed table checksum can erase the inode number's mode or generation.
+    // Track the home block independently of the records decoded from its bytes.
+    let mut bad_tables: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (order, tx) in j.transactions.iter().enumerate() {
+        for copy in &tx.copies {
+            if copy.class == "inode_table" && copy.csum_ok == Some(false) {
+                bad_tables.entry(copy.fs_block).or_default().push(order);
+            }
+        }
+    }
     let mut out = Vec::new();
+    let parents = parents_by_inode(names);
+    let reliable_journal = !j.warnings.iter().any(|w| {
+        w.starts_with("INVALID_TRANSACTION ")
+            || matches!(
+                w.as_str(),
+                "JOURNAL_LOCATION_INFERRED" | "UNSUPPORTED_JOURNAL_COMPAT" | "FAST_COMMIT"
+            )
+    });
     for ((ino, generation), vs) in groups {
         let b = vol.inode_record(ino, false)?;
         let live = le32(&b, I_GENERATION)? == generation
@@ -247,22 +294,34 @@ fn events(
         } else {
             Vec::new()
         };
-        let Some(v) = vs
-            .iter()
-            .rev()
-            .copied()
-            .filter(|v| {
-                v.links != 0 && v.size > 0 && !v.runs.is_empty() && (!live || v.runs != live_map)
-            })
-            .max_by_key(|v| (v.trusted, v.order))
-        else {
+        // A live inode may still have a distinct historical mapping to salvage.
+        let historical = |v: &&Version| v.links != 0 && (!live || v.runs != live_map);
+        let mut linked = vs.iter().rev().copied().filter(historical);
+        let Some(latest) = linked.next() else {
             continue;
         };
+        if latest.size == 0 {
+            continue;
+        }
         let death = vs
             .iter()
             .copied()
-            .find(|n| n.order >= v.order && n.links == 0 && n.dtime != 0 && n.trusted);
-        let end = death.map_or(v.order, |n| n.order);
+            .find(|n| n.order >= latest.order && n.links == 0 && n.dtime != 0 && n.trusted);
+        let end = death.map_or(latest.order, |n| n.order);
+        // Keep the latest partial map. When every extent is lost, an older
+        // mapped copy can still provide bytes, but cannot establish success.
+        let v = if latest.runs.is_empty() {
+            let Some(older) = linked.find(|v| !v.runs.is_empty()) else {
+                continue;
+            };
+            warnings.push(format!(
+                "OLDER_INODE_COPY {ino} seq {} (latest {})",
+                older.seq, latest.seq
+            ));
+            older
+        } else {
+            latest
+        };
         let birth = versions
             .iter()
             .filter(|n| n.ino == ino && n.generation != generation && n.order < v.order)
@@ -275,8 +334,14 @@ fn events(
             .rev()
             .filter(|n| n.ino == ino && n.trusted && n.order >= birth && n.order <= end)
         {
-            if let Some(parent) = paths_at(n.dir_ino, n.order, names, current, &mut BTreeSet::new())
-            {
+            if let Some(parent) = paths_at(
+                n.dir_ino,
+                n.order,
+                &parents,
+                current,
+                &mut BTreeSet::new(),
+                &mut BTreeMap::new(),
+            ) {
                 let path = format!("{parent}/{}", n.name);
                 if !paths.contains(&path) {
                     paths.push(path)
@@ -288,15 +353,16 @@ fn events(
             .cloned()
             .unwrap_or_else(|| format!("/inode-{ino}-{generation}"));
         let name = path.rsplit('/').next().unwrap_or("").to_string();
-        let trusted = (death.is_some() || le32(&b, I_GENERATION)? != generation)
-            && v.trusted
-            && !paths.is_empty()
-            && !j.warnings.iter().any(|w| {
-                matches!(
-                    w.as_str(),
-                    "JOURNAL_LOCATION_INFERRED" | "UNSUPPORTED_JOURNAL_COMPAT" | "FAST_COMMIT"
-                )
-            });
+        let table_uncertain = bad_tables.get(&latest.table_block).is_some_and(|orders| {
+            let at = orders.partition_point(|&order| order < latest.order);
+            orders.get(at).is_some_and(|&order| order <= end)
+        });
+        let trusted = !table_uncertain
+            && reliable_journal
+            && latest.trusted
+            && !latest.runs.is_empty()
+            && death.is_some()
+            && !paths.is_empty();
         out.push(Event {
             attributes: Some(v.attributes.clone()),
             ino,
@@ -330,7 +396,10 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
     let mut bitmaps = BTreeMap::new();
     for number in 0..fs.groups {
         let g = vol.group(number)?;
-        let first = number * u64::from(fs.inodes_per_group) + 1;
+        let first = number
+            .checked_mul(u64::from(fs.inodes_per_group))
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| invalid("group inode range overflow"))?;
         if first <= u64::from(fs.inodes) {
             tables.insert(g.inode_table, first as u32);
         }
@@ -422,10 +491,17 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
             }
         }
     }
+    let mut events = events(
+        &mut vol,
+        &journal,
+        &versions,
+        &names,
+        &current,
+        &mut warnings,
+    )?;
     journal.warnings.extend(warnings);
     journal.warnings.sort();
     journal.warnings.dedup();
-    let mut events = events(&mut vol, &journal, &versions, &names, &current)?;
     let mut by_deletion = BTreeMap::<u32, Vec<&mut Event>>::new();
     for e in &mut events {
         if let Some(seq) = e.deleted_seq {
@@ -490,4 +566,45 @@ fn reused_after_deletion(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+thread_local! { static PATH_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shared_directory_ancestry_is_searched_once() {
+        let mut names = Vec::new();
+        // A missing directory is referenced by two names at each of three levels.
+        for ino in 10..13 {
+            for name in ["a", "b"] {
+                names.push(Name {
+                    dir_fs_block: 0,
+                    dir_ino: ino + 1,
+                    seq: 1,
+                    ino,
+                    name: name.into(),
+                    file_type: 2,
+                    csum_ok: None,
+                    order: 1,
+                    trusted: true,
+                });
+            }
+        }
+        PATH_VISITS.with(|n| n.set(0));
+        assert_eq!(
+            paths_at(
+                10,
+                1,
+                &parents_by_inode(&names),
+                &BTreeMap::new(),
+                &mut BTreeSet::new(),
+                &mut BTreeMap::new()
+            ),
+            None
+        );
+        assert_eq!(PATH_VISITS.with(|n| n.get()), 4);
+    }
 }
