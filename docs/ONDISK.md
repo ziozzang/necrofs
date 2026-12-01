@@ -32,3 +32,5 @@ For each deleted image, debugfs bmap <8> 0 identified the journal superblock. It
 The earlier review observed 0x13 on default ext4. The current fixtures still exercise the 16-byte V3 tag format.
 
 Stage 3 checked all 18 F1 and 22 F2 V3 copies. F1 physical block 16 at +0x0c names home block 25, +0x18 contains tag CRC 0x13d0d5af, and +0x1c holds 16 zero UUID bytes. F3/F4 exercised 16 copies each without tag checksums. Synthetic rings cover both legacy widths, both padded V2 widths, V3, escaped payloads and wraparound.
+
+Stage 4 crash snapshots have a nonzero JBD2 start at +0x1c. The start/sequence pairs are 14/6 (F1), 17/6 (F2), 14/6 (F3) and 12/5 (F4). Seven distinct committed home blocks were overlaid in each case. Restoring both F1 home bitmaps and the matching group descriptor from before deletion made debugfs report a recovered data block in use. Read-only journal replay still recovered the free allocation state for all nine files.

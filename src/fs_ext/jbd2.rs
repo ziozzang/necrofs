@@ -38,6 +38,8 @@ pub(crate) struct Journal {
     pub transactions: Vec<Transaction>,
     pub unattached: Vec<(u32, &'static str)>,
     pub warnings: Vec<String>,
+    #[serde(skip)]
+    invalid_headers: BTreeSet<(u32, u32)>,
 }
 
 struct Ring {
@@ -158,7 +160,6 @@ impl Ring {
                         if !seen.insert(pos) {
                             return Err(invalid("descriptor exceeds journal ring"));
                         }
-                        claimed.insert(pos);
                         let mut data = self.block(vol, pos)?;
                         let sum = journal_crc(journal_crc(self.seed, &seq.to_be_bytes()), &data);
                         let mask = if self.features & 16 != 0 {
@@ -169,6 +170,10 @@ impl Ring {
                         let ok = checksummed.then_some(control_ok && sum & mask == tag.sum);
                         if !checksummed && be32(&data, 0)? == J_MAGIC {
                             return Ok(tx);
+                        }
+                        // A stale descriptor may overlap a newer transaction header.
+                        if be32(&data, 0)? != J_MAGIC {
+                            claimed.insert(pos);
                         }
                         if tag.flags & 1 != 0 {
                             data.get_mut(..4)
@@ -193,7 +198,7 @@ impl Ring {
                 }
                 5 => {
                     if checksummed && !valid_control(&b, b.len() - 4, self.seed)? {
-                        break;
+                        return Err(invalid("invalid revoke checksum"));
                     }
                     let end = be32(&b, J_REVOKE_COUNT)? as usize;
                     let list = b
@@ -225,7 +230,15 @@ fn locate(vol: &mut Volume<'_>, warnings: &mut Vec<String>) -> Result<Vec<mappin
     vol.read_at(SUPER_OFFSET, &mut sb)?;
     let map_inode = |vol: &mut Volume<'_>, ino: &[u8]| {
         let size = u64::from(le32(ino, I_SIZE_LO)?) | u64::from(le32(ino, I_SIZE_HI)?) << 32;
-        mapping::runs(vol, ino, size, le32(ino, I_FLAGS)?)
+        let map = mapping::runs(vol, ino, size, le32(ino, I_FLAGS)?)?;
+        let header = vol.block(physical(&map, 0)?)?;
+        if be32(&header, 0)? != J_MAGIC
+            || !matches!(be32(&header, J_KIND)?, 3 | 4)
+            || be32(&header, J_BLOCK_SIZE)? != vol.fs.block_size
+        {
+            return Err(invalid("inode does not map a journal superblock"));
+        }
+        Ok(map)
     };
     if let Ok(map) = vol
         .inode(le32(&sb, JOURNAL_INO)?)
@@ -288,6 +301,9 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
     if features & !63 != 0 || features & 24 == 24 {
         return Err(invalid("unsupported journal features"));
     }
+    if be32(&sb, J_COMPAT)? != 0 {
+        warnings.push("UNSUPPORTED_JOURNAL_COMPAT".into());
+    }
     let mut end = max;
     if features & 32 != 0 {
         warnings.push("FAST_COMMIT".into());
@@ -336,6 +352,7 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
     }
     let mut claimed = BTreeSet::new();
     let mut transactions = Vec::new();
+    let mut invalid_headers = BTreeSet::new();
     // Traverse in circular order from the live head (or from a sequence boundary).
     let boundary = if heads.contains_key(&start) {
         start
@@ -358,13 +375,14 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
             })
             .unwrap_or(first)
     };
-    for (&pos, &(seq, kind)) in heads.range(boundary..).chain(heads.range(..boundary)) {
-        if claimed.contains(&pos) || kind == 2 {
+    for (&pos, &(seq, _)) in heads.range(boundary..).chain(heads.range(..boundary)) {
+        if claimed.contains(&pos) {
             continue;
         }
         match ring.transaction(vol, pos, seq, &mut claimed) {
             Ok(t) => transactions.push(t),
             Err(crate::error::Error::Invalid(s)) => {
+                invalid_headers.insert((seq, pos));
                 warnings.push(format!("INVALID_TRANSACTION {seq} at {pos}: {s}"))
             }
             Err(e) => return Err(e),
@@ -383,5 +401,126 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
         transactions,
         unattached,
         warnings,
+        invalid_headers,
     })
+}
+
+impl Journal {
+    /// Replay only the contiguous, committed active chain; honor revokes across transactions.
+    pub(super) fn overlay(&self, dirty: bool) -> Result<BTreeMap<u64, Vec<u8>>> {
+        let mut blocks = BTreeMap::new();
+        if !dirty {
+            return Ok(blocks);
+        }
+        if self.features & 32 != 0
+            || self.warnings.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "JOURNAL_LOCATION_INFERRED" | "UNSUPPORTED_JOURNAL_COMPAT"
+                )
+            })
+        {
+            return Err(invalid(
+                "cannot safely replay inferred location or unsupported journal features",
+            ));
+        }
+        if self.start == 0 {
+            return Ok(blocks);
+        }
+        let mut head = self.start;
+        let mut seq = self.sequence;
+        for _ in 0..=self.transactions.len() {
+            if self.invalid_headers.contains(&(seq, head)) {
+                return Err(invalid("damaged active journal header"));
+            }
+            let Some(t) = self
+                .transactions
+                .iter()
+                .find(|t| t.first_jblk == head && t.seq == seq)
+            else {
+                if head == self.start {
+                    return Err(invalid("missing active transaction at journal head"));
+                }
+                break;
+            };
+            if !t.committed {
+                if t.commit_time.is_some() {
+                    return Err(invalid("invalid active commit checksum"));
+                }
+                break;
+            }
+            if t.copies.iter().any(|c| c.csum_ok == Some(false)) {
+                return Err(invalid("damaged active transaction"));
+            }
+            for c in &t.copies {
+                blocks.insert(c.fs_block, c.bytes.clone());
+            }
+            for n in &t.revoked {
+                blocks.remove(n);
+            }
+            head = t.next_jblk;
+            seq = seq.wrapping_add(1);
+            if head == self.start {
+                break;
+            }
+        }
+        Ok(blocks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn transaction(
+        seq: u32,
+        first: u32,
+        next: u32,
+        committed: bool,
+        homes: &[u64],
+        revoked: &[u64],
+    ) -> Transaction {
+        Transaction {
+            seq,
+            first_jblk: first,
+            next_jblk: next,
+            committed,
+            revoked: revoked.to_vec(),
+            copies: homes
+                .iter()
+                .map(|&home| Copy {
+                    fs_block: home,
+                    jblk: first + 1,
+                    first_word: 0,
+                    csum_ok: Some(true),
+                    class: "data",
+                    bytes: seq.to_be_bytes().to_vec(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn replay_follows_head_sequence_wrap_and_revokes_only_committed_blocks() -> Result<()> {
+        let mut j = Journal {
+            first: 1,
+            start: 8,
+            sequence: u32::MAX,
+            features: 16,
+            unattached: vec![],
+            warnings: vec![],
+            invalid_headers: BTreeSet::new(),
+            transactions: vec![
+                transaction(91, 2, 4, true, &[10], &[]),
+                transaction(u32::MAX, 8, 1, true, &[20, 21], &[]),
+                transaction(0, 1, 4, true, &[22], &[20]),
+                transaction(1, 4, 7, false, &[23], &[21]),
+            ],
+        };
+        let overlay = j.overlay(true)?;
+        assert_eq!(overlay.keys().copied().collect::<Vec<_>>(), vec![21, 22]);
+        assert!(j.overlay(false)?.is_empty());
+        j.transactions[1].copies[0].csum_ok = Some(false);
+        assert!(j.overlay(true).is_err());
+        Ok(())
+    }
 }

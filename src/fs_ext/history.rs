@@ -46,7 +46,7 @@ pub(crate) struct Name {
     #[serde(skip)]
     trusted: bool,
 }
-#[derive(Serialize, Clone)]
+#[derive(Serialize, serde::Deserialize, Clone)]
 pub(crate) struct Event {
     pub ino: u32,
     pub generation: u32,
@@ -60,11 +60,12 @@ pub(crate) struct Event {
     pub path: String,
     pub name_evidence: Vec<String>,
     pub runs: Vec<Run>,
-    pub kind: &'static str,
-    pub status: &'static str,
+    pub kind: String,
+    pub status: String,
     pub trusted: bool,
 }
 pub(crate) struct History {
+    pub replayed_blocks: usize,
     pub journal: Journal,
     pub versions: Vec<Version>,
     pub names: Vec<Name>,
@@ -178,7 +179,13 @@ fn versions(
                             .map(|(_, b)| *b)
                     };
                     match mapping::mapped(vol, b, size, flags, Some(&lookup)) {
-                        Ok(map) => runs = map,
+                        Ok((map, incomplete)) => {
+                            runs = map;
+                            if incomplete {
+                                trusted = false;
+                                warnings.push(format!("EXTENT_TREE_INCOMPLETE {ino}"));
+                            }
+                        }
                         Err(crate::error::Error::Invalid(s)) => {
                             trusted = false;
                             warnings.push(format!("EXTENT_TREE_INCOMPLETE {ino}: {s}"));
@@ -276,9 +283,15 @@ fn events(
             .cloned()
             .unwrap_or_else(|| format!("/inode-{ino}-{generation}"));
         let name = path.rsplit('/').next().unwrap_or("").to_string();
-        let trusted = v.trusted
+        let trusted = (death.is_some() || le32(&b, I_GENERATION)? != generation)
+            && v.trusted
             && !paths.is_empty()
-            && !j.warnings.iter().any(|w| w == "JOURNAL_LOCATION_INFERRED");
+            && !j.warnings.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "JOURNAL_LOCATION_INFERRED" | "UNSUPPORTED_JOURNAL_COMPAT" | "FAST_COMMIT"
+                )
+            });
         out.push(Event {
             ino,
             generation,
@@ -289,8 +302,8 @@ fn events(
             deleted_seq: death.map(|n| n.seq),
             commit_time: death.and_then(|n| j.transactions.get(n.order)?.commit_time),
             runs: v.runs.clone(),
-            kind: if live { "PREV_VERSION" } else { "DELETED" },
-            status: "UNVERIFIED",
+            kind: if live { "PREV_VERSION" } else { "DELETED" }.into(),
+            status: "UNVERIFIED".into(),
             trusted,
             name,
             path,
@@ -302,8 +315,11 @@ fn events(
 
 /// Read historical metadata and resolve candidates without modifying source blocks.
 pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History> {
-    let mut vol = Volume::new(reader, fs)?;
+    let mut vol = Volume::bootstrap(reader, fs)?;
     let mut journal = jbd2::scan(&mut vol)?;
+    let overlay = journal.overlay(fs.needs_recovery)?;
+    let replayed_blocks = overlay.len();
+    vol.install(overlay);
     let mut tables = BTreeMap::new();
     let mut bitmaps = BTreeMap::new();
     for number in 0..fs.groups {
@@ -401,11 +417,71 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
         }
     }
     journal.warnings.extend(warnings);
-    let events = events(&mut vol, &journal, &versions, &names, &current)?;
+    journal.warnings.sort();
+    journal.warnings.dedup();
+    let mut events = events(&mut vol, &journal, &versions, &names, &current)?;
+    let mut by_deletion = BTreeMap::<u32, Vec<&mut Event>>::new();
+    for e in &mut events {
+        if let Some(seq) = e.deleted_seq {
+            by_deletion.entry(seq).or_default().push(e);
+        }
+    }
+    let mut later = BTreeMap::<u64, Vec<u8>>::new();
+    for t in journal.transactions.iter().rev().filter(|t| t.committed) {
+        for e in by_deletion.remove(&t.seq).into_iter().flatten() {
+            if reused_after_deletion(&mut vol, &e.runs, &later)? {
+                e.trusted = false;
+                journal
+                    .warnings
+                    .push(format!("POST_DELETION_ALLOCATION {}", e.ino));
+            }
+        }
+        for c in t
+            .copies
+            .iter()
+            .filter(|c| c.class == "block_bitmap" && c.csum_ok != Some(false))
+        {
+            let bits = later
+                .entry(c.fs_block)
+                .or_insert_with(|| vec![0; c.bytes.len()]);
+            for (seen, current) in bits.iter_mut().zip(&c.bytes) {
+                *seen |= current
+            }
+        }
+    }
     Ok(History {
+        replayed_blocks,
         journal,
         versions,
         names,
         events,
     })
+}
+
+fn reused_after_deletion(
+    vol: &mut Volume<'_>,
+    runs: &[Run],
+    later: &BTreeMap<u64, Vec<u8>>,
+) -> Result<bool> {
+    if later.is_empty() {
+        return Ok(false);
+    }
+    for run in runs {
+        for block in run.physical..run.physical + run.length {
+            let index = block
+                .checked_sub(vol.fs.first_data_block.into())
+                .ok_or_else(|| invalid("block before data area"))?;
+            let per = u64::from(vol.fs.blocks_per_group);
+            let bitmap = vol.group(index / per)?.block_bitmap;
+            let bit = index % per;
+            if later
+                .get(&bitmap)
+                .and_then(|b| b.get((bit / 8) as usize))
+                .is_some_and(|v| v & (1 << (bit % 8)) != 0)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

@@ -99,3 +99,38 @@ F4: 9 historical files, 16 journal copies checked.
 Synthetic rings: five tag layouts, wrap, escape, missing commit and checksum mismatch.
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.98s
 ```
+
+## 4단계 계획
+
+S1·S4·S6·S8에서 거짓 성공이 없는지 검증한다(명세 5, 6.2, 6.8~6.9).
+격리한 이미지에서 비정상 종료·디렉터리 삭제·inode 재사용 자료를 만든다.
+카탈로그·덤프 시험의 실패를 확인한 뒤 읽기 전용 리플레이와 블록 생존 검사를 구현한다.
+파일 해시·시각·출력 안전성·원본 불변을 대조한다.
+
+4단계 통과. F1~F4 각각 S1·S4·S6의 파일 9개씩, F1/S8에서 과거 파일 9개의 경로·SHA-256·수정 시각이 모두 맞았다. 재사용된 inode의 새 세대는 제외했다. 13개 이미지·117개 파일에서 거짓 성공은 0건이었고 원본 해시는 그대로였다. S4는 각 이미지에서 7블록을 재생했다. 손상 후보 3개는 모두 ok=false로 분리됐다. 오래된 비트맵 시험은 두 비트맵과 짝이 맞는 디스크립터도 함께 복원해 debugfs가 체크섬을 확인한 뒤 원래 위치와 재생된 상태를 비교하도록 구성했다.
+
+추가 압축 이미지 9개의 합은 68,045바이트, 기존 0단계 포함 총 126,546바이트다. sudo로 별도 생성한 새 S1 F1~F4에서도 36개 전부 복원했다. 저장소 밖 2 KiB ext4 이미지의 한글 파일명과 17,066바이트 내용도 맞았다. strace에서 원본은 O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC로만 열렸다. 이 작업이 사용한 마운트와 루프는 모두 해제했다. 카탈로그 식별·확신도·시나리오 결정은 D09~D11에 있다. 카빙·fast_commit 재생·전체 체크포인트 재개·성능·퍼징은 후속 범위다.
+
+```text
+cargo test --test recovery (red): error: unrecognized subcommand 'scan'
+cargo fmt --check: exit 0 (no output)
+cargo clippy --all-targets -- -D warnings:
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.44s
+cargo test:
+Damaged, zeroed and wrong-header files: zero ok; EOF damage range, filters, catalog mismatch and source alias checked.
+Dirty home bitmap marks a deleted block in use; committed overlay verifies all nine files.
+F1/S1: 9 names, hashes and mtimes match, zero false successes.
+F1/S4: 9 names, hashes and mtimes match, zero false successes.
+F1/S6: 9 names, hashes and mtimes match, zero false successes.
+F2/S1: 9 names, hashes and mtimes match, zero false successes.
+F2/S4: 9 names, hashes and mtimes match, zero false successes.
+F2/S6: 9 names, hashes and mtimes match, zero false successes.
+F3/S1: 9 names, hashes and mtimes match, zero false successes.
+F3/S4: 9 names, hashes and mtimes match, zero false successes.
+F3/S6: 9 names, hashes and mtimes match, zero false successes.
+F4/S1: 9 names, hashes and mtimes match, zero false successes.
+F4/S4: 9 names, hashes and mtimes match, zero false successes.
+F4/S6: 9 names, hashes and mtimes match, zero false successes.
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
+```

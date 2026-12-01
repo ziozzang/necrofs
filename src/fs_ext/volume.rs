@@ -3,6 +3,7 @@ use crate::{
     error::{Error, Result},
     safety::reader::BlockReader,
 };
+use std::collections::BTreeMap;
 
 pub(super) fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
@@ -20,6 +21,7 @@ pub(super) struct Group {
 pub(super) struct Volume<'a> {
     reader: &'a mut BlockReader,
     pub fs: &'a Superblock,
+    overlay: BTreeMap<u64, Vec<u8>>,
     group: Option<Group>,
     bitmap: Option<(u64, Vec<u8>)>,
 }
@@ -27,13 +29,19 @@ pub(super) struct Volume<'a> {
 impl<'a> Volume<'a> {
     /// Validate the bitmap geometry and features required for live traversal.
     pub fn new(reader: &'a mut BlockReader, fs: &'a Superblock) -> Result<Self> {
-        if fs.needs_recovery
-            || fs.bigalloc
+        if fs.needs_recovery {
+            return Err(invalid("live inspection requires a clean filesystem"));
+        }
+        Self::bootstrap(reader, fs)
+    }
+    /// Open validated base geometry before decoding a possibly active journal.
+    pub(super) fn bootstrap(reader: &'a mut BlockReader, fs: &'a Superblock) -> Result<Self> {
+        if fs.bigalloc
             || fs.meta_bg
             || fs.external_journal
             || fs.inline_data
             || fs.encrypt
-            || fs.incompat & !0x267c2 != 0
+            || fs.incompat & !0x267c6 != 0
         {
             return Err(invalid(
                 "live traversal requires a clean, supported Ext layout; see inspect warnings and incompat flags",
@@ -51,11 +59,18 @@ impl<'a> Volume<'a> {
         Ok(Self {
             reader,
             fs,
+            overlay: BTreeMap::new(),
             group: None,
             bitmap: None,
         })
     }
 
+    /// Install committed block replacements and discard caches built before replay.
+    pub(super) fn install(&mut self, overlay: BTreeMap<u64, Vec<u8>>) {
+        self.overlay = overlay;
+        self.group = None;
+        self.bitmap = None;
+    }
     /// Convert a nonzero filesystem block to a bounded byte offset.
     pub fn offset(&self, block: u64) -> Result<u64> {
         if block == 0 || block >= self.fs.block_count {
@@ -67,7 +82,7 @@ impl<'a> Volume<'a> {
     pub fn block(&mut self, block: u64) -> Result<Vec<u8>> {
         let at = self.offset(block)?;
         let mut buf = vec![0; self.fs.block_size as usize];
-        self.reader.read(at, &mut buf)?;
+        self.read_at(at, &mut buf)?;
         Ok(buf)
     }
     /// Report whether the reader substituted zeros for an unreadable sector.
@@ -82,7 +97,28 @@ impl<'a> Volume<'a> {
         {
             return Err(invalid("range beyond filesystem"));
         }
-        self.reader.read(at, out)
+        if self.overlay.is_empty() {
+            return self.reader.read(at, out);
+        }
+        let mut pos = at;
+        let mut remaining = out;
+        let bs = u64::from(self.fs.block_size);
+        while !remaining.is_empty() {
+            let offset = (pos % bs) as usize;
+            let count = remaining.len().min(bs as usize - offset);
+            let (chunk, rest) = remaining.split_at_mut(count);
+            if let Some(data) = self.overlay.get(&(pos / bs)) {
+                chunk.copy_from_slice(
+                    data.get(offset..offset + count)
+                        .ok_or_else(|| invalid("short overlay block"))?,
+                );
+            } else {
+                self.reader.read(pos, chunk)?;
+            }
+            pos += count as u64;
+            remaining = rest;
+        }
+        Ok(())
     }
     pub(super) fn group(&mut self, number: u64) -> Result<Group> {
         if let Some(g) = self.group

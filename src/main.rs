@@ -1,6 +1,8 @@
+mod catalog;
 mod cli;
 mod error;
 mod fs_ext;
+mod recover;
 mod safety;
 
 use clap::Parser;
@@ -106,14 +108,27 @@ fn inspect(opts: Inspect) -> Result<()> {
     Ok(())
 }
 
-fn history(path: &std::path::Path) -> Result<fs_ext::history::History> {
+fn history(path: &std::path::Path, check_survival: bool) -> Result<fs_ext::history::History> {
     let src = Source::resolve(path)?;
     if src.mounted_rw {
         return Err(Error::Live);
     }
     let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
-    fs_ext::history::read(&mut reader, &fs)
+    let mut history = fs_ext::history::read(&mut reader, &fs)?;
+    if check_survival {
+        let mut recovery = fs_ext::recovery::Recovery::new(&mut reader, &fs, &history.journal)?;
+        for event in &mut history.events {
+            event.status = recovery
+                .stream(event.clone(), &mut io::sink())?
+                .event
+                .status;
+        }
+    }
+    if !reader.bad_ranges.is_empty() {
+        history.journal.warnings.push("BAD_RANGES".into())
+    }
+    Ok(history)
 }
 fn json(value: &impl Serialize) -> Result<()> {
     let mut out = io::stdout().lock();
@@ -122,7 +137,7 @@ fn json(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 fn journal(opts: cli::JournalArgs) -> Result<()> {
-    let h = history(&opts.source)?;
+    let h = history(&opts.source, false)?;
     if opts.json {
         return json(&h.journal);
     }
@@ -153,7 +168,7 @@ fn journal(opts: cli::JournalArgs) -> Result<()> {
     Ok(())
 }
 fn timeline(opts: cli::Timeline) -> Result<()> {
-    let h = history(&opts.input.source)?;
+    let h = history(&opts.input.source, true)?;
     for w in &h.journal.warnings {
         eprintln!("Warning: {w}")
     }
@@ -184,6 +199,8 @@ fn main() -> ExitCode {
         Cmd::Inspect(opts) => inspect(opts),
         Cmd::Journal(o) => journal(o),
         Cmd::Timeline(o) => timeline(o),
+        Cmd::Scan(o) => recover::scan(o),
+        Cmd::Dump(o) => recover::dump(o),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

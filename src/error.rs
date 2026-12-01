@@ -39,3 +39,14 @@ impl fmt::Display for Error {
         }
     }
 }
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Invalid(format!("catalog: {e}"))
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Invalid(format!("JSON: {e}"))
+    }
+}

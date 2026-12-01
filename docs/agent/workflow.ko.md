@@ -7,3 +7,7 @@
 현재 트리와 외부 목록을 대조하려면 `necrofs inspect --source before.img --live-tree --json`을 사용한다. inode 크기까지 내용을 읽어 해시하고 빈 구간과 미기록 extent는 0으로 처리한다. 경로의 비ASCII·제어·퍼센트 바이트는 %HH로 표현한다. 시각은 유닉스 초다. 읽기 오류가 있으면 해시가 없을 수 있다. 대형 이미지에서 구조 정보만 보려면 --live-tree를 생략한다.
 
 `necrofs journal --source deleted.img --json`은 커밋 누락·체크섬 오류를 포함한 전체 저널을 읽는다. `necrofs timeline --source deleted.img --csv`는 삭제 사건을, `--json`은 블록 지도와 세대·이름 근거도 출력한다. 타임라인만으로 데이터 생존 여부를 확정할 수 없다.
+
+`necrofs scan --source copy.img --catalog /recovery/case.sqlite --json` 후 `necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /recovery/output`을 실행한다. 카탈로그가 없으면 dump가 먼저 스캔한다. 기본 카탈로그는 현재 디렉터리의 necrofs_catalog.sqlite다. 이미지별로 구분하고 상위 디렉터리를 먼저 준비한다. 출력 경로는 새 디렉터리 또는 빈 디렉터리를 쓴다. --no-preserve-tree는 파일을 한 계층에 두고 --no-verify-hash는 출력 파일 해시 재검사를 생략해 ok를 false로 남긴다. scan·dump --help에 시각·사용자·경로 필터가 있다.
+
+4단계 timeline은 후보 데이터 블록을 읽어 현재 생존 상태도 표시한다. 복구 결과의 SHA-256은 별도로 보관한 삭제 전 해시와 비교할 수 있다. timeline에 이스케이프된 경로가 표시되어도 dump는 파일명의 원래 바이트를 복원한다.

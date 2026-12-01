@@ -100,3 +100,38 @@ F4: 9 historical files, 16 journal copies checked.
 Synthetic rings: five tag layouts, wrap, escape, missing commit and checksum mismatch.
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.98s
 ```
+
+## Stage 4 plan
+
+Gate on S1, S4, S6 and S8 with zero false successes (SPEC §§5, 6.2, 6.8–6.9).
+Freeze crash, removed-directory and reused-inode images from isolated kernel runs.
+Write an end-to-end catalog and dump oracle, verify failure, then implement active read-only replay.
+Check allocation, file signatures, hashes, output safety, timestamps and source immutability.
+
+Stage 4 passed. S1, S4 and S6 each recovered 9/9 files on every F1–F4 layout. F1/S8 recovered 9/9 historical files and excluded the reused inode's live generation. Across 13 images, all 117 recovered paths, SHA-256 values and mtimes matched, all source hashes were unchanged, and no incorrect file was reported ok. Seven blocks were replayed per crash image. Three damaged candidates were all separated with ok=false. The supplemental bitmap test restored both old bitmaps and their matching descriptor so debugfs could validate their checksums before comparing raw and replayed allocation.
+
+The nine additional compressed images total 68,045 bytes (126,546 bytes including stage 0). An independent sudo run generated fresh F1–F4 S1 images and recovered another 36/36 files. A separate 2 KiB Ext4 image recovered a UTF-8 filename and 17,066 bytes. strace showed only O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC for the source. All workspace mounts and loop attachments were released. Decisions D09–D11 cover source binding, confidence and scenarios. Carving, fast-commit replay, full restart checkpoints, performance and fuzz campaigns remain outside this gate.
+
+```text
+cargo test --test recovery (red): error: unrecognized subcommand 'scan'
+cargo fmt --check: exit 0 (no output)
+cargo clippy --all-targets -- -D warnings:
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.44s
+cargo test:
+Damaged, zeroed and wrong-header files: zero ok; EOF damage range, filters, catalog mismatch and source alias checked.
+Dirty home bitmap marks a deleted block in use; committed overlay verifies all nine files.
+F1/S1: 9 names, hashes and mtimes match, zero false successes.
+F1/S4: 9 names, hashes and mtimes match, zero false successes.
+F1/S6: 9 names, hashes and mtimes match, zero false successes.
+F2/S1: 9 names, hashes and mtimes match, zero false successes.
+F2/S4: 9 names, hashes and mtimes match, zero false successes.
+F2/S6: 9 names, hashes and mtimes match, zero false successes.
+F3/S1: 9 names, hashes and mtimes match, zero false successes.
+F3/S4: 9 names, hashes and mtimes match, zero false successes.
+F3/S6: 9 names, hashes and mtimes match, zero false successes.
+F4/S1: 9 names, hashes and mtimes match, zero false successes.
+F4/S4: 9 names, hashes and mtimes match, zero false successes.
+F4/S6: 9 names, hashes and mtimes match, zero false successes.
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
+```

@@ -132,3 +132,5 @@ Python 3.11 이상, zstd, dumpe2fs, debugfs를 준비해 `cargo test`를 실행�
 F1~F4에 각각 before.img.zst, deleted.img.zst와 expected.json이 있다. 정답 형식 1에는 변형·시나리오·커널·압축 전 두 이미지의 SHA-256·dumpe2fs 전문이 들어 있다. 파일별 절대 경로, inode, 바이트 수, SHA-256, debugfs stat 원문과 데이터 구간을 저장한다. 구간은 0부터 시작하는 논리·물리 블록 번호와 파일시스템 블록 단위 길이다.
 
 현재 트리 게이트는 삭제 전 모든 일반 파일을 현행 debugfs stat·testb 및 보관한 내용 해시와 대조한다. 추가 시험은 비대화형 sudo가 있는 환경에서 `cargo build && scripts/test_live_maps.sh`로 실행한다. F1·F4의 임시 사본에서 구멍, 미기록 extent, 외부 extent 리프, ext3 이중 간접 블록을 만들어 별도로 기록한 파일 해시와 비교한다.
+
+4단계는 기존 S1 전체와 tests/fixtures/recovery의 S4 비정상 종료 4종·S6 디렉터리 삭제 4종·F1/S8 재사용 1종을 시험한다. 해당 디렉터리가 없는 사본에서 scripts/make_recovery_fixtures.sh로 생성한다. 일반 권한 시험은 모든 출력 해시·mtime·SQLite 근거·손상 바이트 구간을 대조한다. 오래된 홈 비트맵을 넣는 시험은 활성 저널 리플레이가 있어야 통과한다.

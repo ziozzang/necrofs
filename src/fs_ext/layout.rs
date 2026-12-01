@@ -88,6 +88,7 @@ pub(crate) const J_MAXLEN: usize = 16;
 pub(crate) const J_FIRST: usize = 20;
 pub(crate) const J_SEQUENCE: usize = 24;
 pub(crate) const J_START: usize = 28;
+pub(crate) const J_COMPAT: usize = 36;
 pub(crate) const J_FEATURES: usize = 40;
 pub(crate) const J_UUID: usize = 48;
 pub(crate) const J_COMMIT_TIME: usize = 48;

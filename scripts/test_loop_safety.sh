@@ -22,12 +22,22 @@ for src in "$loop" "$image" "$mnt"; do
     for flag in --target --catalog --log --plugin-work-dir; do
         expect_code 20 --source "$src" "$flag" "$mnt/nonexistent/child"
     done
+    # Real scan and dump must refuse writes on any alias before creating a catalog.
+    code=0
+    sudo -n "$bin" scan --source "$src" --catalog "$mnt/catalog" > "$work/result" 2>&1 || code=$?
+    [[ $code == 20 ]]
+    code=0
+    sudo -n "$bin" dump --source "$src" --catalog "$work/unused" --target "$mnt/out" > "$work/result" 2>&1 || code=$?
+    [[ $code == 20 && ! -e $work/unused ]]
     expect_code 0 --source "$src" --json --target "$work/safe"
 done
 unmount_image
 [[ $(sha256sum "$image") == "$before" ]]
 mount_image rw
 for src in "$loop" "$image" "$mnt"; do
+    code=0
+    sudo -n "$bin" scan --source "$src" --catalog "$work/unused" > "$work/result" 2>&1 || code=$?
+    [[ $code == 22 && ! -e $work/unused ]]
     expect_code 22 --source "$src" --json
     expect_code 0 --source "$src" --force-live --json
     python3 -c 'import json,sys; assert "LIVE_SOURCE" in json.load(open(sys.argv[1]))["warnings"]' "$work/result"
