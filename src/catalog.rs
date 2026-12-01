@@ -16,6 +16,7 @@ CREATE TABLE source(schema_version INTEGER, sha256 TEXT, needs_recovery INTEGER,
 CREATE TABLE journal_tx(seq INTEGER, first_jblk INTEGER, commit_time INTEGER, n_blocks INTEGER, csum_ok INTEGER);
 CREATE TABLE journal_inode_versions(ino INTEGER, seq INTEGER, jblk INTEGER, generation INTEGER, mode INTEGER, uid INTEGER, size INTEGER, mtime INTEGER, ctime INTEGER, dtime INTEGER, links INTEGER, flags INTEGER, extents_json TEXT, csum_ok INTEGER);
 CREATE TABLE journal_dirents(dir_fs_block INTEGER, dir_ino INTEGER, seq INTEGER, ino INTEGER, name TEXT, file_type INTEGER, csum_ok INTEGER);
+CREATE TABLE io_edges(source TEXT,operation TEXT,target_name TEXT,PRIMARY KEY(source,operation,target_name));
 CREATE TABLE candidates(ino INTEGER,generation INTEGER,path TEXT,engine TEXT,status TEXT,uid INTEGER,mtime INTEGER,deleted_at INTEGER,deleted_seq INTEGER,size_exact INTEGER,free_block_ratio REAL,damaged_ranges_json TEXT,content_sha256 TEXT,record_json TEXT,PRIMARY KEY(ino,generation));
 "#;
 
@@ -48,6 +49,9 @@ pub(crate) fn estimated_bytes(h: &History, rows: &[Candidate]) -> Result<u64> {
     for name in &h.names {
         reserve(name.name.len())?;
     }
+    for (source, operation, target) in &h.clues.edges {
+        reserve(source.len() + operation.len() + target.len())?;
+    }
     for row in rows {
         reserve(serde_json::to_vec(row)?.len())?;
     }
@@ -72,7 +76,7 @@ pub(crate) fn save(
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     tx.execute(
-        "INSERT INTO source VALUES(4,?,?,?,?)",
+        "INSERT INTO source VALUES(8,?,?,?,?)",
         params![
             digest,
             dirty,
@@ -128,6 +132,10 @@ pub(crate) fn save(
                 n.csum_ok
             ])?;
         }
+        let mut edge = tx.prepare("INSERT INTO io_edges VALUES(?,?,?)")?;
+        for (source, operation, target) in &h.clues.edges {
+            edge.execute(params![source, operation, target])?;
+        }
         let mut q = tx.prepare("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
         for r in rows {
             let e = &r.event;
@@ -135,13 +143,18 @@ pub(crate) fn save(
                 e.ino,
                 e.generation,
                 e.path,
-                r.engine,
+                match e.evidence.engine {
+                    crate::fs_ext::history::Engine::Journal => "journal",
+                    crate::fs_ext::history::Engine::Orphan => "orphan",
+                    crate::fs_ext::history::Engine::Carve => "carve",
+                    crate::fs_ext::history::Engine::Auxiliary => "auxiliary",
+                },
                 e.status,
                 e.uid,
                 e.mtime,
                 e.deleted_at,
                 e.deleted_seq,
-                true,
+                e.evidence.size_exact,
                 r.free_block_ratio,
                 serde_json::to_string(&r.damaged_ranges)?,
                 r.content_sha256,
@@ -190,14 +203,17 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Option<Snapshot>> {
         ));
     }
     match version {
-        1..=3 => return Ok(None), // Recompute confidence from the digest-matched source.
-        4 => (),
+        1..=7 => return Ok(None), // Recompute confidence from the digest-matched source.
+        8 => (),
         _ => return Err(Error::Invalid("unsupported catalog version".into())),
     }
-    let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation")?;
+    let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation,path")?;
     let mut rows = Vec::new();
     for item in q.query_map([], |r| r.get::<_, String>(0))? {
         let c: Candidate = serde_json::from_str(&item?)?;
+        if c.event.status == "VERIFIED" && !c.event.has_verified_provenance() {
+            return Ok(None); // Rebuild a contradictory confidence record from the source.
+        }
         if selected(opts, &c) {
             rows.push(c)
         }
@@ -216,7 +232,7 @@ pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {
         .deleted_at
         .map(i64::from)
         .or_else(|| e.commit_time.and_then(|n| i64::try_from(n).ok()));
-    opts.uid.is_none_or(|uid| uid == e.uid)
+    opts.uid.is_none_or(|uid| Some(uid) == e.uid)
         && opts
             .path_prefix
             .as_ref()

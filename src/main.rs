@@ -187,10 +187,10 @@ fn timeline(opts: cli::Timeline) -> Result<()> {
             "{},{},{},\"{}\",\"{}\",{},{},{}",
             e.commit_time.map(|n| n.to_string()).unwrap_or_default(),
             e.deleted_seq.map(|n| n.to_string()).unwrap_or_default(),
-            e.ino,
+            e.ino.map(|n| n.to_string()).unwrap_or_default(),
             e.name.replace('"', "\"\""),
             e.path.replace('"', "\"\""),
-            e.uid,
+            e.uid.map(|n| n.to_string()).unwrap_or_default(),
             e.size,
             e.status
         )?;

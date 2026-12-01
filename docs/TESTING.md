@@ -100,3 +100,13 @@ Stage 4 tests four S4 crash snapshots, four S6 removed trees and one F1/S8 reuse
 For disk exports, `cargo test --locked --test export` compares an automatically sized filesystem with the independent deletion oracle and checks help snapshots. The readback unit test changes a data byte after writing and requires exit code 1. Run `cargo build && scripts/test_export_loop.sh` as an ordinary user with noninteractive sudo to exercise the block writer. It uses only its own temporary images, checks refusal and source hashes, mounts the completed output read-only for an independent hash check, then detaches its loops.
 
 For the third export review, run `scripts/test_unit_devices.sh` to trace the Rust unit tests and their children for host block-node lookups. The loop export gate also needs strace. It checks fsync, successful BLKFLSBUF on the same output descriptor and the subsequent read-only open. The recovery confidence tests compare manifests from directory, image and private loop exports.
+
+## Stage 5 fixtures
+
+Run `cargo test --test stage5` without privileges. The gates scan and export detached regular images, reusing a source-bound catalog and checking SHA-256 before and after each case. In S2 a new live file occupies part of the deleted NumPy array. The expected damaged ranges come from intersecting the two independently recorded physical maps. S3 commits 57,600 timestamp updates to cycle the journal. S7 alternates synchronous writes to two files, records the original map and digest offline, then deletes the target. Additional cases isolate an ext3 indirect block, a journal-only leaf, a free leaf and an uninitialized bitmap group.
+
+The one-time producer `scripts/make_stage5_fixtures.sh` requires an ordinary user with sudo and an absent output directory. It uses owned temporary loop images only to produce the kernel state. The tests use the committed, compressed fixtures.
+
+### Stage 6
+
+Run `cargo test --locked --test stage6 -- --nocapture`. S3 compares output bytes with the original F1 digests before counting exact basenames. The denominator includes all nine original files. S5 compares the surviving replacement with its known text and the recovered previous version with the original F1 path and digest. The checked-in compressed overwrite image permits rootless replay. To create a fresh S5 fixture in a checkout without `tests/fixtures/stage6`, use `scripts/make_stage6_fixture.sh` with private loop access. The independent E test uses debugfs on a new regular file and Python's zlib and hashlib as the Git oracle.

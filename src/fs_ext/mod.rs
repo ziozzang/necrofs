@@ -10,3 +10,9 @@ mod mapping;
 pub(crate) mod recovery;
 pub(crate) mod superblock;
 mod volume;
+
+mod carve;
+mod formats;
+
+mod auxiliary;
+mod naming;

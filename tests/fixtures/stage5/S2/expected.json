@@ -1,0 +1,10 @@
+{
+  "source": "96d28c1dc8f4b94316d9a98e3116ba3c2dd87ddf8ba23c22740c2bb985723abb",
+  "path": "/study/large.npy",
+  "damaged_ranges": [
+    [
+      1892352,
+      2088960
+    ]
+  ]
+}

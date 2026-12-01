@@ -2,14 +2,17 @@
 //! without a stored checksum cannot authenticate individual scientific values.
 
 #[derive(Default)]
-struct Text {
+pub(super) struct Text {
     buffer: Vec<u8>,
-    invalid: bool,
+    pub(super) invalid: bool,
     nonblank: bool,
 }
 
 impl Text {
-    fn feed(&mut self, bytes: &[u8]) {
+    pub(super) fn finished(&self) -> bool {
+        !self.invalid && self.buffer.is_empty() && self.nonblank
+    }
+    pub(super) fn feed(&mut self, bytes: &[u8]) {
         if self.invalid {
             return;
         }
@@ -53,7 +56,14 @@ impl MatElements {
                 let n = self.remaining.min(data.len() as u64) as usize;
                 if let Some(decoder) = &mut self.decoder {
                     let last = n as u64 == self.remaining;
-                    if !check_compressed(decoder, &data[..n], last, &mut self.expanded) {
+                    if !check_compressed(
+                        decoder,
+                        &data[..n],
+                        last,
+                        &mut self.expanded,
+                        256 << 20,
+                        |_| {},
+                    ) {
                         self.invalid = true;
                         return;
                     }
@@ -93,13 +103,14 @@ impl MatElements {
     }
 }
 
-// Verify the zlib checksum without retaining decompressed matrix data. Stop
-// validating after 256 MiB of expanded payload across this file's elements.
-fn check_compressed(
+// Stream and checksum one zlib element within the file-wide expansion budget.
+pub(super) fn check_compressed(
     decoder: &mut flate2::Decompress,
     mut input: &[u8],
     last: bool,
     expanded: &mut u64,
+    limit: u64,
+    mut visit: impl FnMut(&[u8]),
 ) -> bool {
     let mut scratch = [0; 16 * 1024];
     loop {
@@ -112,9 +123,10 @@ fn check_compressed(
         let consumed = (decoder.total_in() - before_in) as usize;
         let produced = decoder.total_out() - before_out;
         *expanded += produced; // bounded by the budget plus one scratch buffer
-        if *expanded > 256 * 1024 * 1024 {
+        if *expanded > limit {
             return false;
         }
+        visit(&scratch[..produced as usize]);
         input = &input[consumed..]; // flate2 consumed at most the supplied slice
         if status == flate2::Status::StreamEnd {
             return last && input.is_empty();
@@ -138,7 +150,7 @@ fn quoted<'a>(input: &mut &'a str) -> Option<&'a str> {
     Some(word)
 }
 
-fn npy_size(b: &[u8]) -> Option<u64> {
+pub(super) fn npy_header(b: &[u8]) -> Option<(usize, usize)> {
     if !b.starts_with(b"\x93NUMPY") || b.get(7) != Some(&0) {
         return None;
     }
@@ -153,31 +165,78 @@ fn npy_size(b: &[u8]) -> Option<u64> {
         ),
         _ => return None,
     };
-    let end = start.checked_add(len)?;
+    Some((start, start.checked_add(len)?))
+}
+
+// Skip a balanced structured descriptor without evaluating a Python literal.
+fn skip_list(input: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escape = false;
+    for (offset, byte) in input.bytes().enumerate() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if byte == b'\\' {
+                escape = true
+            } else if byte == q {
+                quote = None
+            }
+        } else {
+            match byte {
+                b'\'' | b'"' => quote = Some(byte),
+                b'[' => depth += 1,
+                b']' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return input.get(offset + 1..);
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    None
+}
+
+/// A valid supported header yields a known byte length or an unknown-size dtype.
+pub(super) fn npy_layout(b: &[u8]) -> Option<Option<u64>> {
+    let (start, end) = npy_header(b)?;
     let mut s = std::str::from_utf8(b.get(start..end)?)
         .ok()?
         .strip_suffix('\n')?
         .trim()
         .strip_prefix('{')?;
     let (mut width, mut count, mut order) = (None, None, None);
+    let mut opaque = false;
     while !s.trim_start().starts_with('}') {
         let key = quoted(&mut s)?;
         s = s.trim_start().strip_prefix(':')?.trim_start();
         match key {
-            "descr" if width.is_none() => {
+            "descr" if width.is_none() && !opaque && s.starts_with('[') => {
+                s = skip_list(s)?;
+                opaque = true;
+            }
+            "descr" if width.is_none() && !opaque => {
                 let dtype = quoted(&mut s)?;
                 let dtype = dtype.strip_prefix(['<', '>', '|', '=']).unwrap_or(dtype);
                 let (kind, size) = dtype.split_at_checked(1)?;
-                let size = size.parse::<u64>().ok()?;
-                width = Some(match (kind, size) {
-                    ("b", 1)
-                    | ("i" | "u", 1 | 2 | 4 | 8)
-                    | ("f", 2 | 4 | 8 | 16)
-                    | ("c", 8 | 16 | 32)
-                    | ("S" | "V", _) => size,
-                    ("U", _) => size.checked_mul(4)?,
-                    _ => return None,
-                });
+                if kind == "O" && (size.is_empty() || size.parse::<u64>().is_ok()) {
+                    opaque = true;
+                } else {
+                    let size = size.parse::<u64>().ok()?;
+                    width = Some(match (kind, size) {
+                        ("b", 1)
+                        | ("i" | "u", 1 | 2 | 4 | 8)
+                        | ("f", 2 | 4 | 8 | 16)
+                        | ("c", 8 | 16 | 32)
+                        | ("S" | "V", _) => size,
+                        ("U", _) => size.checked_mul(4)?,
+                        _ => return None,
+                    });
+                }
             }
             "shape" if count.is_none() => {
                 let (shape, rest) = s.strip_prefix('(')?.split_once(')')?;
@@ -212,10 +271,14 @@ fn npy_size(b: &[u8]) -> Option<u64> {
         return None;
     }
     order?;
-    (end as u64).checked_add(width?.checked_mul(count?)?)
+    let count = count?;
+    if opaque {
+        return Some(None);
+    }
+    Some(Some((end as u64).checked_add(width?.checked_mul(count)?)?))
 }
 
-fn hdf_size(prefix: &[u8], start: usize) -> Option<u64> {
+pub(super) fn hdf_size(prefix: &[u8], start: usize) -> Option<u64> {
     let b = prefix.get(start..)?.strip_prefix(b"\x89HDF\r\n\x1a\n")?;
     // All offsets here are relative to the end of the eight-byte signature.
     let (width, base) = match b.first()? {
@@ -235,7 +298,8 @@ fn hdf_size(prefix: &[u8], start: usize) -> Option<u64> {
     if address(base)? != start as u64 {
         return None;
     }
-    address(base + 2 * width)
+    let eof = address(base + 2 * width)?;
+    (eof >= (start + 8 + base + 3 * width) as u64).then_some(eof)
 }
 
 enum Format {
@@ -299,7 +363,7 @@ impl ContentCheck {
         let b = &self.prefix;
         match &self.format {
             Format::Text(t) => !t.invalid && t.buffer.is_empty() && t.nonblank,
-            Format::Npy => npy_size(b) == Some(self.read),
+            Format::Npy => npy_layout(b) == Some(Some(self.read)),
             Format::Mat(m) if b.starts_with(b"MATLAB 5.0 MAT-file") => {
                 m.complete && !m.invalid && m.tag.is_empty() && m.remaining == 0
             }

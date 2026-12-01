@@ -1,0 +1,14 @@
+Inode: 23   Type: regular    Mode:  0664   Flags: 0x80000
+Generation: 334472764    Version: 0x00000000:0000000c
+User:  1000   Group:  1000   Project:     0   Size: 12582912
+File ACL: 0
+Links: 1   Blockcount: 24584
+Fragment:  Address: 0    Number: 0    Size: 0
+ ctime: 0x6b0e69ae:277b3258 -- Tue Dec  1 15:31:10 2026
+ atime: 0x6b0e69ad:be29e1ac -- Tue Dec  1 15:31:09 2026
+ mtime: 0x6b0e69ae:277b3258 -- Tue Dec  1 15:31:10 2026
+crtime: 0x6b0e69ad:be29e1ac -- Tue Dec  1 15:31:09 2026
+Size of extra inode fields: 32
+Inode checksum: 0x92ccb1b7
+EXTENTS:
+(ETB0):2363, (0-255):2107-2362, (256-511):3383-3638, (512-1023):3895-4406, (1024-2047):4919-5942, (2048-3071):6967-7990

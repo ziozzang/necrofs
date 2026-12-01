@@ -1,6 +1,6 @@
 //! Stream a validated logical map and compare current allocation with file evidence.
 use super::{
-    history::Event,
+    history::{Engine, Event},
     jbd2::Journal,
     superblock::Superblock,
     volume::{Volume, invalid},
@@ -14,12 +14,11 @@ use std::io::Write;
 pub(crate) struct Candidate {
     #[serde(flatten)]
     pub event: Event,
-    pub engine: String,
     pub free_block_ratio: f64,
     pub damaged_ranges: Vec<[u64; 2]>,
     pub content_sha256: String,
 }
-pub(crate) struct Recovery<'a>(Volume<'a>);
+pub(crate) struct Recovery<'a>(pub(super) Volume<'a>);
 impl<'a> Recovery<'a> {
     /// Apply the active metadata overlay before checking any allocation or reading output bytes.
     pub(crate) fn new(
@@ -64,8 +63,47 @@ impl<'a> Recovery<'a> {
                 .filter(|n| *n <= 1u64 << 32)
                 .ok_or_else(|| invalid("candidate map overflow"))?;
         }
+        if let Some(oid) = &event.evidence.git_oid {
+            let [run] = event.runs.as_slice() else {
+                return Err(invalid("invalid loose object mapping"));
+            };
+            if event.evidence.engine != Engine::Auxiliary
+                || run.unwritten
+                || run.logical != 0
+                || run.length > (super::auxiliary::MAX_OBJECT as u64).div_ceil(bs)
+            {
+                return Err(invalid("invalid loose object evidence"));
+            }
+            let mut blocks = run.physical..run.physical + run.length;
+            let blob = super::auxiliary::blob(|| {
+                let Some(n) = blocks.next() else {
+                    return Ok(Vec::new());
+                };
+                if vol.block_allocated(n)? {
+                    return Ok(Vec::new());
+                }
+                vol.block(n)
+            })?
+            .ok_or_else(|| invalid("invalid loose object"))?;
+            if &blob.oid != oid
+                || blob.payload.len() as u64 != event.size
+                || blob.compressed.div_ceil(bs) != run.length
+            {
+                return Err(invalid("loose object changed"));
+            }
+            out.write_all(&blob.payload)?;
+            event.status = "UNVERIFIED".into();
+            return Ok(Candidate {
+                event,
+                free_block_ratio: 1.0,
+                damaged_ranges: Vec::new(),
+                content_sha256: format!("{:x}", Sha256::digest(&blob.payload)),
+            });
+        }
         let mut hash = Sha256::new();
-        let mut content = super::content::ContentCheck::new(&event.name);
+        let mut content = (event.evidence.engine == Engine::Journal
+            && !event.name_evidence.is_empty())
+        .then(|| super::content::ContentCheck::new(&event.name));
         let mut initialized = 0u64;
         let mut nonzero = false;
         let mut free = 0u64;
@@ -83,23 +121,34 @@ impl<'a> Recovery<'a> {
             if let Some(r) = runs.peek().filter(|r| r.logical <= logical) {
                 let block = r.physical + (logical - r.logical);
                 mapped += 1;
-                if vol.block_allocated(block)? {
-                    let end = offset + count as u64;
-                    if let Some(last) = damage.last_mut().filter(|p| p[1] == offset) {
-                        last[1] = end
-                    } else {
-                        damage.push([offset, end]);
+                let allocated = match vol.block_allocated(block) {
+                    Ok(value) => value,
+                    // An unreadable allocation map cannot confirm historical bytes.
+                    Err(crate::error::Error::Invalid(_))
+                        if event.evidence.engine == Engine::Journal =>
+                    {
+                        true
                     }
-                } else {
-                    free += 1
+                    Err(e) => return Err(e),
+                };
+                if !allocated {
+                    free += 1;
                 }
-                if !r.unwritten {
+                if !r.unwritten && (!allocated || event.evidence.engine == Engine::Journal) {
                     data = Some(vol.block(block)?);
                     initialized += 1;
                 }
+                if allocated {
+                    mark_damage(&mut damage, offset, count);
+                }
+            } else if event.evidence.engine != Engine::Journal {
+                mapped += 1;
+                mark_damage(&mut damage, offset, count);
             }
             let chunk = &data.as_deref().unwrap_or(&zeros)[..count];
-            content.feed(chunk);
+            if let Some(check) = &mut content {
+                check.feed(chunk)
+            }
             nonzero |= chunk.iter().any(|b| *b != 0);
             hash.update(chunk);
             out.write_all(chunk)?;
@@ -110,7 +159,10 @@ impl<'a> Recovery<'a> {
             "UNVERIFIED"
         } else if !nonzero {
             "TRIMMED_SUSPECT"
-        } else if event.trusted && initialized == event.size.div_ceil(bs) && content.matches() {
+        } else if event.has_verified_provenance()
+            && initialized == event.size.div_ceil(bs)
+            && content.is_some_and(|check| check.matches())
+        {
             "VERIFIED"
         } else {
             "UNVERIFIED"
@@ -118,7 +170,6 @@ impl<'a> Recovery<'a> {
         .into();
         Ok(Candidate {
             event,
-            engine: "journal".into(),
             free_block_ratio: if mapped == 0 {
                 0.0
             } else {
@@ -127,5 +178,14 @@ impl<'a> Recovery<'a> {
             damaged_ranges: damage,
             content_sha256: format!("{:x}", hash.finalize()),
         })
+    }
+}
+
+fn mark_damage(ranges: &mut Vec<[u64; 2]>, offset: u64, count: usize) {
+    let end = offset + count as u64;
+    if let Some(last) = ranges.last_mut().filter(|r| r[1] == offset) {
+        last[1] = end;
+    } else {
+        ranges.push([offset, end]);
     }
 }

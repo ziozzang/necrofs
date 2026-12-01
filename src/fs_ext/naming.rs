@@ -1,0 +1,526 @@
+//! Name hypotheses are independent of content verification. Keep the supporting source.
+use super::{
+    history::Engine,
+    mapping::Run,
+    recovery::{Candidate, Recovery},
+    volume::Volume,
+};
+use crate::error::{Error, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct Hypothesis {
+    name: String,
+    tier: u8,
+    weight: f32,
+    source: String,
+}
+
+impl Hypothesis {
+    pub(super) fn new(name: &str, tier: u8, weight: f32, source: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            tier,
+            weight,
+            source: source.to_owned(),
+        }
+    }
+}
+
+const MAX_CLUES: usize = 8192;
+const MAX_REFERENCES: usize = 65536;
+const MAX_HYPOTHESES: usize = 256;
+const MAX_TRACE_FILES: usize = 1024;
+const MAX_TRACE_BYTES: u64 = 16 << 20;
+
+#[derive(Default)]
+pub(crate) struct Clues {
+    trace_files: usize,
+    trace_bytes: u64,
+    slack_count: usize,
+    copy_count: usize,
+    slack: BTreeMap<u32, BTreeSet<String>>,
+    references: BTreeSet<(u8, String, String)>,
+    pub(crate) edges: BTreeSet<(String, String, String)>,
+    copies: BTreeMap<String, Vec<Hypothesis>>,
+}
+
+fn basename(s: &str) -> Option<&str> {
+    let name = s.rsplit('/').next()?;
+    (name.len() <= 255
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && name.contains('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then_some(name)
+}
+
+fn ext(name: &str) -> &str {
+    name.rsplit_once('.').map_or("", |(_, ext)| ext)
+}
+
+pub(super) fn interesting(name: &str) -> bool {
+    matches!(ext(name), "py" | "sh" | "m" | "R" | "pyc" | "asv") || name.ends_with("history")
+}
+
+pub(super) fn sample(
+    vol: &mut Volume<'_>,
+    runs: &[Run],
+    size: u64,
+    allocated: bool,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let limit = size.min(65536) as usize;
+    let bs = u64::from(vol.fs.block_size);
+    for r in runs {
+        if r.logical != bytes.len() as u64 / bs || r.unwritten {
+            break;
+        }
+        let end = r
+            .physical
+            .checked_add(r.length)
+            .ok_or_else(|| super::volume::invalid("name trace block range overflow"))?;
+        for n in r.physical..end {
+            if bytes.len() == limit || vol.block_allocated(n)? != allocated {
+                return Ok(bytes);
+            }
+            let b = vol.block(n)?;
+            bytes.extend_from_slice(&b[..(limit - bytes.len()).min(b.len())]);
+        }
+    }
+    Ok(bytes)
+}
+
+fn pyc_header(bytes: &[u8]) -> bool {
+    bytes.get(2..4) == Some(b"\r\n") && bytes.get(16).is_some_and(|b| b & 0x7f == b'c')
+}
+
+impl Clues {
+    pub(super) fn reserve_trace(&mut self, name: &str, size: u64) -> bool {
+        let saturated = if name.ends_with(".asv") {
+            self.copy_count >= MAX_CLUES
+        } else {
+            self.references.len() >= MAX_REFERENCES
+                && self.edges.len() >= MAX_REFERENCES
+                && !name.ends_with(".pyc")
+                && !name.ends_with("history")
+        };
+        if saturated {
+            return false;
+        }
+        let size = size.min(65536);
+        if self.trace_files >= MAX_TRACE_FILES || size > MAX_TRACE_BYTES - self.trace_bytes {
+            return false;
+        }
+        self.trace_files += 1;
+        self.trace_bytes += size;
+        true
+    }
+
+    pub(super) fn slack_full(&self) -> bool {
+        self.slack_count >= MAX_CLUES
+    }
+
+    pub(super) fn add_slack(&mut self, ino: u32, name: String) {
+        if !self.slack_full() && self.slack.entry(ino).or_default().insert(name) {
+            self.slack_count += 1;
+        }
+    }
+
+    /// Recognize a modern CPython code object and bounded marshal string filenames in its first block.
+    pub(super) fn pyc_block(&mut self, block: u64, bytes: &[u8]) {
+        if !pyc_header(bytes) {
+            return;
+        }
+        for (at, &tag) in bytes.iter().enumerate().skip(17) {
+            let rest = &bytes[at + 1..];
+            let field = match tag & 0x7f {
+                b'z' | b'Z' => rest
+                    .split_first()
+                    .and_then(|(&n, r)| r.get(..usize::from(n))),
+                b'u' | b'a' | b'A' => rest.get(..4).and_then(|n| {
+                    let n = u32::from_le_bytes(n.try_into().ok()?) as usize;
+                    rest.get(4..)?.get(..n)
+                }),
+                _ => None,
+            };
+            if let Some(path) = field
+                .and_then(|f| std::str::from_utf8(f).ok())
+                .filter(|s| s.ends_with(".py"))
+            {
+                self.reference(path, 4, &format!("bytecode at block {block}"));
+            }
+        }
+    }
+
+    fn reference(&mut self, name: &str, tier: u8, source: &str) {
+        if let Some(base) = basename(name) {
+            self.references
+                .insert((tier, base.to_owned(), source.to_owned()));
+            if self.references.len() > MAX_REFERENCES {
+                self.references.pop_last();
+            }
+        }
+    }
+    pub(super) fn trace(&mut self, path: &str, bytes: &[u8], size: u64) {
+        // Provenance is cloned into hypotheses and SQLite rows.
+        if path.len() > 4096 {
+            return;
+        }
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if let Some(stem) = file.strip_suffix(".asv") {
+            if self.copy_count < MAX_CLUES
+                && bytes.len() as u64 == size
+                && let Some(name) = basename(&format!("{stem}.m"))
+            {
+                self.copy_count += 1;
+                self.copies
+                    .entry(format!("{:x}", Sha256::digest(bytes)))
+                    .or_default()
+                    .push(Hypothesis::new(name, 4, 0.92, path));
+            }
+            return;
+        }
+        if file.ends_with(".pyc") {
+            if pyc_header(bytes) {
+                let stem = file
+                    .trim_end_matches(".pyc")
+                    .split('.')
+                    .next()
+                    .unwrap_or("");
+                self.reference(&format!("{stem}.py"), 4, path);
+            }
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return;
+        };
+        let history = file.ends_with("history");
+        let mut refs = BTreeSet::new();
+        for line in text.lines().take(1024) {
+            let line = line.trim();
+            let mut words = line.split_whitespace();
+            if matches!(
+                words.next(),
+                Some("python" | "python3" | "Rscript" | "bash" | "sh" | "source" | "vim" | "nvim")
+            ) && let Some(target) = words.next()
+            {
+                refs.insert((target.trim_matches(['\'', '"']), "invoke"));
+            }
+            for (before, quote) in line.match_indices(['\'', '"']) {
+                let prefix = line[..before].trim_end();
+                if [
+                    "open(",
+                    "load(",
+                    "save(",
+                    "read.csv(",
+                    "write.csv(",
+                    "readRDS(",
+                    "saveRDS(",
+                ]
+                .iter()
+                .any(|call| prefix.ends_with(call))
+                    && let Some((name, _)) = line[before + 1..].split_once(quote)
+                {
+                    let operation = if ["save(", "write.csv(", "saveRDS("]
+                        .iter()
+                        .any(|call| prefix.ends_with(call))
+                    {
+                        "write"
+                    } else if prefix.ends_with("open(") {
+                        "open"
+                    } else {
+                        "read"
+                    };
+                    refs.insert((name, operation));
+                }
+            }
+        }
+        for (target, operation) in refs.into_iter().take(256) {
+            if let Some(name) = basename(target)
+                && self.edges.len() < MAX_REFERENCES
+            {
+                self.edges
+                    .insert((path.to_owned(), operation.to_owned(), name.to_owned()));
+            }
+            self.reference(target, if history { 4 } else { 5 }, path);
+        }
+    }
+}
+
+fn declared(text: &str, suffix: &str) -> Option<String> {
+    for line in text.lines().take(64).map(str::trim) {
+        if let Some(comment) = line
+            .strip_prefix("# filename:")
+            .or_else(|| line.strip_prefix("% filename:"))
+            && let Some(name) = basename(comment.trim()).filter(|n| ext(n) == suffix)
+        {
+            return Some(name.into());
+        }
+        let id = match suffix {
+            "py" => line
+                .strip_prefix("def ")
+                .and_then(|s| s.split_once('(').map(|p| p.0)),
+            "m" => line.strip_prefix("function ").map(|s| {
+                s.rsplit('=')
+                    .next()
+                    .unwrap_or(s)
+                    .trim()
+                    .split(['(', ' '])
+                    .next()
+                    .unwrap_or("")
+            }),
+            "R" => line.split_once("<- function").map(|p| p.0.trim()),
+            _ => None,
+        };
+        if let Some(id) = id.filter(|s| {
+            !s.is_empty()
+                && s.len() < 200
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        }) {
+            return Some(format!("{id}.{suffix}"));
+        }
+    }
+    None
+}
+
+impl Recovery<'_> {
+    /// Rank names and retain graph edges with the referring file as provenance.
+    pub(crate) fn infer_names(&mut self, clues: &mut Clues, rows: &mut [Candidate]) -> Result<()> {
+        let mut extensions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        for c in rows.iter_mut() {
+            *counts.entry(c.content_sha256.clone()).or_insert(0usize) += 1;
+            let e = &mut c.event;
+            let suffix = ext(&e.name);
+            let h = &mut e.evidence.name_hypotheses;
+            if e.evidence.engine == Engine::Journal
+                && let Some(names) = e.ino.and_then(|i| clues.slack.get(&i))
+            {
+                for n in names.iter().take(MAX_HYPOTHESES) {
+                    h.push(Hypothesis::new(n, 3, 0.80, "directory slack"));
+                }
+            }
+            if e.name_evidence.is_empty() || e.evidence.engine != Engine::Journal {
+                h.push(Hypothesis::new(&e.name, 7, 0.10, &e.path));
+            }
+            if e.evidence.git_oid.is_none() && e.status != "PARTIAL" {
+                extensions
+                    .entry(suffix.to_owned())
+                    .or_default()
+                    .insert(c.content_sha256.clone());
+                if (interesting(&e.name) || suffix == "txt")
+                    && clues.reserve_trace(&e.name, e.size)
+                    && let Some(data) =
+                        optional_trace(sample(&mut self.0, &e.runs, e.size, false), || {
+                            e.evidence.flags.push("UNREADABLE_NAME_TRACE".into());
+                        })?
+                {
+                    clues.trace(&e.path, &data, e.size);
+                    if let Ok(s) = std::str::from_utf8(&data)
+                        && let Some(n) = declared(s, suffix)
+                    {
+                        h.push(Hypothesis::new(&n, 6, 0.75, &e.path));
+                    }
+                }
+                if let [variable] = e.evidence.variables.as_slice() {
+                    let suggested = format!("{}.{}", variable, suffix);
+                    if let Some(n) = basename(&suggested) {
+                        h.push(Hypothesis::new(n, 6, 0.50, "variable declaration"));
+                    }
+                }
+            }
+        }
+        let mut by_ext: BTreeMap<String, Vec<Hypothesis>> = BTreeMap::new();
+        // Tuple order already ranks and deduplicates before the per-candidate cut.
+        for (tier, name, source) in std::mem::take(&mut clues.references) {
+            let h = Hypothesis {
+                name,
+                tier,
+                weight: if tier == 4 { 0.75 } else { 0.65 },
+                source,
+            };
+            by_ext.entry(ext(&h.name).to_string()).or_default().push(h);
+        }
+        for copies in clues.copies.values_mut() {
+            rank(copies);
+        }
+        for c in rows {
+            let e = &mut c.event;
+            let suffix = ext(&e.name);
+            let h = &mut e.evidence.name_hypotheses;
+            if let Some(copies) = clues.copies.get(&c.content_sha256) {
+                h.extend(copies.iter().take(MAX_HYPOTHESES).cloned());
+            }
+            if counts.get(&c.content_sha256).is_some_and(|n| *n > 1) {
+                e.evidence.duplicate_group = Some(c.content_sha256.clone());
+            }
+            if let Some(refs) = by_ext.get(suffix) {
+                let unique = extensions.get(suffix).is_some_and(|s| s.len() == 1);
+                let declared: BTreeSet<_> = h
+                    .iter()
+                    .filter(|h| h.tier == 6)
+                    .map(|h| h.name.clone())
+                    .collect();
+                if unique || !declared.is_empty() {
+                    h.extend(
+                        refs.iter()
+                            .filter(|r| {
+                                r.source != e.path && (unique || declared.contains(&r.name))
+                            })
+                            .take(MAX_HYPOTHESES)
+                            .cloned(),
+                    );
+                }
+            }
+            rank(h);
+            h.truncate(MAX_HYPOTHESES);
+            if let Some(best) = preferred(h)
+                && (e.evidence.engine != Engine::Journal || e.name_evidence.is_empty())
+                && let Some(first) = e.runs.first()
+            {
+                e.name = best.to_owned();
+                e.path = format!("/recovered/block-{}/{}", first.physical, e.name);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn rank(h: &mut Vec<Hypothesis>) {
+    h.sort_by(|a, b| {
+        a.tier
+            .cmp(&b.tier)
+            .then_with(|| b.weight.total_cmp(&a.weight))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.source.cmp(&b.source))
+    });
+    h.dedup();
+}
+
+pub(super) fn optional_trace<T>(result: Result<T>, warn: impl FnOnce()) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::Invalid(_)) => {
+            warn();
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Compare independent evidence tiers in priority order, keeping equally supported names ambiguous.
+fn preferred(hypotheses: &[Hypothesis]) -> Option<&str> {
+    let mut ranks = BTreeMap::<&str, [u8; 6]>::new();
+    for h in hypotheses {
+        if (1..=6).contains(&h.tier) {
+            let slot = &mut ranks.entry(&h.name).or_default()[usize::from(h.tier - 1)];
+            *slot = (*slot).max((h.weight * 100.0).round() as u8);
+        }
+    }
+    let best = ranks.values().max()?;
+    let mut winners = ranks.iter().filter(|(_, rank)| *rank == best);
+    let (name, _) = winners.next()?;
+    winners.next().is_none().then_some(*name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_trace_limits_bound_attempts_bytes_and_stored_names() {
+        let mut small = Clues::default();
+        for i in 0..MAX_TRACE_FILES {
+            assert!(small.reserve_trace("trace.m", 1), "{i}");
+        }
+        assert!(!small.reserve_trace("trace.m", 1));
+        let mut large = Clues::default();
+        for _ in 0..MAX_TRACE_BYTES / 65536 {
+            assert!(large.reserve_trace("trace.m", 65536));
+        }
+        assert!(!large.reserve_trace("trace.m", 1));
+        for i in 0..=MAX_CLUES {
+            small.add_slack(i as u32, "file.m".into());
+            small.trace(&format!("/{i}.asv"), b"x", 1);
+        }
+        assert_eq!(small.slack.len(), MAX_CLUES);
+        assert_eq!(
+            small.copies.values().map(Vec::len).sum::<usize>(),
+            MAX_CLUES
+        );
+    }
+
+    #[test]
+    fn empty_extensions_are_rejected() {
+        assert_eq!(basename("dir/foo."), None);
+        assert_eq!(basename("a.."), None);
+        assert_eq!(basename("dir/a.m"), Some("a.m"));
+    }
+
+    #[test]
+    fn inferred_extensions_do_not_verify_journal_bytes_and_bad_samples_are_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = tmp.path().join("source.img");
+        assert!(
+            std::process::Command::new("zstd")
+                .args(["-qd", "tests/fixtures/images/F1/deleted.img.zst", "-o"])
+                .arg(&image)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut reader =
+            crate::safety::reader::BlockReader::open(&image, &image.metadata().unwrap()).unwrap();
+        let fs = super::super::superblock::Superblock::read(&mut reader).unwrap();
+        let mut history = super::super::history::read(&mut reader, &fs).unwrap();
+        let mut event = history
+            .events
+            .drain(..)
+            .find(|e| e.name.ends_with(".py"))
+            .unwrap();
+        let mut recovery = Recovery::new(&mut reader, &fs, &history.journal).unwrap();
+        let stream = |r: &mut Recovery<'_>, e| r.stream(e, &mut std::io::sink()).unwrap();
+        assert_eq!(
+            stream(&mut recovery, event.clone()).event.status,
+            "VERIFIED"
+        );
+        let ino = event.ino.unwrap();
+        event.name_evidence.clear();
+        event.evidence.name_hypotheses.clear();
+        event.name = "unknown".into();
+        let mut clues = Clues::default();
+        clues.add_slack(ino, "restored.py".into());
+        let mut rows = [stream(&mut recovery, event)];
+        recovery.infer_names(&mut clues, &mut rows).unwrap();
+        let renamed = &rows[0].event;
+        assert_eq!(renamed.name, "restored.py");
+        assert_eq!(renamed.status, "UNVERIFIED");
+        assert_eq!(
+            stream(&mut recovery, renamed.clone()).event.status,
+            renamed.status
+        );
+        rows[0].event.runs[0].physical = fs.block_count;
+        let mut clues = Clues::default();
+        for i in 0..MAX_REFERENCES {
+            clues.reference(&format!("low{i}.py"), 5, "/driver.sh");
+        }
+        clues.reference("strong.py", 4, "bytecode at block 2");
+        recovery.infer_names(&mut clues, &mut rows).unwrap();
+        assert!(
+            rows[0]
+                .event
+                .evidence
+                .flags
+                .iter()
+                .any(|f| f == "UNREADABLE_NAME_TRACE")
+        );
+        let hypotheses = &rows[0].event.evidence.name_hypotheses;
+        assert_eq!(hypotheses.len(), MAX_HYPOTHESES);
+        assert!(hypotheses.iter().any(|h| h.name == "strong.py"));
+    }
+}

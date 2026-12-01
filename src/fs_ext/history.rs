@@ -29,6 +29,7 @@ pub(crate) struct Version {
     pub ctime: i64,
     pub dtime: u32,
     pub links: u16,
+    #[serde(default)]
     pub flags: u32,
     pub runs: Vec<Run>,
     pub csum_ok: Option<bool>,
@@ -50,15 +51,54 @@ pub(crate) struct Name {
     #[serde(skip)]
     trusted: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Engine {
+    Journal,
+    Orphan,
+    Carve,
+    Auxiliary,
+}
+
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub(crate) struct OrphanMap {
+    pub map_block: u64,
+    pub journal_seq: Option<u32>,
+    pub logical_start: u64,
+}
+
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub(crate) struct Evidence {
+    pub engine: Engine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub name_hypotheses: Vec<super::naming::Hypothesis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orphan_map: Option<OrphanMap>,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub flags: Vec<String>,
+    #[serde(default)]
+    pub size_known: bool,
+    #[serde(default)]
+    pub size_exact: bool,
+    #[serde(default)]
+    pub variables: Vec<String>,
+}
+
 #[derive(Serialize, serde::Deserialize, Clone)]
 pub(crate) struct Event {
     #[serde(default)]
     pub attributes: Option<Attributes>,
-    pub ino: u32,
-    pub generation: u32,
+    pub ino: Option<u32>,
+    pub generation: Option<u32>,
     pub size: u64,
-    pub mtime: i64,
-    pub uid: u32,
+    pub mtime: Option<i64>,
+    pub uid: Option<u32>,
     pub deleted_at: Option<u32>,
     pub deleted_seq: Option<u32>,
     pub commit_time: Option<u64>,
@@ -69,8 +109,20 @@ pub(crate) struct Event {
     pub kind: String,
     pub status: String,
     pub trusted: bool,
+    #[serde(flatten)]
+    pub evidence: Evidence,
 }
 impl Event {
+    /// Require a trusted journal identity and deletion interval before checking file bytes.
+    pub(crate) fn has_verified_provenance(&self) -> bool {
+        self.evidence.engine == Engine::Journal
+            && !self.name_evidence.is_empty()
+            && self.trusted
+            && self.ino.is_some()
+            && self.generation.is_some()
+            && self.deleted_seq.is_some()
+            && self.deleted_at.is_some()
+    }
     pub(crate) fn mark_read_error(&mut self) {
         self.trusted = false;
         if self.status != "PARTIAL" {
@@ -85,12 +137,18 @@ pub(crate) struct History {
     pub versions: Vec<Version>,
     pub names: Vec<Name>,
     pub events: Vec<Event>,
+    pub clues: super::naming::Clues,
 }
 fn size(b: &[u8]) -> Result<u64> {
     Ok((u64::from(le32(b, I_SIZE_HI)?) << 32) | u64::from(le32(b, I_SIZE_LO)?))
 }
 
-fn current_dirs(vol: &mut Volume<'_>) -> Result<(BTreeMap<u32, String>, BTreeMap<u64, u32>)> {
+fn current_dirs(
+    vol: &mut Volume<'_>,
+    clues: &mut super::naming::Clues,
+    scan_names: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(BTreeMap<u32, String>, BTreeMap<u64, u32>)> {
     let mut paths = BTreeMap::new();
     let mut owners = BTreeMap::new();
     let mut queue = VecDeque::from([(2u32, String::new())]);
@@ -106,13 +164,39 @@ fn current_dirs(vol: &mut Volume<'_>) -> Result<(BTreeMap<u32, String>, BTreeMap
             for n in r.physical..r.physical + r.length {
                 owners.insert(n, ino);
                 let bytes = vol.block(n)?;
+                if scan_names && !clues.slack_full() {
+                    for (child, name) in
+                        dirent::slack(&bytes, vol.fs.incompat & 2 != 0, vol.fs.inodes)
+                    {
+                        clues.add_slack(child, name);
+                    }
+                }
                 for (child, name, _) in dirent::typed_entries(
                     &bytes,
                     vol.fs.block_size,
                     vol.fs.incompat & 2 != 0,
                     vol.fs.inodes,
                 )? {
-                    if le16(&vol.inode(child)?, I_MODE)? & 0xf000 == 0x4000 {
+                    let record = vol.inode(child)?;
+                    let mode = le16(&record, I_MODE)? & 0xf000;
+                    if scan_names && mode == 0x8000 && super::naming::interesting(&name) {
+                        let flags = le32(&record, I_FLAGS)?;
+                        let size = size(&record)?;
+                        if flags & (0x10000000 | 0x800 | 4) == 0
+                            && size <= 65536
+                            && size > 0
+                            && clues.reserve_trace(&name, size)
+                        {
+                            let trace = mapping::runs(vol, &record, size, flags)
+                                .and_then(|runs| super::naming::sample(vol, &runs, size, true));
+                            if let Some(bytes) = super::naming::optional_trace(trace, || {
+                                warnings.push(format!("UNREADABLE_NAME_TRACE {child}"));
+                            })? {
+                                clues.trace(&format!("{path}/{name}"), &bytes, size);
+                            }
+                        }
+                    }
+                    if mode == 0x4000 {
                         queue.push_back((child, format!("{path}/{name}")))
                     }
                 }
@@ -339,6 +423,10 @@ fn events(
             .map(|n| n.order + 1)
             .max()
             .unwrap_or(0);
+        let first_known = vs
+            .iter()
+            .find(|v| v.trusted && v.links > 0 && v.order >= birth);
+        let mut name_hypotheses = Vec::new();
         let mut paths = Vec::new();
         for n in names
             .iter()
@@ -355,6 +443,13 @@ fn events(
             ) {
                 let path = format!("{parent}/{}", n.name);
                 if !paths.contains(&path) {
+                    let matched = first_known.is_some_and(|v| v.order <= n.order);
+                    name_hypotheses.push(super::naming::Hypothesis::new(
+                        &n.name,
+                        if matched { 1 } else { 2 },
+                        if matched { 0.98 } else { 0.85 },
+                        &path,
+                    ));
                     paths.push(path)
                 }
             }
@@ -390,11 +485,23 @@ fn events(
             && !paths.is_empty();
         out.push(Event {
             attributes: Some(v.attributes.clone()),
-            ino,
-            generation,
-            uid: v.uid,
+            ino: Some(ino),
+            generation: Some(generation),
+            uid: Some(v.uid),
+            evidence: Evidence {
+                engine: Engine::Journal,
+                git_oid: None,
+                name_hypotheses,
+                duplicate_group: None,
+                orphan_map: None,
+                confidence: "EXACT_EXTENT".into(),
+                size_known: true,
+                size_exact: true,
+                flags: Vec::new(),
+                variables: Vec::new(),
+            },
             size: v.size,
-            mtime: v.mtime,
+            mtime: Some(v.mtime),
             deleted_at: death.map(|n| n.dtime),
             deleted_seq: death.map(|n| n.seq),
             commit_time: death.and_then(|n| j.transactions.get(n.order)?.commit_time),
@@ -412,8 +519,21 @@ fn events(
 
 /// Read historical metadata and resolve candidates without modifying source blocks.
 pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History> {
+    read_with_names(reader, fs, false)
+}
+
+/// Optionally collect name clues while visiting the replayed directory tree for a scan.
+pub(crate) fn read_with_names(
+    reader: &mut BlockReader,
+    fs: &Superblock,
+    scan_names: bool,
+) -> Result<History> {
     let mut vol = Volume::bootstrap(reader, fs)?;
-    let mut journal = jbd2::scan(&mut vol)?;
+    let mut journal = if fs.compat & 4 == 0 && !fs.needs_recovery {
+        Journal::absent()
+    } else {
+        jbd2::scan(&mut vol)?
+    };
     let overlay = journal.overlay(fs.needs_recovery)?;
     let replayed_blocks = overlay.len();
     vol.install(overlay);
@@ -431,7 +551,9 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
         bitmaps.insert(g.block_bitmap, "block_bitmap");
         bitmaps.insert(g.inode_bitmap, "inode_bitmap");
     }
-    let (current, owners) = current_dirs(&mut vol)?;
+    let mut clues = super::naming::Clues::default();
+    let mut warnings = Vec::new();
+    let (current, owners) = current_dirs(&mut vol, &mut clues, scan_names, &mut warnings)?;
     let mut copies = Copies::new();
     for (order, tx) in journal
         .transactions
@@ -448,7 +570,6 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
             }
         }
     }
-    let mut warnings = Vec::new();
     let versions = versions(&mut vol, &journal, &tables, &copies, &mut warnings)?;
     let mut names = Vec::new();
     let itable_len = (u64::from(fs.inodes_per_group) * u64::from(fs.inode_size))
@@ -539,7 +660,9 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
         for e in by_deletion.remove(&t.seq).into_iter().flatten() {
             if let Some(reason) = later_allocation_warning(&mut vol, &e.runs, &later)? {
                 e.trusted = false;
-                journal.warnings.push(format!("{reason} {}", e.ino));
+                journal
+                    .warnings
+                    .push(format!("{reason} {}", e.ino.unwrap_or_default()));
             }
         }
         for c in t.copies.iter().filter(|c| c.class == "block_bitmap") {
@@ -563,6 +686,7 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
         journal.note_read_error();
     }
     Ok(History {
+        clues,
         replayed_blocks,
         journal,
         versions,
@@ -614,6 +738,36 @@ thread_local! { static PATH_VISITS: std::cell::Cell<usize> = const { std::cell::
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn damaged_live_trace_bitmap_preserves_directory_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("volume.img");
+        assert!(
+            std::process::Command::new("zstd")
+                .args(["-qd", "tests/fixtures/images/F1/before.img.zst", "-o"])
+                .arg(&image)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut reader = BlockReader::open(&image, &image.metadata().unwrap()).unwrap();
+        let fs = Superblock::read(&mut reader).unwrap();
+        let mut vol = Volume::bootstrap(&mut reader, &fs).unwrap();
+        let descriptor = u64::from(fs.first_data_block) + 1;
+        let mut bytes = vol.block(descriptor).unwrap();
+        bytes[BG_BLOCK_BITMAP..BG_BLOCK_BITMAP + 4].fill(0xff);
+        vol.install(BTreeMap::from([(descriptor, bytes)]));
+        let mut warnings = Vec::new();
+        let (paths, _) =
+            current_dirs(&mut vol, &mut Default::default(), true, &mut warnings).unwrap();
+        assert!(paths.values().any(|p| p == "/study"));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("UNREADABLE_NAME_TRACE "))
+        );
+    }
+
     #[test]
     fn bad_journal_sector_invalidates_history() {
         use crate::safety::reader::BadRange;

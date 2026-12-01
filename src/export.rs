@@ -376,10 +376,17 @@ pub(crate) fn manifest_files(rows: &[serde_json::Value]) -> Result<Expected> {
             Some(_) => return Err(Error::Invalid("unknown manifest path encoding".into())),
         };
         let file = ExpectedFile::deserialize(row)?;
-        if !file
-            .attributes
-            .as_ref()
-            .is_some_and(|a| a.mode & 0xf000 == 0x8000)
+        let inferred = matches!(
+            row["engine"].as_str(),
+            Some("orphan" | "carve" | "auxiliary")
+        ) && row["ok"] == false
+            && row["status"] != "VERIFIED"
+            && file.attributes.is_none();
+        if !inferred
+            && !file
+                .attributes
+                .as_ref()
+                .is_some_and(|a| a.mode & 0xf000 == 0x8000)
         {
             return Err(Error::Invalid(
                 "missing historical regular-file attributes".into(),

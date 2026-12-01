@@ -227,3 +227,121 @@ F1/S8: 9 names, hashes and mtimes match, zero false successes.
 L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
 F4 (DIND) sparse and large file hashes match
 ```
+
+## Stage 5 plan
+
+1. Freeze image-based gates for partial overwrite, expired journal history and a fragmented depth-one extent tree.
+2. Exercise each format correction in SPEC §4.4 before implementing the analyzers.
+3. Scan free orphan maps and unclaimed bitmap ranges after journal recovery.
+4. Keep inferred maps, file boundaries and names visible as lower-confidence evidence in every export.
+5. Run the gates, formatting, Clippy and the full test suite, then record results and limits.
+
+### Stage 5 evidence
+
+The frozen images come from kernel writes on private fixture loops. All recovery commands read detached regular files. Before implementation, S2 already returned the correct damage interval. S3 returned zero candidates. The isolated S7 journal leaf and the ext3 indirect table both yielded zero files matching the original digest. Seven format tests initially failed to build because the analyzer entry point did not exist.
+
+| Gate | Result |
+|---|---|
+| S2 partial overwrite | The replacement overlaps bytes [1892352, 2088960) of the deleted NumPy array. Its journal candidate was PARTIAL with exactly that interval and ok=false. Removing inode history produced the same interval in the carve and zeros throughout the excluded range. |
+| S3 expired history | All four small code files matched their pre-deletion SHA-256, with offset names and no journal candidates or successes. The directory and image manifests agreed. Ordinary and compressed MAT both reported the variable `signal`. |
+| S7 depth-one extent tree | The original 12 MiB file matched its hash across five runs. Removing the home leaf preserved named recovery. Isolating its final journal leaf, then its free on-disk leaf, reproduced the hash twice with MAPPED_ORPHAN and ok=false. |
+| SPEC §4.4 | Individual tests cover both MAT byte orders, small tags, compressed names and disk lengths, MAT 7.3, HDF5 user blocks and all four superblock versions, opaque NumPy dtypes, UTF-8 boundaries and NUL padding. |
+| Additional safety | The surviving ext3 indirect map recovered the original 513-block array. Uninitialized-group scanning excluded backup metadata. A constructed HDF5 user block spanning two 1 KiB Ext blocks exported all expected bytes. Snapshot version 4 and a cached carve mislabeled VERIFIED were both rescanned from the source. |
+
+D26–D28 describe confidence, absolute HDF5 EOF and the S7 leaf selection. The format parsers bound NPY headers to 64 KiB, compressed-name inflation to 4 KiB and text runs to 64 MiB. Inferring adjacency can join unrelated data. The output digest identifies recovered bytes. Original identity requires independent evidence.
+
+The release build scanned an empty 10 GiB sparse ext4 image in 60.79 seconds against a 300-second target, with identical SHA-256 before and after. The timed interval includes source hashing and catalog creation. This measures an empty filesystem on this host.
+
+Final commands and output excerpts follow. The complete Cargo run passed 58 tests with zero failed or ignored. The 13 prior recovery scenarios still matched all 117 original names, digests and modification times. The unit-test syscall trace passed 39 tests without consulting host device nodes. The fixture generator released its private mounts and loops.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+cargo test --locked --no-fail-fast (exit 0)
+S2: exact damaged byte intervals [[1892352, 2088960]] ok=false
+S3: 4/4 small code files match, binary formats match, zero journal rows or ok
+S7: journal inode, isolated journal leaf and free leaf match 5 fragments
+ext3: direct prefix and surviving indirect map match original hash
+scripts/test_unit_devices.sh: test result: ok. 39 passed; 0 failed; 0 ignored
+```
+
+### Stage 5 cross-review fixes
+
+On a detached 64 MiB S2 image, two sparse maps each claimed 40 MiB. The scan kept the journal file and later scripts, catalogued the skipped candidate warning and dumped three different files sharing their first block. A second fixture with 4,100 short scripts stopped at 4,096 inferred candidates. Both source digests stayed unchanged. MAT tests covered short reads, damaged checksums and a good variable preceding a damaged tag.
+
+The two inference sweeps each inspect the first 16 GiB of block addresses. The scanner checks a 180-second deadline between blocks and candidates. Inferred output is limited to the smaller of the filesystem size and 1 GiB, with a separate 1 GiB format-read budget and a 65,536-group metadata limit. MAT v5 inference examines up to 64 MiB per file and expands up to 32 MiB of compressed data. Journal recovery and source hashing are outside these inference limits. Catalog revision 6 recomputes inference from the matching image for older catalogs.
+
+Final gates used regular image files. The Cargo harness reported 64 passed, zero failed and zero ignored across all targets. An initial library-only test invocation found no library target. An intermediate unit build found overlapping mutable borrows (E0499), corrected before the final gates.
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --all-targets --locked -- -D warnings (exit 0)
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.84s
+cargo test --locked --no-fail-fast (exit 0)
+test inference_limits_preserve_catalog_and_dump ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.45s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s
+
+## Stage 6 plan
+
+1. Freeze an overwrite on a private fixture and compare its prior bytes with the independent before-image oracle.
+2. Measure exact basenames by original digest on the existing expired-journal corpus.
+3. Test supporting objects and ranked naming evidence before implementation.
+4. Preserve raw provenance, partial output and source hashes through catalog reopen and dump.
+5. Run format, lint, full tests and record measurements and limits.
+
+### Stage 6 evidence
+
+| Gate | Observation |
+|---|---|
+| S3 name inference | All 9 output payloads matched the independent pre-deletion SHA-256 values. Exact original basename accuracy was 0/9 (0%). For the four small scripts it was 0/4. Two MAT files received the shared variable name `signal.mat`; both proposals were wrong. Seven files retained offset names. No file was reported as verified. |
+| S5 overwrite | Shell redirection replaced the live `/study/analyze.py` with a one-line script on a private kernel-mounted fixture. After detaching the loop, scan and dump recovered the original path and all 7,040 prior bytes by their before-image digest. The manifest reports `PREV_VERSION`, `ok=false`. |
+| Supporting traces | An independently generated image produced a Git payload identical to a carved script, with the expected object ID and duplicate group. A multi-block blob and an empty blob matched; invalid length and truncated zlib streams produced no objects. The Vim signature yielded a header fragment. Python cache, shell history, MATLAB autosave, internal declaration and script references supplied ranked names. SQLite retained read, write and invocation edges. |
+| Source protection | Read-only image hashes matched across scans and dumps. A separate 2 KiB-block holdout recovered the original UTF-8 path and 18,699 matching bytes. The syscall trace showed the image opened with O_RDONLY. Both private fixture loops were released. |
+
+Before implementation the S5 comparison already passed. The S3 gate failed on the missing name hypotheses, and the separate trace gate found only one copy of the script instead of two. The fixed stage 5 image, its expectations and all prior tests were retained.
+
+D29 and D30 record Git decoding limits, the confidence rules and catalog compatibility. The small S3 corpus measures the ambiguity of these particular files. Its four scripts contain repeated commands without filenames. A variable declaration alone suggested the same incorrect basename for two different files.
+
+Final checks used a canonical temporary directory under the work folder. An intermediate run with a literal `..` in TMPDIR failed the synthetic mount-parent test, which constructs its own mount path from TMPDIR. The canonical-path rerun passed the unchanged test and the full suite.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+cargo test --locked --no-fail-fast (exit 0; 60 passed, 0 failed, 0 ignored)
+S5: old bytes and name match; replacement is live
+S3 exact basenames 0/9
+S3 code basenames 0/4, 2 non-fallback proposals across recovered content
+scripts/test_unit_devices.sh: test result: ok. 39 passed; 0 failed; 0 ignored
+gitleaks protect --staged --redact: no leaks found
+```
+
+## Stages 5 and 6 integrated
+
+The initial rebased image regressions both failed. The shared limit kept the scan alive but did not report a Git-specific warning, and level-3 zlib was missed. The final scan keeps four 14 MiB blobs, journal rows and a later script on a 64 MiB fixture. Git probe inflation has its own cumulative limit of the smaller of the filesystem size and 1 GiB. The shared inferred output limit still applies. The level-3 object ID matches the independent hash. Both source digests stayed unchanged. Version 6 catalogs from either branch are recomputed. All 73 Cargo tests passed with zero failures or ignored tests, including the two image cases in a single Cargo test.
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.18s
+cargo test --locked --no-fail-fast (exit 0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.77s
+python3 tests/stage6_carve_overlap.py ./target/debug/necrofs -v (exit 0)
+Ran 2 tests in 17.498s
+
+OK
+```
+
+## Stage 5/6 cross-review
+
+All 74 Cargo tests passed. The private loop test verified mixed journal, Git and Vim output without mounting. An initial collision test used three different physical runs. The final fixture models three paths for the same content to exercise the numbered suffix.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s
+cargo test --locked (exit 0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+tests/stage6_block.sh (exit 0)
+11 candidates written to /dev/loop0
+```

@@ -1,3 +1,15 @@
 # Recovery engines
 
-A selects historical inode maps by generation. B locates directory entries from the same lifetime. Missing journal copies may leave a file unnamed or unmapped. C uses orphan blocks. D carves remaining free space, marking contiguous placement assumptions. E looks for copies in editor and development artifacts. Stage 4 runs A and B. C, D and E are later stages.
+Scan and dump use A and B first. A reads historical inode maps by generation. B associates directory entries with the same file lifetime. Timeline shows these journal events.
+
+C reads orphan extent leaves and ext3 indirect blocks. An offset-based fallback name identifies each inferred file. The manifest records the mapping block, its original logical start, and the journal sequence when available. An interior extent leaf yields a fragment. For ext3, C requires a recognizable file prefix where it infers the twelve direct blocks preceding the indirect data.
+
+D examines the remaining free blocks in the replayed allocation bitmap. It recognizes NPY, MAT v5, MATLAB 7.3, HDF5 and line-oriented code. A scalar NPY shape or binary format header can supply a length. Code boundaries depend on adjacency, UTF-8 and zero padding. The analyzer reports MAT variable names when available in its bounded prefix.
+
+C and D mark every result `LOW_CONFIDENCE` and save it under `files_partial/recovered/`. `CONTIG_ASSUMED` flags inferred physical adjacency. `HIGH_STRUCTURAL` describes format and allocation evidence. Every inferred file has `ok: false`. Compare its SHA-256 with an independent digest before using its contents.
+
+E checks unclaimed, block-aligned zlib streams for complete Git blobs. The manifest records the Git object ID (SHA-1 over the header and payload) and SHA-256 of the extracted payload. A Vim swap signature yields one header block as a fragment. Matching output hashes share a `duplicate_group` while each physical source keeps its own record.
+
+Read `name_hypotheses` for the proposed basenames, evidence tiers, weights and sources. The scanner consults journal entries, directory slack, Python caches, MATLAB autosaves, shell history, literal filenames in code and internal declarations. When competing names have identical support across tiers, an inferred file keeps its block name. Catalog table `io_edges` records the referring path, operation and target basename, including references with no matching candidate. The source column can be an offset-based path assigned before naming.
+
+Live trace files must fit in 64 KiB. Recovered scripts contribute at most their first 64 KiB, and free bytecode traces are inspected within the first block. Code references cover common literal calls and shell commands. Git extraction requires contiguous free blocks and limits both compressed and expanded objects to 16 MiB. A computed Git ID identifies the object bytes. Confirm original identity using an independent record. Name inference never upgrades recovery status.
