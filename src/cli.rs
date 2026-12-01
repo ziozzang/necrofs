@@ -2,8 +2,14 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "Read-only Ext3/Ext4 filesystem inspection")]
+#[command(
+    version,
+    about = "Inspect and recover Ext3/Ext4 files from read-only evidence"
+)]
 pub(crate) struct Cli {
+    /// Noninteractive JSON output for dump, with all destination safeguards.
+    #[arg(long, global = true)]
+    pub agent: bool,
     #[command(subcommand)]
     pub command: Cmd,
 }
@@ -18,7 +24,7 @@ pub(crate) enum Cmd {
     Timeline(Timeline),
     /// Check journal candidates for surviving blocks and save a SQLite catalog.
     Scan(Scan),
-    /// Recover catalog candidates to a separate directory, scanning first if needed.
+    /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),
 }
 
@@ -106,17 +112,73 @@ pub(crate) struct Scan {
     #[arg(long)]
     pub path_prefix: Option<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub(crate) enum TargetKind {
+    Directory,
+    Image,
+    Block,
+}
+
+fn capacity(value: &str) -> Result<u64, String> {
+    for (suffix, factor) in [
+        ("TiB", 1u64 << 40),
+        ("GiB", 1 << 30),
+        ("MiB", 1 << 20),
+        ("KiB", 1 << 10),
+        ("", 1),
+    ] {
+        if let Some(number) = value.strip_suffix(suffix) {
+            return number
+                .parse::<u64>()
+                .ok()
+                .and_then(|n| n.checked_mul(factor))
+                .filter(|&n| n > 0)
+                .ok_or_else(|| {
+                    "expected a positive byte count, optionally followed by KiB, MiB, GiB or TiB"
+                        .into()
+                });
+        }
+    }
+    Err("invalid capacity".into())
+}
+
 #[derive(clap::Args)]
+#[command(after_long_help = "Examples
+  necrofs dump --source case.img --target restored
+  necrofs dump --source case.img --target restored.img --target-kind image --dry-run
+  necrofs dump --source case.img --target restored.img --target-kind image --mkfs-option label=RESTORED
+  necrofs dump --source case.img --target /dev/loopN --target-kind block --i-understand-this-erases /dev/loopN
+
+Image and block outputs require e2fsprogs with tar input. Every file is verified on readback.
+Exit 0 on success, 1 on I/O or verification errors, 2 on usage errors, 20 on unsafe output or insufficient space, 22 on a writable source. See docs/agent/workflow.md.")]
 pub(crate) struct Dump {
     #[command(flatten)]
     pub scan: Scan,
-    /// New or empty directory for recovered files and manifest.
+    /// Output format. Directory keeps the existing new-or-empty directory behavior.
+    #[arg(long, value_enum, default_value = "directory")]
+    pub target_kind: TargetKind,
+    /// Print the target, estimated capacity and file count without creating output or catalog.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Filesystem size in bytes or KiB/MiB/GiB/TiB. Defaults to the compact estimate.
+    #[arg(long, value_parser=capacity)]
+    pub size: Option<u64>,
+    /// Filesystem to create on image or block output (default ext4).
+    #[arg(long, value_parser=["ext4","ext3"])]
+    pub fs_type: Option<String>,
+    /// Repeatable mke2fs setting: label=NAME, block-size=1024|2048|4096, reserved-percent=0..10.
+    #[arg(long)]
+    pub mkfs_option: Vec<String>,
+    /// Authorize block writes by repeating the exact spelling of --target.
+    #[arg(long, value_name = "DEVICE")]
+    pub i_understand_this_erases: Option<PathBuf>,
+    /// Directory, new filesystem image or existing block-device path.
     #[arg(long)]
     pub target: PathBuf,
     /// Flatten the original directory hierarchy.
     #[arg(long)]
     pub no_preserve_tree: bool,
-    /// Skip rereading output files for hash verification.
+    /// Skip rereading output files for hash verification (directory output only).
     #[arg(long)]
     pub no_verify_hash: bool,
 }

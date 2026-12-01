@@ -152,3 +152,28 @@ L3 PASS: block node, backing image and mount path; output guards 20; live refusa
 F4 (DIND) sparse and large file hashes match
 Holdout: 2 KiB ext4, UTF-8 path and 17066 original bytes checked.
 ```
+
+## Disk export gate
+
+The initial image and loop tests failed on the old CLI before implementation. On the new CLI, a 64 MiB source with 2,129,330 recovered bytes produced a 24 MiB ext4 filesystem. Nine SHA-256 hashes, modes, owners, groups and timestamps matched the independent pre-deletion records. A filtered ext3 export also passed using an old-format catalog and a non-UTF-8 output name. A one-byte change in the readback test produced error code 1.
+
+```text
+cargo test --locked --test export (before implementation)
+error: unexpected argument '--target-kind' found
+scripts/test_export_loop.sh (before implementation)
+expected 20, got 2
+cargo fmt --check (exit 0)
+cargo clippy --all-targets -- -D warnings (exit 0)
+cargo test --locked --test export
+67108864 -> 25165824 bytes; 9 independent hash and inode checks passed
+scripts/test_export_loop.sh
+PASS: 9 file hashes, missing/mismatched confirmation, insufficient capacity, source overlap, shared and nested loop backing, mounted refusal, detached.
+scripts/test_loop_safety.sh
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+scripts/test_live_maps.sh
+F4 (DIND) sparse and large file hashes match
+```
+
+The loop gate used an 8 MiB target for the space refusal and a 32 MiB target for the successful transfer. The initial implementation checked the Ext signature before the block overlap check. The loop gate caught the wrong exit code on a blank backing image, and destination checks now precede source parsing. During streaming conversion the generated manifest became root-owned with mode 0600. The independent mounted readback runs with fixture privileges. All fixture loops and mounts were released.
+
+The full cargo test --locked run passed all 27 Rust test entries, with zero failed or ignored. The directory regression checked 117 files across 13 source images.

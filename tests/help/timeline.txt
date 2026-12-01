@@ -1,0 +1,10 @@
+List historical file versions and deletion evidence
+
+Usage: necrofs timeline [OPTIONS] --source <SOURCE>
+
+Options:
+      --agent            Noninteractive JSON output for dump, with all destination safeguards
+      --source <SOURCE>  Read an unmounted Ext filesystem image or block device
+      --json             Emit the complete machine-readable report
+      --csv              Print deletion events as CSV with a header
+  -h, --help             Print help

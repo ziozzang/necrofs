@@ -134,3 +134,5 @@ F1~F4에 각각 before.img.zst, deleted.img.zst와 expected.json이 있다. 정�
 현재 트리 게이트는 삭제 전 모든 일반 파일을 현행 debugfs stat·testb 및 보관한 내용 해시와 대조한다. 추가 시험은 비대화형 sudo가 있는 환경에서 `cargo build && scripts/test_live_maps.sh`로 실행한다. F1·F4의 임시 사본에서 구멍, 미기록 extent, 외부 extent 리프, ext3 이중 간접 블록을 만들어 별도로 기록한 파일 해시와 비교한다.
 
 4단계는 기존 S1 전체와 tests/fixtures/recovery의 S4 비정상 종료 4종·S6 디렉터리 삭제 4종·F1/S8 재사용 1종을 시험한다. 해당 디렉터리가 없는 사본에서 scripts/make_recovery_fixtures.sh로 생성한다. 일반 권한 시험은 모든 출력 해시·mtime·SQLite 근거·손상 바이트 구간을 대조한다. 오래된 홈 비트맵을 넣는 시험은 활성 저널 리플레이가 있어야 통과한다.
+
+새 디스크 출력은 `cargo test --locked --test export`로 자동 크기 산정, 삭제 전 기록과의 대조, 도움말을 검사한다. 읽기 검증 단위 시험은 이미지 한 바이트를 바꾼 뒤 종료 코드 1을 확인한다. 일반 사용자로 `cargo build && scripts/test_export_loop.sh`를 실행하면 비대화형 sudo로 일회용 이미지와 루프에서만 블록 쓰기를 시험한다. 거부 조건과 원본 해시를 검사하고 복구 장치를 읽기 전용으로 마운트해 해시를 대조한 뒤 연결을 해제한다.

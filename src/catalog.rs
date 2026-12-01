@@ -32,7 +32,7 @@ pub(crate) fn save(
     dirty: bool,
     h: &History,
     rows: &[Candidate],
-) -> Result<()> {
+) -> Result<bool> {
     let staging = tempfile::Builder::new()
         .prefix(".necrofs-db-")
         .permissions(Permissions::from_mode(0o700))
@@ -123,8 +123,8 @@ pub(crate) fn save(
     tx.commit()?;
     db.close().map_err(|(_, e)| e)?;
     match temp.persist_noclobber(path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Ok(_) => Ok(true),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e.error.into()),
     }
 }
@@ -163,23 +163,7 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Snapshot> {
     let mut rows = Vec::new();
     for item in q.query_map([], |r| r.get::<_, String>(0))? {
         let c: Candidate = serde_json::from_str(&item?)?;
-        let e = &c.event;
-        let time = e
-            .deleted_at
-            .map(i64::from)
-            .or_else(|| e.commit_time.and_then(|n| i64::try_from(n).ok()));
-        if opts.uid.is_none_or(|uid| uid == e.uid)
-            && opts
-                .path_prefix
-                .as_ref()
-                .is_none_or(|p| e.path.starts_with(p))
-            && opts
-                .deleted_after
-                .is_none_or(|lo| time.is_some_and(|t| t >= lo))
-            && opts
-                .deleted_before
-                .is_none_or(|hi| time.is_some_and(|t| t < hi))
-        {
+        if selected(opts, &c) {
             rows.push(c)
         }
     }
@@ -189,4 +173,23 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Snapshot> {
         dirty,
         warnings: serde_json::from_str(&warnings)?,
     })
+}
+
+pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {
+    let e = &c.event;
+    let time = e
+        .deleted_at
+        .map(i64::from)
+        .or_else(|| e.commit_time.and_then(|n| i64::try_from(n).ok()));
+    opts.uid.is_none_or(|uid| uid == e.uid)
+        && opts
+            .path_prefix
+            .as_ref()
+            .is_none_or(|p| e.path.starts_with(p))
+        && opts
+            .deleted_after
+            .is_none_or(|lo| time.is_some_and(|t| t >= lo))
+        && opts
+            .deleted_before
+            .is_none_or(|hi| time.is_some_and(|t| t < hi))
 }

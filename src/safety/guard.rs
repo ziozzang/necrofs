@@ -131,6 +131,50 @@ impl Source {
         Ok(())
     }
 
+    /// Require the same resolved inode/device and all previously identified backing stores.
+    pub(crate) fn same_storage(&self, other: &Self) -> bool {
+        self.metadata.dev() == other.metadata.dev()
+            && self.metadata.ino() == other.metadata.ino()
+            && self.metadata.rdev() == other.metadata.rdev()
+            && self.inventory == other.inventory
+    }
+
+    /// Guard both directions, including files hosted on a block target and nested loop backing stores.
+    pub(crate) fn guard_block(&self, path: &Path) -> Result<Self> {
+        if !fs::metadata(path)?.file_type().is_block_device() {
+            return Err(Error::Output("expected a block device".into()));
+        }
+        let target = Self::resolve(path)?;
+        if !target.mount_points.is_empty()
+            || !self
+                .inventory
+                .devices
+                .is_disjoint(&target.inventory.devices)
+            || !self.inventory.images.is_disjoint(&target.inventory.images)
+            || self.inventory.host_overlaps(&target.inventory)?
+            || target.inventory.host_overlaps(&self.inventory)?
+        {
+            return Err(Error::Output(format!(
+                "mounted or overlapping block target {}",
+                path.display()
+            )));
+        }
+        target
+            .inventory
+            .check_destructive_aliases(target.metadata.rdev())?;
+        Ok(target)
+    }
+
+    /// Check the filesystem containing a new image or private working directory for nested backing stores.
+    pub(crate) fn guard_image_parent(&self, path: &Path) -> Result<()> {
+        self.guard_staging_parent(path)?;
+        let host = fs::metadata(path)?.dev();
+        if self.inventory.storage_overlaps(host)? {
+            return Err(Error::Output(path.display().to_string()));
+        }
+        Ok(())
+    }
+
     /// Validate the SQLite file and every companion SQLite can create beside it.
     pub(crate) fn guard_catalog(&self, catalog: &Path) -> Result<()> {
         for path in [

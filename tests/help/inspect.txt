@@ -1,0 +1,25 @@
+Inspect geometry, features and risks without creating output files
+
+Usage: necrofs inspect [OPTIONS] --source <SOURCE>
+
+Options:
+      --agent
+          Noninteractive JSON output for dump, with all destination safeguards
+      --source <SOURCE>
+          Filesystem image, block device or mounted directory
+      --live-tree
+          List currently reachable files and hash their mapped contents (reads file data)
+      --json
+          Emit machine-readable JSON
+      --force-live
+          Permit reading a live rw mount and mark results LIVE_SOURCE
+      --target <TARGET>
+          Check a proposed recovery directory without creating it
+      --catalog <CATALOG>
+          Check a proposed SQLite catalog and its sidecars
+      --log <LOG>
+          Check a proposed log path
+      --plugin-work-dir <PLUGIN_WORK_DIR>
+          Check a proposed plugin working directory
+  -h, --help
+          Print help

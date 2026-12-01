@@ -1,6 +1,7 @@
 mod catalog;
 mod cli;
 mod error;
+mod export;
 mod fs_ext;
 mod recover;
 mod safety;
@@ -195,12 +196,19 @@ fn timeline(opts: cli::Timeline) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        _ if cli.agent && !matches!(cli.command, Cmd::Dump(_)) => Err(Error::Invalid(
+            "--agent is currently supported by dump".into(),
+        )),
         Cmd::Inspect(opts) => inspect(opts),
         Cmd::Journal(o) => journal(o),
         Cmd::Timeline(o) => timeline(o),
         Cmd::Scan(o) => recover::scan(o),
-        Cmd::Dump(o) => recover::dump(o),
+        Cmd::Dump(mut o) => {
+            o.scan.json |= cli.agent;
+            recover::dump(o)
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

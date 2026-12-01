@@ -1,12 +1,15 @@
 use crate::{
     error::{Error, Result},
-    safety::reader::BlockReader,
+    safety::reader::{BlockReader, LoopBacking},
 };
 use std::{
     collections::{HashMap, HashSet},
     fs,
     io::ErrorKind,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -37,7 +40,7 @@ fn sys_id(node: &Path) -> Result<u64> {
 
 // A deleted or namespace-local backing pathname may be unavailable to stat.
 // Query only the kernel identity, never data sectors, on a verified loop node.
-fn loop_status(sys: &Path) -> Result<Option<Identity>> {
+fn loop_status(sys: &Path) -> Result<Option<LoopBacking>> {
     let dev = sys_id(sys)?;
     if libc::major(dev) != 7 {
         return Err(Error::Invalid("expected a loop device".into()));
@@ -49,7 +52,7 @@ fn loop_status(sys: &Path) -> Result<Option<Identity>> {
     BlockReader::loop_identity(&node, dev)
 }
 
-fn backing_identity(sys: &Path) -> Result<Option<Identity>> {
+fn backing_identity(sys: &Path, strict: bool) -> Result<Option<LoopBacking>> {
     let backing = sys.join("loop/backing_file");
     let name = match fs::read(&backing) {
         Ok(name) => name,
@@ -61,13 +64,23 @@ fn backing_identity(sys: &Path) -> Result<Option<Identity>> {
             )));
         }
     };
+    // A visible pathname may refer to a different inode in another mount namespace.
+    if strict {
+        return loop_status(sys);
+    }
     let name = name.strip_suffix(b"\n").unwrap_or(&name);
     let path = Path::new(std::ffi::OsStr::from_bytes(name));
     // A deleted or unreachable pathname can coincide with a different local name.
     // Only the kernel can identify that backing inode.
     let reason = if path.is_absolute() && !name.ends_with(b" (deleted)") {
         match fs::metadata(path) {
-            Ok(meta) => return Ok(Some((meta.dev(), meta.ino()))),
+            Ok(meta) => {
+                return Ok(Some(if meta.file_type().is_block_device() {
+                    LoopBacking::Device(meta.rdev())
+                } else {
+                    LoopBacking::Image(meta.dev(), meta.ino())
+                }));
+            }
             Err(e) => e.to_string(),
         }
     } else {
@@ -85,7 +98,7 @@ fn backing_identity(sys: &Path) -> Result<Option<Identity>> {
     }
 }
 
-fn loop_aliases(root: &Path) -> Result<HashMap<Identity, Vec<u64>>> {
+fn loop_aliases(root: &Path, strict: bool) -> Result<HashMap<LoopBacking, Vec<u64>>> {
     let mut aliases = HashMap::<_, Vec<_>>::new();
     for entry in fs::read_dir(root.join("class/block"))? {
         let entry = entry?;
@@ -98,7 +111,7 @@ fn loop_aliases(root: &Path) -> Result<HashMap<Identity, Vec<u64>>> {
             continue;
         }
         let node = entry.path();
-        if let Some(image) = backing_identity(&node)? {
+        if let Some(image) = backing_identity(&node, strict)? {
             match sys_id(&node) {
                 Ok(dev) => aliases.entry(image).or_default().push(dev),
                 Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound && !node.try_exists()? => {
@@ -121,7 +134,7 @@ pub(super) fn disk_of(node: &Path) -> Result<&Path> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub(super) struct Inventory {
     pub(super) devices: HashSet<u64>,
     pub(super) images: HashSet<Identity>,
@@ -134,47 +147,153 @@ pub(super) fn inventory(
     image: Option<Identity>,
 ) -> Result<Inventory> {
     let mut found = Inventory::default();
-    let mut work = Vec::from_iter(block);
-    let mut aliases = None;
-    let mut add_image = |id, work: &mut Vec<u64>| -> Result<()> {
-        if found.images.insert(id) {
-            if aliases.is_none() {
-                aliases = Some(loop_aliases(root)?);
-            }
-            if let Some(devs) = aliases.as_ref().and_then(|all| all.get(&id)) {
-                work.extend(devs);
-            }
-        }
-        Ok(())
-    };
-    if let Some(id) = image {
-        add_image(id, &mut work)?;
+    let aliases = loop_aliases(root, false)?;
+    let mut work = Vec::new();
+    if let Some(dev) = block {
+        work.push(LoopBacking::Device(dev));
     }
-    while let Some(dev) = work.pop() {
-        if !found.devices.insert(dev) {
+    if let Some((dev, ino)) = image {
+        work.push(LoopBacking::Image(dev, ino));
+    }
+    while let Some(id) = work.pop() {
+        let fresh = match id {
+            LoopBacking::Image(dev, ino) => found.images.insert((dev, ino)),
+            LoopBacking::Device(dev) => found.devices.insert(dev),
+        };
+        if !fresh {
             continue;
         }
+        if let Some(loops) = aliases.get(&id) {
+            work.extend(loops.iter().copied().map(LoopBacking::Device));
+        }
+        let LoopBacking::Device(dev) = id else {
+            continue;
+        };
         let node = fs::canonicalize(sys_device(root, dev))?;
         let disk = disk_of(&node)?;
-        if let Some(id) = backing_identity(disk)? {
-            add_image(id, &mut work)?;
+        if let Some(backing) = backing_identity(disk, false)? {
+            work.push(backing);
         }
         // A partition can inherit a stack from its disk. Follow the disk's
         // underlying devices without expanding its independent partitions.
         for edges in [node.join("holders"), disk.join("slaves")] {
             for entry in fs::read_dir(edges)? {
-                work.push(sys_id(&entry?.path())?);
+                work.push(LoopBacking::Device(sys_id(&entry?.path())?));
             }
         }
         for entry in fs::read_dir(&node)? {
             let entry = entry?;
             let child = entry.path();
             if entry.file_type()?.is_dir() && child.join("partition").try_exists()? {
-                work.push(sys_id(&child)?);
+                work.push(LoopBacking::Device(sys_id(&child)?));
             }
         }
     }
     Ok(found)
+}
+
+impl Inventory {
+    // Follow the storage containing a file, without declaring distinct files
+    // on the same host filesystem to be the same extent.
+    pub(super) fn storage_overlaps(&self, host: u64) -> Result<bool> {
+        if self.devices.is_empty() && self.images.is_empty() {
+            return Ok(false);
+        }
+        let root = Path::new("/sys");
+        let mut pending = vec![host];
+        let mut seen = HashSet::new();
+        while let Some(dev) = pending.pop() {
+            if !seen.insert(dev) {
+                continue;
+            }
+            if self.devices.contains(&dev) {
+                return Ok(true);
+            }
+            if !sys_device(root, dev).try_exists()? {
+                if !self.devices.is_empty() {
+                    return Err(Error::Output(
+                        "cannot establish the host filesystem's backing device".into(),
+                    ));
+                }
+                continue;
+            }
+            let host = inventory(root, Some(dev), None)?;
+            // A mounted loop's backing pathname can resolve to an unrelated
+            // inode in this namespace. Check the kernel before creating files there.
+            for member in &host.devices {
+                if libc::major(*member) == 7 {
+                    let node = fs::canonicalize(sys_device(root, *member))?;
+                    let disk = disk_of(&node)?;
+                    if backing_identity(disk, false)?
+                        != backing_identity(disk, true).map_err(|e| {
+                            Error::Output(format!("cannot verify backing store: {e}"))
+                        })?
+                    {
+                        return Err(Error::Output(
+                            "ambiguous backing store on output path".into(),
+                        ));
+                    }
+                }
+            }
+            if !self.devices.is_disjoint(&host.devices) || !self.images.is_disjoint(&host.images) {
+                return Ok(true);
+            }
+            pending.extend(host.images.iter().map(|id| id.0));
+        }
+        Ok(false)
+    }
+
+    pub(super) fn host_overlaps(&self, other: &Self) -> Result<bool> {
+        for &(dev, _) in &self.images {
+            if other.storage_overlaps(dev)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    // Kernel exclusive opens serialize access to one device, but not to a
+    // second loop node separately attached to the same bytes.
+    pub(super) fn check_destructive_aliases(&self, target: u64) -> Result<()> {
+        let root = Path::new("/sys");
+        let visible = loop_aliases(root, false)?;
+        if visible != loop_aliases(root, true)? {
+            return Err(Error::Output(
+                "loop backing identities changed or differ across namespaces".into(),
+            ));
+        }
+        // Only holders in the selected device's own stack participate in its
+        // exclusive claim. Another mapping can cover the same underlying sectors.
+        let mut stack = HashSet::new();
+        let mut pending = vec![target];
+        while let Some(dev) = pending.pop() {
+            if stack.insert(dev) {
+                let node = fs::canonicalize(sys_device(root, dev))?;
+                for e in fs::read_dir(disk_of(&node)?.join("slaves"))? {
+                    pending.push(sys_id(&e?.path())?);
+                }
+            }
+        }
+        for dev in &self.devices {
+            for holder in fs::read_dir(sys_device(root, *dev).join("holders"))? {
+                if !stack.contains(&sys_id(&holder?.path())?) {
+                    return Err(Error::Output(
+                        "another active mapping uses the target storage".into(),
+                    ));
+                }
+            }
+        }
+        for (backing, nodes) in visible {
+            let related = match backing {
+                LoopBacking::Image(dev, ino) => self.images.contains(&(dev, ino)),
+                LoopBacking::Device(dev) => self.devices.contains(&dev),
+            };
+            if related && (nodes.len() != 1 || matches!(backing, LoopBacking::Device(_))) {
+                return Err(Error::Output("shared loop backing store".into()));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -226,7 +345,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            backing_identity(&node)
+            backing_identity(&node, false)
                 .unwrap_err()
                 .to_string()
                 .contains("loop73")
@@ -239,7 +358,7 @@ mod tests {
         let node = dir.path().join("class/block/loop73");
         fs::create_dir_all(node.parent().unwrap()).unwrap();
         symlink("vanished", &node).unwrap();
-        assert!(loop_aliases(dir.path()).unwrap().is_empty());
+        assert!(loop_aliases(dir.path(), false).unwrap().is_empty());
     }
 
     #[test]

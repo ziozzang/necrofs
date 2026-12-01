@@ -16,6 +16,12 @@ pub(crate) struct BadRange {
     pub length: u64,
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum LoopBacking {
+    Image(u64, u64),
+    Device(u64),
+}
+
 pub(crate) struct BlockReader {
     file: File,
     pub(crate) length: u64,
@@ -23,10 +29,10 @@ pub(crate) struct BlockReader {
 }
 
 impl BlockReader {
-    fn open_checked(path: &Path, expected: &Metadata) -> Result<File> {
+    fn open_checked(path: &Path, expected: &Metadata, flags: i32) -> Result<File> {
         let file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | flags)
             .open(path)?;
         let actual = file.metadata()?;
         if (
@@ -46,14 +52,14 @@ impl BlockReader {
     }
 
     /// Query the backing inode of a verified loop node. A detached loop has no inode.
-    pub(crate) fn loop_identity(path: &Path, dev: u64) -> Result<Option<(u64, u64)>> {
+    pub(crate) fn loop_identity(path: &Path, dev: u64) -> Result<Option<LoopBacking>> {
         use linux_raw_sys::loop_device::{LOOP_GET_STATUS64, loop_info64};
         use std::os::fd::AsRawFd;
         let meta = std::fs::symlink_metadata(path)?;
         if !meta.file_type().is_block_device() || meta.rdev() != dev || libc::major(dev) != 7 {
             return Err(Error::Invalid("expected the identified loop device".into()));
         }
-        let file = Self::open_checked(path, &meta)?;
+        let file = Self::open_checked(path, &meta, 0)?;
         let mut info = std::mem::MaybeUninit::<loop_info64>::zeroed();
         // SAFETY: the read-only ioctl writes one UAPI loop_info64 into aligned storage.
         let rc = unsafe {
@@ -72,12 +78,23 @@ impl BlockReader {
         }
         // SAFETY: the buffer was zeroed and the successful ioctl filled integer fields.
         let info = unsafe { info.assume_init() };
-        Ok(Some((info.lo_device, info.lo_inode)))
+        Ok(Some(if info.lo_rdevice != 0 {
+            LoopBacking::Device(info.lo_rdevice)
+        } else {
+            LoopBacking::Image(info.lo_device, info.lo_inode)
+        }))
+    }
+
+    /// Claim a block device read-only for preflight, including mounts in other namespaces.
+    pub(crate) fn exclusive_capacity(path: &Path, expected: &Metadata) -> Result<u64> {
+        let mut file = Self::open_checked(path, expected, libc::O_EXCL)
+            .map_err(|e| Error::Output(format!("cannot claim block target for preflight: {e}")))?;
+        Ok(file.seek(SeekFrom::End(0))?)
     }
 
     /// Open the previously identified evidence read-only and reject a changed identity.
     pub(crate) fn open(path: &Path, expected: &Metadata) -> Result<Self> {
-        let mut file = Self::open_checked(path, expected)?;
+        let mut file = Self::open_checked(path, expected, 0)?;
         let length = file.seek(SeekFrom::End(0))?;
         Ok(Self {
             file,

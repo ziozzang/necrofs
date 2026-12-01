@@ -15,3 +15,12 @@ necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /recover
 ```
 
 각 파일의 상태·손상 바이트 구간·SHA-256은 `manifest.json`에서 확인한다. 삭제 전에 독립적으로 기록한 해시가 있으면 복구한 내용이 원본과 일치하는지 대조할 수 있다.
+
+## 새 이미지나 블록 장치로 복구하기
+
+```sh
+necrofs dump --source copy.img --target restored.img --target-kind image --dry-run
+necrofs dump --source copy.img --target restored.img --target-kind image
+```
+
+자동 크기는 선택한 복구 파일 용량을 기준으로 계산한다. 원본보다 작은 장치에도 파일이 들어갈 수 있다. 기본 ext4에 파일과 메타데이터, 매니페스트를 저장한 뒤 모든 파일을 다시 읽어 검증한다. tar 입력을 지원하는 mke2fs와 debugfs가 필요하며 e2fsprogs 1.47.2에서 시험했다. 블록 장치는 마운트를 해제한 뒤 계획을 확인하고 덮어쓰기 옵션에 장치 경로를 그대로 적는다. [장치 사용 예와 작업 공간](docs/agent/workflow.ko.md)

@@ -151,3 +151,28 @@ L3 PASS: block node, backing image and mount path; output guards 20; live refusa
 F4 (DIND) sparse and large file hashes match
 Holdout: 2 KiB ext4, UTF-8 path and 17066 original bytes checked.
 ```
+
+## 새 이미지·장치 내보내기 검증
+
+기능 추가 전에는 이미지·루프 시험 모두 새 옵션을 인식하지 못해 실패했다. 수정 후 64 MiB 원본에서 파일 9개(2,129,330바이트)를 24 MiB ext4 파일시스템으로 복구했다. 독립 도구로 읽은 해시, 접근 모드, 소유자·그룹, 시각이 삭제 전 기록과 일치했다. 옛 카탈로그와 UTF-8이 아닌 이름으로 ext3에 복구하는 시험도 통과했다. 검증용 이미지 한 바이트를 바꾸자 오류 코드 1을 반환했다.
+
+```text
+cargo test --locked --test export (구현 전)
+error: unexpected argument '--target-kind' found
+scripts/test_export_loop.sh (구현 전)
+expected 20, got 2
+cargo fmt --check (exit 0)
+cargo clippy --all-targets -- -D warnings (exit 0)
+cargo test --locked --test export
+67108864 -> 25165824 bytes; 9 independent hash and inode checks passed
+scripts/test_export_loop.sh
+PASS: 9 file hashes, missing/mismatched confirmation, insufficient capacity, source overlap, shared and nested loop backing, mounted refusal, detached.
+scripts/test_loop_safety.sh
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+scripts/test_live_maps.sh
+F4 (DIND) sparse and large file hashes match
+```
+
+8 MiB 장치는 쓰기 전에 거부했고 32 MiB 장치에는 정상 기록했다. 중간 시험에서 원본이 빈 백킹 이미지일 때 겹침 판정보다 Ext 서명 오류가 먼저 나와 검사 순서를 고쳤다. 스트리밍 적용 뒤 관리자 소유 매니페스트의 권한이 0600이 되어 독립 재검사도 일회용 마운트에서 관리자 권한으로 읽도록 했다. 종료 후 남은 시험용 루프와 마운트는 0개였다.
+
+전체 cargo test --locked에서 Rust 시험 27개가 통과했고 실패와 무시된 시험은 0개였다. 기존 디렉터리 복구도 원본 이미지 13개에서 파일 117개를 대조했다.

@@ -1,4 +1,6 @@
+pub(crate) mod attributes;
 mod dirent;
+pub(crate) use dirent::escaped;
 pub(crate) mod history;
 pub(crate) mod jbd2;
 pub(crate) mod layout;

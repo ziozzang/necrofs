@@ -139,6 +139,13 @@ Extend candidates with engine, status, ino, generation, uid, mtime, deleted_at, 
 
 Read extents in logical order up to i_size. Zero-fill holes. Add engine, status, damaged_ranges, deleted_at and original mtime to each manifest entry and restore original file mtime. Send every status other than VERIFIED to files_partial/ instead of files/.
 
+
+`dump --target PATH --target-kind directory|image|block` selects the destination explicitly. Directory is the default. Image requires a new filename and is published without replacing existing content. Block requires an unmounted, exclusively claimable device and the exact argument `--i-understand-this-erases PATH` for a write. A dry run needs no erase confirmation. `--agent dump` emits one JSON result on stdout and applies the same checks.
+
+`--dry-run [--json]` reports the absolute target, file count, estimated minimum and planned filesystem size in bytes. It reads an existing catalog or scans in memory. The estimate includes logical file sizes, 16 MiB of base overhead, 16 KiB per path component, a manifest allowance, and 25% headroom, rounded up to MiB. For images and blocks, `--size` overrides the compact default in bytes or KiB/MiB/GiB/TiB. It must meet the estimate and be a multiple of 4 KiB. Staging space and block capacity are checked before output.
+
+Disk outputs support `--fs-type ext4|ext3` (default ext4) and repeatable `--mkfs-option` values `label=NAME` (up to 16 bytes), `block-size=1024|2048|4096`, and `reserved-percent=0..10`. The export streams regular files into a private filesystem, preserves original filename bytes, size, mode, numeric ownership, and recorded access, modification, inode-change and birth times including available subsecond fields. Parent directories are reconstructed from paths. The manifest, log and every recovered file are checked through a read-only reopen. Block output also flushes the device and repeats the check against the device itself. A mismatch exits 1. Space, overlap, mount and confirmation refusals exit 20. Hash verification is mandatory for both disk destinations.
+
 ### 6.10 Agent mode
 
 Embed docs/agent/*.md with include_str! in the binary. Agent mode must be deterministic and noninteractive, without colors, prompts, progress bars or TUI. Every result gives next actions and prohibitions. Reject --force-live and --allow-same-device in agent mode and require a human decision.

@@ -1,0 +1,74 @@
+Recover catalog candidates to a directory, new image or unmounted block device
+
+Usage: necrofs dump [OPTIONS] --source <SOURCE> --target <TARGET>
+
+Options:
+      --agent
+          Noninteractive JSON output for dump, with all destination safeguards
+
+      --source <SOURCE>
+          Unmounted filesystem evidence. Opened read-only
+
+      --catalog <CATALOG>
+          Persistent SQLite catalog bound to the source SHA-256
+
+          [default: necrofs_catalog.sqlite]
+
+      --json
+          Report results as JSON
+
+      --deleted-after <DELETED_AFTER>
+          Select deletions at or after this UTC date, RFC3339 time or Unix second
+
+      --deleted-before <DELETED_BEFORE>
+          Select deletions strictly before this UTC date, RFC3339 time or Unix second
+
+      --uid <UID>
+          Select an original numeric user ID
+
+      --path-prefix <PATH_PREFIX>
+          Select paths beginning with this prefix
+
+      --target-kind <TARGET_KIND>
+          Output format. Directory keeps the existing new-or-empty directory behavior
+
+          [default: directory]
+          [possible values: directory, image, block]
+
+      --dry-run
+          Print the target, estimated capacity and file count without creating output or catalog
+
+      --size <SIZE>
+          Filesystem size in bytes or KiB/MiB/GiB/TiB. Defaults to the compact estimate
+
+      --fs-type <FS_TYPE>
+          Filesystem to create on image or block output (default ext4)
+
+          [possible values: ext4, ext3]
+
+      --mkfs-option <MKFS_OPTION>
+          Repeatable mke2fs setting: label=NAME, block-size=1024|2048|4096, reserved-percent=0..10
+
+      --i-understand-this-erases <DEVICE>
+          Authorize block writes by repeating the exact spelling of --target
+
+      --target <TARGET>
+          Directory, new filesystem image or existing block-device path
+
+      --no-preserve-tree
+          Flatten the original directory hierarchy
+
+      --no-verify-hash
+          Skip rereading output files for hash verification (directory output only)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples
+  necrofs dump --source case.img --target restored
+  necrofs dump --source case.img --target restored.img --target-kind image --dry-run
+  necrofs dump --source case.img --target restored.img --target-kind image --mkfs-option label=RESTORED
+  necrofs dump --source case.img --target /dev/loopN --target-kind block --i-understand-this-erases /dev/loopN
+
+Image and block outputs require e2fsprogs with tar input. Every file is verified on readback.
+Exit 0 on success, 1 on I/O or verification errors, 2 on usage errors, 20 on unsafe output or insufficient space, 22 on a writable source. See docs/agent/workflow.md.

@@ -11,3 +11,19 @@
 `necrofs scan --source copy.img --catalog /recovery/case.sqlite --json` 후 `necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /recovery/output`을 실행한다. 카탈로그가 없으면 dump가 먼저 스캔한다. 기본 카탈로그는 현재 디렉터리의 necrofs_catalog.sqlite다. 이미지별로 구분하고 상위 디렉터리를 먼저 준비한다. 출력 경로는 새 디렉터리 또는 빈 디렉터리를 쓴다. --no-preserve-tree는 파일을 한 계층에 두고 --no-verify-hash는 출력 파일 해시 재검사를 생략해 ok를 false로 남긴다. scan·dump --help에 시각·사용자·경로 필터가 있다.
 
 4단계 timeline은 후보 데이터 블록을 읽어 현재 생존 상태도 표시한다. 복구 결과의 SHA-256은 별도로 보관한 삭제 전 해시와 비교할 수 있다. timeline에 이스케이프된 경로가 표시되어도 dump는 파일명의 원래 바이트를 복원한다.
+
+### 파일시스템으로 복구
+
+```sh
+necrofs --agent dump --source copy.img --catalog /recovery/case.sqlite --target recovered.img --target-kind image --dry-run
+necrofs dump --source copy.img --catalog /recovery/case.sqlite --target recovered.img --target-kind image --mkfs-option label=RECOVERED
+```
+
+블록 장치는 아래의 `/dev/loopN`을 실제 새 대상 경로로 바꾼다. 첫 명령의 장치 경로, 용량, 파일 수를 확인한다.
+
+```sh
+necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loopN --target-kind block --dry-run
+necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loopN --target-kind block --i-understand-this-erases /dev/loopN
+```
+
+이미지와 장치 모두 첫 바이트에서 단일 Ext 파일시스템이 시작한다. 블록 장치는 만든 파일시스템 길이만큼 앞부분을 덮어쓰며 그 뒤의 바이트는 남는다. 더 큰 파일시스템은 `--size`로 지정한다. 이미지의 상위 폴더, 블록 복구의 경우 카탈로그의 상위 폴더에 예정 크기만큼 여유 공간이 필요하다. 블록 장치는 임시 이미지를 검증한 뒤 쓰기 시작한다. 도중에 전원이 끊기면 대상 기록이 불완전할 수 있다. 종료 코드 0을 확인하고 부분 복구 여부는 매니페스트에서 확인한다. [옵션과 용량 계산](../SPEC.ko.md)

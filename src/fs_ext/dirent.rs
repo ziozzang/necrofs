@@ -59,17 +59,23 @@ pub(super) fn typed_entries(
         if name == b"." || name == b".." {
             continue;
         }
-        let mut label = String::new();
-        for &byte in name {
-            if (0x20..0x7f).contains(&byte) && byte != b'%' {
-                label.push(char::from(byte));
-            } else {
-                label.push_str(&format!("%{byte:02X}"));
-            }
-        }
+        let label = escaped(name);
         result.push((ino, label, if typed { entry[7] } else { 0 }));
     }
     Ok(result)
+}
+
+/// Encode pathname bytes in the reversible form used by reports and file verification.
+pub(crate) fn escaped(bytes: &[u8]) -> String {
+    let mut label = String::new();
+    for &byte in bytes {
+        if (0x20..0x7f).contains(&byte) && byte != b'%' {
+            label.push(char::from(byte));
+        } else {
+            label.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    label
 }
 
 #[cfg(test)]

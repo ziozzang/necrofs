@@ -15,3 +15,12 @@ necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /recover
 ```
 
 See `manifest.json` for each file’s status, damaged byte ranges and SHA-256. An independent original hash is the strongest check of recovered content.
+
+## Recover to a new disk image or block device
+
+```sh
+necrofs dump --source copy.img --target restored.img --target-kind image --dry-run
+necrofs dump --source copy.img --target restored.img --target-kind image
+```
+
+The new ext4 filesystem holds the selected recovered files, their metadata and the manifest. Its automatic size follows the recovered data, so a lightly used source can fit on a smaller destination. Use e2fsprogs with tar-enabled `mke2fs` and `debugfs` (tested with 1.47.2). Every file is read back and checked. For an unmounted block target, review the dry run and repeat the exact device path in the erase confirmation. [Block example and working space](docs/agent/workflow.md)

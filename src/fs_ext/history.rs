@@ -1,5 +1,6 @@
 //! Join journal inode versions to directory evidence at the same point in time.
 use super::{
+    attributes::Attributes,
     dirent,
     jbd2::{self, Journal},
     layout::*,
@@ -19,6 +20,7 @@ pub(crate) struct Version {
     pub jblk: u32,
     pub generation: u32,
     pub mode: u16,
+    pub attributes: Attributes,
     pub uid: u32,
     pub size: u64,
     pub mtime: i64,
@@ -48,6 +50,8 @@ pub(crate) struct Name {
 }
 #[derive(Serialize, serde::Deserialize, Clone)]
 pub(crate) struct Event {
+    #[serde(default)]
+    pub attributes: Option<Attributes>,
     pub ino: u32,
     pub generation: u32,
     pub size: u64,
@@ -199,6 +203,7 @@ fn versions(
                     jblk: copy.jblk,
                     generation: le32(b, I_GENERATION)?,
                     mode,
+                    attributes: Attributes::read(b)?,
                     uid: u32::from(le16(b, I_UID)?) | (u32::from(le16(b, I_UID_HI)?) << 16),
                     size,
                     mtime: timestamp(b, I_MTIME, I_MTIME_EXTRA)?,
@@ -293,6 +298,7 @@ fn events(
                 )
             });
         out.push(Event {
+            attributes: Some(v.attributes.clone()),
             ino,
             generation,
             uid: v.uid,

@@ -11,3 +11,19 @@ Use `necrofs journal --source deleted.img --json` to inspect the full ring, incl
 Run `necrofs scan --source copy.img --catalog /recovery/case.sqlite --json`, then `necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /recovery/output`. Dump scans automatically if needed. The default catalog is necrofs_catalog.sqlite in the working directory. Use a separate catalog for each image. The parent directory must exist. The output directory may be new or empty. Use --no-preserve-tree for a flat output and --no-verify-hash to skip rereading output bytes. The latter leaves ok false. Scan or dump with --help lists time, uid and path filters.
 
 In stage 4, timeline also reads candidate blocks to report their current survival status. The resulting SHA-256 can be compared with any separately retained pre-deletion hash. Dump restores the original filename bytes even when timeline shows an escaped path.
+
+### Dump to a filesystem
+
+```sh
+necrofs --agent dump --source copy.img --catalog /recovery/case.sqlite --target recovered.img --target-kind image --dry-run
+necrofs dump --source copy.img --catalog /recovery/case.sqlite --target recovered.img --target-kind image --mkfs-option label=RECOVERED
+```
+
+For a block device, substitute its actual path for `/dev/loopN` below. Review the first command's target, size and file count before the write.
+
+```sh
+necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loopN --target-kind block --dry-run
+necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loopN --target-kind block --i-understand-this-erases /dev/loopN
+```
+
+Both outputs contain a single Ext filesystem starting at byte zero. The block write replaces the leading filesystem-sized region. Bytes beyond that region remain on a larger device. Use `--size` to choose a larger filesystem. Reserve the planned size on the image parent filesystem, or on the catalog parent filesystem for a block export. Block export prepares and checks a compact image there before opening the destination for writing. An interrupted device write can leave an incomplete target. Only exit 0 confirms readback. The manifest still distinguishes partial recoveries. [Options and capacity calculation](../SPEC.md#69-dump)

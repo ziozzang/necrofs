@@ -1,0 +1,9 @@
+Inspect historical transactions, metadata block copies and checksums
+
+Usage: necrofs journal [OPTIONS] --source <SOURCE>
+
+Options:
+      --agent            Noninteractive JSON output for dump, with all destination safeguards
+      --source <SOURCE>  Read an unmounted Ext filesystem image or block device
+      --json             Emit the complete machine-readable report
+  -h, --help             Print help

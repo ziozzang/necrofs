@@ -1,4 +1,5 @@
 use super::{
+    attributes::Attributes,
     dirent,
     layout::*,
     mapping::{self, Run},
@@ -15,6 +16,8 @@ pub(crate) struct Entry {
     pub path: String,
     pub inode: u32,
     pub kind: &'static str,
+    #[serde(skip)]
+    pub attributes: Attributes,
     mode: u16,
     uid: u32,
     generation: u32,
@@ -93,6 +96,7 @@ impl Entry {
         }
         Ok(Self {
             inode,
+            attributes: Attributes::read(&b)?,
             path,
             kind,
             mode,
@@ -187,6 +191,15 @@ fn digest_range(
 
 /// Walk allocated inodes reachable from inode 2. Reject malformed maps and directory cycles.
 pub(crate) fn walk(reader: &mut BlockReader, fs: &Superblock) -> Result<Vec<Entry>> {
+    walk_entries(reader, fs, true)
+}
+
+/// Read the live tree and optionally hash regular files.
+pub(crate) fn walk_entries(
+    reader: &mut BlockReader,
+    fs: &Superblock,
+    hashes: bool,
+) -> Result<Vec<Entry>> {
     let mut vol = Volume::new(reader, fs)?;
     let mut queue = VecDeque::from([(2u32, String::from("/"))]);
     let mut dirs = HashSet::new();
@@ -205,7 +218,7 @@ pub(crate) fn walk(reader: &mut BlockReader, fs: &Superblock) -> Result<Vec<Entr
             for (child, name) in entry.children(&mut vol)? {
                 queue.push_back((child, format!("{prefix}/{name}")));
             }
-        } else if entry.kind == "file" {
+        } else if hashes && entry.kind == "file" {
             let digest = entry.hash(&mut vol, &mut scratch)?;
             if !vol.has_read_errors() {
                 entry.sha256 = Some(digest);
