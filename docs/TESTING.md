@@ -86,3 +86,9 @@ Zero false successes across all scenarios. One ok file with incorrect hash fails
 ### 7.8 Rehearsal
 
 Before using evidence, reproduce deletion on another machine with the same distro, kernel and comparable files. Check recovery to catch kernel differences outside the fixed fixtures.
+
+## Running the fixed gates
+
+Run `cargo test` with Python 3.11+, zstd, dumpe2fs and debugfs available. To produce a **new** fixture set in a checkout without tests/fixtures/images, run `FIXTURE_PYTHON=/path/to/python scripts/make_fixtures.sh` as an ordinary user with noninteractive sudo. That Python needs NumPy, SciPy and h5py. The generator creates its own 64 MiB regular files and double-checks the backing file and mount. It refuses to overwrite a set.
+
+Each F1–F4 folder has before.img.zst, deleted.img.zst and expected.json. Schema 1 identifies variant, scenario and kernel, stores SHA-256 of both uncompressed images and retains dumpe2fs text. Each files entry includes absolute path, inode, size in bytes, content SHA-256, debugfs_stat and runs of logical/physical starting block plus length in filesystem blocks. Coordinates start at zero.

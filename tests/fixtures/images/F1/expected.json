@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "variant": "F1",
+  "scenario": "S1",
+  "kernel": "6.12.113+deb13-amd64",
+  "images": {
+    "before": "3ed2b9b76e7bfe64a8db37f175f5b8404dc97686e2fc3e51d92facef4a95de9f",
+    "deleted": "3b5d101aeb7b194a0e3791d47169591729c4fdc1742ae009ebba875418738c0a"
+  },
+  "dumpe2fs": "Filesystem volume name:   <none>\nLast mounted on:          /data/scratch/w/cx-necrofs/repo/.fixture-5DhVAgZ2/mount\nFilesystem UUID:          a3ad85d9-b396-4f27-9744-df9d83fa9e93\nFilesystem magic number:  0xEF53\nFilesystem revision #:    1 (dynamic)\nFilesystem features:      has_journal ext_attr resize_inode dir_index orphan_file filetype extent 64bit flex_bg metadata_csum_seed sparse_super large_file huge_file dir_nlink extra_isize metadata_csum\nFilesystem flags:         signed_directory_hash \nDefault mount options:    user_xattr acl\nFilesystem state:         clean\nErrors behavior:          Continue\nFilesystem OS type:       Linux\nInode count:              16384\nBlock count:              16384\nReserved block count:     819\nOverhead clusters:        2059\nFree blocks:              13760\nFree inodes:              16362\nFirst block:              0\nBlock size:               4096\nFragment size:            4096\nGroup descriptor size:    64\nReserved GDT blocks:      7\nBlocks per group:         32768\nFragments per group:      32768\nInodes per group:         16384\nInode blocks per group:   1024\nFlex block group size:    16\nFilesystem created:       Tue Dec  1 09:56:56 2026\nLast mount time:          Tue Dec  1 09:56:56 2026\nLast write time:          Tue Dec  1 09:56:56 2026\nMount count:              1\nMaximum mount count:      -1\nLast checked:             Tue Dec  1 09:56:56 2026\nCheck interval:           0 (<none>)\nLifetime writes:          2381 kB\nReserved blocks uid:      0 (user root)\nReserved blocks gid:      0 (group root)\nFirst inode:              11\nInode size:               256\nRequired extra isize:     32\nDesired extra isize:      32\nJournal inode:            8\nDefault directory hash:   half_md4\nDirectory Hash Seed:      703d0289-3be4-4879-83f2-313b82f6d286\nJournal backup:           inode blocks\nChecksum type:            crc32c\nChecksum:                 0x7e795d01\nChecksum seed:            0x0c311c53\nOrphan file inode:        12\nJournal features:         journal_64bit journal_checksum_v3\nTotal journal size:       4096k\nTotal journal blocks:     1024\nMax transaction length:   1024\nFast commit length:       0\nJournal sequence:         0x00000005\nJournal start:            0\nJournal checksum type:    crc32c\nJournal checksum:         0xde8e4a14\n\n",
+  "files": [
+    {
+      "path": "/study/analyze.py",
+      "inode": 14,
+      "size": 7040,
+      "sha256": "3993aea22d2e74b43b5aa7c5a65fdd6b66e286e7035b452b57f6f8feed843a57",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 2098,
+          "length": 2
+        }
+      ],
+      "debugfs_stat": "Inode: 14   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 3768755248    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 7040\nFile ACL: 0\nLinks: 1   Blockcount: 16\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0xe95299c5\nEXTENTS:\n(0-1):2098-2099\n"
+    },
+    {
+      "path": "/study/compressed.mat",
+      "inode": 21,
+      "size": 946,
+      "sha256": "f32956039ccdb1abdd917031323ba1fb61ff10d829248fa09c8f3da8de6fe8c2",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 3124,
+          "length": 1
+        }
+      ],
+      "debugfs_stat": "Inode: 21   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 3678993095    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 946\nFile ACL: 0\nLinks: 1   Blockcount: 8\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0xf8ea2f37\nEXTENTS:\n(0):3124\n"
+    },
+    {
+      "path": "/study/large.npy",
+      "inode": 19,
+      "size": 2097280,
+      "sha256": "64c70fcc4d89bfe218762ff8fbd93e5f1f2a4ab056a6952842a03320683d1e40",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 2610,
+          "length": 513
+        }
+      ],
+      "debugfs_stat": "Inode: 19   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 2386517474    Version: 0x00000000:00000002\nUser:  1000   Group:  1000   Project:     0   Size: 2097280\nFile ACL: 0\nLinks: 1   Blockcount: 4104\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0x5847c1fa\nEXTENTS:\n(0-512):2610-3122\n"
+    },
+    {
+      "path": "/study/plain.mat",
+      "inode": 20,
+      "size": 2240,
+      "sha256": "f4c830d1fffbb1c9eaa6e2ecbd65157d9718bde3e69856bdcdf64ccb43cf8d8a",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 3123,
+          "length": 1
+        }
+      ],
+      "debugfs_stat": "Inode: 20   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 2329866460    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 2240\nFile ACL: 0\nLinks: 1   Blockcount: 8\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0xa5124300\nEXTENTS:\n(0):3123\n"
+    },
+    {
+      "path": "/study/plot.R",
+      "inode": 15,
+      "size": 5440,
+      "sha256": "b3bcd419bc032c5c21b9cefdb96eebd5e8268f3d8b634714ea49330d2209cacf",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 2100,
+          "length": 2
+        }
+      ],
+      "debugfs_stat": "Inode: 15   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 3249221735    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 5440\nFile ACL: 0\nLinks: 1   Blockcount: 16\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0x5c3dd6dd\nEXTENTS:\n(0-1):2100-2101\n"
+    },
+    {
+      "path": "/study/run.sh",
+      "inode": 16,
+      "size": 4160,
+      "sha256": "3c997c427ca03a93f2c236d40d0924cd26ef325d60a6d474d3ebfc6e4cc6d7de",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 2102,
+          "length": 2
+        }
+      ],
+      "debugfs_stat": "Inode: 16   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 2842619841    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 4160\nFile ACL: 0\nLinks: 1   Blockcount: 16\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0xad4eaa85\nEXTENTS:\n(0-1):2102-2103\n"
+    },
+    {
+      "path": "/study/signal.m",
+      "inode": 17,
+      "size": 5440,
+      "sha256": "ba7a5178d2072fa9d750dda8a1dfe6ae312fa56de9cd092999b7493ffd6296f3",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 2104,
+          "length": 2
+        }
+      ],
+      "debugfs_stat": "Inode: 17   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 2084422200    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 5440\nFile ACL: 0\nLinks: 1   Blockcount: 16\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0x721800b7\nEXTENTS:\n(0-1):2104-2105\n"
+    },
+    {
+      "path": "/study/small.npy",
+      "inode": 18,
+      "size": 2176,
+      "sha256": "0ff139cdbf709655995b53eb7305efdad3f2dada763f280ad1756ffc790be5d9",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 2106,
+          "length": 1
+        }
+      ],
+      "debugfs_stat": "Inode: 18   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 3560821570    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 2176\nFile ACL: 0\nLinks: 1   Blockcount: 8\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1edcca7c -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0x1bc90118\nEXTENTS:\n(0):2106\n"
+    },
+    {
+      "path": "/study/userblock.mat",
+      "inode": 22,
+      "size": 4608,
+      "sha256": "2c86d3c52bb24521208120b3a0300b93f341c73c754836dee1a94750e9054ece",
+      "runs": [
+        {
+          "logical": 0,
+          "physical": 3125,
+          "length": 2
+        }
+      ],
+      "debugfs_stat": "Inode: 22   Type: regular    Mode:  0664   Flags: 0x80000\nGeneration: 1341811587    Version: 0x00000000:00000001\nUser:  1000   Group:  1000   Project:     0   Size: 4608\nFile ACL: 0\nLinks: 1   Blockcount: 16\nFragment:  Address: 0    Number: 0    Size: 0\n ctime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\n atime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\n mtime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\ncrtime: 0x6b0e1b58:1fd0ed30 -- Tue Dec  1 09:56:56 2026\nSize of extra inode fields: 32\nInode checksum: 0x4f138c2d\nEXTENTS:\n(0-1):3125-3126\n"
+    }
+  ]
+}
