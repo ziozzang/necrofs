@@ -50,3 +50,30 @@ cargo fmt --check (exit 0, no output)
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
 L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
 ```
+
+## Stage 2 plan
+
+Scope: superblock, BGDT, inode, dirent, allocation bitmaps and live tree. SPEC §§4.2, 5 and 6.2; ONDISK Ext and inode tables.
+Gate: paths and extents for every file in before.img match debugfs stat; hashes read via those extents match.
+1. Run a rootless oracle against an optional live-tree inspection and observe rejection before implementation.
+2. Decode group tables and bitmaps, extent trees and ext3 indirect maps with range and cycle checks.
+3. Walk live directories and stream mapped bytes and holes to SHA-256; report metadata and allocation.
+4. Compare both current debugfs output and frozen evidence, repeat immutability and safety gates.
+
+### Stage 2 gate passed
+
+All 36 regular files across the four before images matched current debugfs paths, inode numbers, mappings, allocation marks, timestamps, size and captured content hashes. All read-only image hashes were unchanged. The optional disposable L3 images also passed sparse, unwritten, depth-1 and double-indirect readback. No oracle or committed image changed after stage 0. Decisions D01–D06 and layout evidence are recorded separately. Journal recovery starts at stage 3.
+
+```text
+cargo test --test live_tree (before implementation): unexpected argument '--live-tree' found
+cargo fmt --check: exit 0 (no output)
+cargo clippy --all-targets -- -D warnings:     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.27s
+cargo test: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+F1: 9 paths, maps, allocation, timestamps and SHA-256 match.
+F2: 9 paths, maps, allocation, timestamps and SHA-256 match.
+F3: 9 paths, maps, allocation, timestamps and SHA-256 match.
+F4: 9 paths, maps, allocation, timestamps and SHA-256 match.
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F1 (ETB0) sparse and large file hashes match
+F4 (DIND) sparse and large file hashes match
+```

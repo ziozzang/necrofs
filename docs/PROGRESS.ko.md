@@ -50,3 +50,30 @@ cargo fmt --check (exit 0, no output)
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
 L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
 ```
+
+## 2단계 계획
+
+범위는 슈퍼블록, 그룹 테이블, inode, 디렉터리 엔트리, 할당 비트맵과 현재 트리다. SPEC 4.2·5·6.2와 ONDISK ext·inode 표를 따른다.
+게이트는 before.img 모든 파일의 경로·블록 배치가 debugfs stat과 일치하고 그 블록에서 읽은 파일 해시가 일치하는 것이다.
+1. 현재 트리 검사 옵션에 독립 비교 시험을 작성해 구현 전 실패를 확인한다.
+2. 그룹·비트맵, extent 트리, ext3 간접 블록을 범위·순환 검사와 함께 읽는다.
+3. 현재 디렉터리를 따라가 데이터와 구멍의 SHA-256, 메타데이터·할당 상태를 낸다.
+4. debugfs와 고정 정답을 모두 비교하고 원본 불변 및 안전성 검사를 반복한다.
+
+### 2단계 통과
+
+이미지 네 개의 삭제 전 일반 파일 36개 전부에서 경로, inode 번호, 배치, 할당, 시각, 크기와 내용 해시가 debugfs 및 정답과 일치했다. 읽기 전용 이미지 자체 해시도 그대로였다. 추가 임시 L3 이미지에서 빈 구간·미기록 구간·깊이 1 extent·이중 간접 블록의 파일 해시도 일치했다. 0단계 이후 고정 이미지와 정답은 변경하지 않았다. 결정 D01~D06 및 디스크 구조 근거를 따로 기록했다. 삭제 전 저널 복원은 3단계다.
+
+```text
+cargo test --test live_tree (before implementation): unexpected argument '--live-tree' found
+cargo fmt --check: exit 0 (no output)
+cargo clippy --all-targets -- -D warnings:     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.27s
+cargo test: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+F1: 9 paths, maps, allocation, timestamps and SHA-256 match.
+F2: 9 paths, maps, allocation, timestamps and SHA-256 match.
+F3: 9 paths, maps, allocation, timestamps and SHA-256 match.
+F4: 9 paths, maps, allocation, timestamps and SHA-256 match.
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F1 (ETB0) sparse and large file hashes match
+F4 (DIND) sparse and large file hashes match
+```

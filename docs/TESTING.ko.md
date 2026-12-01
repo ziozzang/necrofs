@@ -130,3 +130,5 @@ e2fsprogs 1.47.0에서는 128MiB 이미지도 4K 블록과 256바이트 inode로
 Python 3.11 이상, zstd, dumpe2fs, debugfs를 준비해 `cargo test`를 실행한다. 기존 시험 자료가 없는 별도 체크아웃에서만 `FIXTURE_PYTHON=/path/to/python scripts/make_fixtures.sh`로 새 자료를 만든다. 생성 시 NumPy·SciPy·h5py 및 비대화형 sudo가 필요하다. 생성기는 전용 경로의 64 MiB 일반 파일과 자신이 연결한 루프·마운트를 확인한다. 기존 자료가 있으면 중단한다.
 
 F1~F4에 각각 before.img.zst, deleted.img.zst와 expected.json이 있다. 정답 형식 1에는 변형·시나리오·커널·압축 전 두 이미지의 SHA-256·dumpe2fs 전문이 들어 있다. 파일별 절대 경로, inode, 바이트 수, SHA-256, debugfs stat 원문과 데이터 구간을 저장한다. 구간은 0부터 시작하는 논리·물리 블록 번호와 파일시스템 블록 단위 길이다.
+
+현재 트리 게이트는 삭제 전 모든 일반 파일을 현행 debugfs stat·testb 및 보관한 내용 해시와 대조한다. 추가 시험은 비대화형 sudo가 있는 환경에서 `cargo build && scripts/test_live_maps.sh`로 실행한다. F1·F4의 임시 사본에서 구멍, 미기록 extent, 외부 extent 리프, ext3 이중 간접 블록을 만들어 별도로 기록한 파일 해시와 비교한다.

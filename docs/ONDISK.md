@@ -15,3 +15,18 @@ Ext offsets are little endian, relative to the 1024-byte superblock at byte 1024
 [Superblock](https://docs.kernel.org/filesystems/ext4/super.html) · [Group descriptors](https://docs.kernel.org/filesystems/ext4/group_descr.html) · [Journal](https://docs.kernel.org/filesystems/ext4/journal.html)
 
 Fixture-confirmed primary geometry in all eight images (absolute magic 0x438, descriptor u16 at 0x4fe when 64BIT is enabled). See PROGRESS for the per-variant values.
+
+## Stage 2 fixture evidence
+
+The pre-deletion tree compares inode number, size, generation and atime/ctime/mtime seconds with debugfs stat, data block membership with testb, and logical-to-physical maps with the original capture. F2 exercises 128-byte inodes and a 1 KiB BGDT at block 2. F3/F4 use 32-byte descriptors. The additional live-map test checks the external extent leaf (ETB0) and double-indirect (DIND) paths. Extended timestamp epochs and 64 KiB directory records still need separate fixtures.
+
+For each deleted image, debugfs bmap <8> 0 identified the journal superblock. Its big-endian word at +0x28 is below. All +0x1c start words were zero. The first 60 bytes at Ext superblock +0x10c matched the 60-byte i_block field at inode 8 +0x28, located with debugfs imap <8>. The final two backup words and tag checksum calculations were not compared.
+
+| Variant | Journal first physical block | JBD2 incompat |
+|---|---:|---:|
+| F1 | 15 | 0x12 |
+| F2 | 16385 | 0x12 |
+| F3 | 11 | 0x00 |
+| F4 | 1037 | 0x01 |
+
+The earlier review observed 0x13 on default ext4. The current fixtures still exercise the 16-byte V3 tag format.

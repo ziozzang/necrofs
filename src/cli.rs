@@ -19,6 +19,9 @@ pub(crate) struct Inspect {
     /// Filesystem image, block device or mounted directory.
     #[arg(long)]
     pub source: PathBuf,
+    /// List currently reachable files and hash their mapped contents (reads file data).
+    #[arg(long)]
+    pub live_tree: bool,
     /// Emit machine-readable JSON.
     #[arg(long)]
     pub json: bool,

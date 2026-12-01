@@ -21,6 +21,8 @@ struct Report<'a> {
     discard_supported: Option<bool>,
     #[serde(flatten)]
     filesystem: &'a Superblock,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_tree: Option<Vec<fs_ext::live::Entry>>,
     warnings: Vec<&'a str>,
     bad_ranges: &'a [safety::reader::BadRange],
 }
@@ -41,6 +43,10 @@ fn inspect(opts: Inspect) -> Result<()> {
     }
     let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
+    let live_tree = opts
+        .live_tree
+        .then(|| fs_ext::live::walk(&mut reader, &fs))
+        .transpose()?;
     let mut warnings = fs.warnings();
     if src.mounted_rw {
         warnings.push("LIVE_SOURCE");
@@ -56,6 +62,7 @@ fn inspect(opts: Inspect) -> Result<()> {
         mounted_rw: src.mounted_rw,
         discard_supported: src.discard,
         filesystem: &fs,
+        live_tree,
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
@@ -80,6 +87,18 @@ fn inspect(opts: Inspect) -> Result<()> {
                 None => "unknown",
             }
         )?;
+        if let Some(rows) = report.live_tree {
+            for row in rows {
+                writeln!(
+                    out,
+                    "{}  {}  {}  {}",
+                    row.kind,
+                    row.size,
+                    row.sha256.as_deref().unwrap_or("-"),
+                    row.path
+                )?;
+            }
+        }
         for warning in report.warnings {
             writeln!(out, "Warning: {warning}")?;
         }

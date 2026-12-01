@@ -17,6 +17,7 @@ pub(crate) const JOURNAL_DEV: usize = 0xe4;
 pub(crate) const DESC_SIZE: usize = 0xfe;
 pub(crate) const BLOCKS_HI: usize = 0x150;
 
+/// Read a fixed-width field or report the offset of a short record.
 pub(crate) fn field<const N: usize>(b: &[u8], offset: usize) -> Result<[u8; N]> {
     b.get(offset..)
         .and_then(|s| s.first_chunk::<N>())
@@ -24,10 +25,55 @@ pub(crate) fn field<const N: usize>(b: &[u8], offset: usize) -> Result<[u8; N]> 
         .ok_or_else(|| Error::Invalid(format!("truncated field at {offset:#x}")))
 }
 
+/// Decode a bounded little-endian Ext u16.
 pub(crate) fn le16(b: &[u8], offset: usize) -> Result<u16> {
     Ok(u16::from_le_bytes(field(b, offset)?))
 }
 
+/// Decode a bounded little-endian Ext u32.
 pub(crate) fn le32(b: &[u8], offset: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(field(b, offset)?))
 }
+
+pub(crate) const INODES: usize = 0;
+pub(crate) const INODES_PER_GROUP: usize = 0x28;
+pub(crate) const BG_BLOCK_BITMAP: usize = 0;
+pub(crate) const BG_INODE_BITMAP: usize = 4;
+pub(crate) const BG_INODE_TABLE: usize = 8;
+pub(crate) const BG_FLAGS: usize = 0x12;
+pub(crate) const BG_HIGH_DELTA: usize = 0x20;
+
+pub(crate) const I_MODE: usize = 0;
+pub(crate) const I_UID: usize = 0x02;
+pub(crate) const I_SIZE_LO: usize = 0x04;
+pub(crate) const I_ATIME: usize = 0x08;
+pub(crate) const I_CTIME: usize = 0x0c;
+pub(crate) const I_MTIME: usize = 0x10;
+pub(crate) const I_DTIME: usize = 0x14;
+pub(crate) const I_LINKS: usize = 0x1a;
+pub(crate) const I_FLAGS: usize = 0x20;
+pub(crate) const I_BLOCK: usize = 0x28;
+pub(crate) const I_GENERATION: usize = 0x64;
+pub(crate) const I_SIZE_HI: usize = 0x6c;
+pub(crate) const I_UID_HI: usize = 0x78;
+pub(crate) const I_EXTRA_SIZE: usize = 0x80;
+pub(crate) const I_CTIME_EXTRA: usize = 0x84;
+pub(crate) const I_MTIME_EXTRA: usize = 0x88;
+pub(crate) const I_ATIME_EXTRA: usize = 0x8c;
+
+pub(crate) const EH_MAGIC: usize = 0;
+pub(crate) const EH_ENTRIES: usize = 2;
+pub(crate) const EH_MAX: usize = 4;
+pub(crate) const EH_DEPTH: usize = 6;
+pub(crate) const EH_BYTES: usize = 12;
+pub(crate) const EXTENT_BYTES: usize = 12;
+pub(crate) const EE_LOGICAL: usize = 0;
+pub(crate) const EE_LEN: usize = 4;
+pub(crate) const EE_HI: usize = 6;
+pub(crate) const EE_LO: usize = 8;
+pub(crate) const EI_LO: usize = 4;
+pub(crate) const EI_HI: usize = 8;
+pub(crate) const DE_INODE: usize = 0;
+pub(crate) const DE_RECORD: usize = 4;
+pub(crate) const DE_NAME_LEN: usize = 6;
+pub(crate) const DE_NAME: usize = 8;
