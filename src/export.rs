@@ -169,6 +169,11 @@ impl Destination {
     ) -> Result<Plan<'_>> {
         let overflow = || Error::Output("capacity estimate overflow".into());
         let disk = opts.target_kind != TargetKind::Directory;
+        if !disk && opts.size.is_some() {
+            return Err(Error::Output(
+                "--size requires an image or block target".into(),
+            ));
+        }
         // Fixed files, their containing directory, log and pretty-printed warnings.
         let mut sidecars = (serde_json::to_vec_pretty(warnings)?.len() as u64)
             .checked_mul(3)
@@ -216,7 +221,7 @@ impl Destination {
             }
         }
         let staging = size
-            .checked_add(if disk { sidecars } else { 0 })
+            .checked_add(if disk { tree } else { 0 })
             .and_then(|n| n.checked_add(catalog_bytes))
             .ok_or_else(overflow)?;
         ensure_space(available, staging)?;
@@ -453,6 +458,16 @@ mod tests {
     use std::os::unix::fs::FileExt;
 
     fn plan_empty(kind: &str, available: u64, catalog_bytes: u64) -> Result<u64> {
+        plan_case(kind, available, catalog_bytes, None, &[])
+    }
+
+    fn plan_case(
+        kind: &str,
+        available: u64,
+        catalog_bytes: u64,
+        size: Option<u64>,
+        rows: &[Candidate],
+    ) -> Result<u64> {
         use crate::cli::{Cli, Cmd};
         use clap::Parser;
         let dir = tempfile::tempdir().unwrap();
@@ -463,7 +478,7 @@ mod tests {
             block: None,
             mkfs_args: Vec::new(),
         };
-        let Cmd::Dump(opts) = Cli::parse_from([
+        let Cmd::Dump(mut opts) = Cli::parse_from([
             "necrofs",
             "dump",
             "--source",
@@ -479,14 +494,9 @@ mod tests {
         else {
             unreachable!()
         };
-        dest.plan_with_space(
-            &opts,
-            &mut std::iter::empty(),
-            &[],
-            catalog_bytes,
-            available,
-        )
-        .map(|p| p.size_bytes)
+        opts.size = size;
+        dest.plan_with_space(&opts, &mut rows.iter(), &[], catalog_bytes, available)
+            .map(|p| p.size_bytes)
     }
     #[test]
     fn image_needs_room_for_staging_files() {
@@ -501,6 +511,43 @@ mod tests {
             Err(Error::Output(_))
         ));
     }
+    #[test]
+    fn disk_staging_reserves_nonempty_tree() {
+        let row: Candidate = serde_json::from_value(serde_json::json!({
+            "ino":12, "generation":1, "size":8*MIB, "mtime":0, "uid":0,
+            "name":"file", "path":"/dir/file", "name_evidence":[], "runs":[],
+            "kind":"DELETED", "status":"UNVERIFIED", "trusted":false,
+            "engine":"journal", "free_block_ratio":1.0, "damaged_ranges":[], "content_sha256":""
+        }))
+        .unwrap();
+        let rows = [row];
+        let tree = plan_case("directory", u64::MAX, 0, None, &rows).unwrap();
+        for kind in ["image", "block"] {
+            let size = 64 * MIB;
+            let catalog = MIB;
+            let needed = size + tree + catalog;
+            assert!(
+                matches!(
+                    plan_case(kind, needed - 1, catalog, Some(size), &rows),
+                    Err(Error::Output(_))
+                ),
+                "{kind}"
+            );
+            assert_eq!(
+                plan_case(kind, needed, catalog, Some(size), &rows).unwrap(),
+                size
+            );
+        }
+    }
+
+    #[test]
+    fn directory_size_cannot_override_space_plan() {
+        assert!(matches!(
+            plan_case("directory", 0, 0, Some(0), &[]),
+            Err(Error::Output(_))
+        ));
+    }
+
     #[test]
     fn directory_needs_no_minimum_image() {
         assert!(plan_empty("directory", MIB, 0).is_ok());

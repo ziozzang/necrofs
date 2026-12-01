@@ -159,7 +159,7 @@ pub(super) fn inventory(
     block: Option<u64>,
     image: Option<Identity>,
 ) -> Result<Inventory> {
-    inventory_at(root, Path::new("/dev"), block, image)
+    inventory_at(root, Path::new("/dev"), block, image, false)
 }
 
 fn inventory_at(
@@ -167,6 +167,7 @@ fn inventory_at(
     dev_root: &Path,
     block: Option<u64>,
     image: Option<Identity>,
+    strict_host: bool,
 ) -> Result<Inventory> {
     let mut found = Inventory::default();
     let aliases = loop_aliases(root, dev_root, false)?;
@@ -193,7 +194,23 @@ fn inventory_at(
         };
         let node = fs::canonicalize(sys_device(root, dev))?;
         let disk = disk_of(&node)?;
-        if let Some(backing) = backing_identity(disk, dev_root, false)? {
+        // A loop partition may have an extended device number. Query its
+        // parent loop directly. Also require kernel identity for any loop
+        // hosting an output path, while collecting the identities we compare.
+        let identity = if (strict_host || disk != node) && libc::major(sys_id(disk)?) == 7 {
+            let backing = loop_status(disk, dev_root)
+                .map_err(|e| {
+                    Error::Output(format!(
+                        "cannot verify backing store of {}: {e}",
+                        disk.display()
+                    ))
+                })?
+                .ok_or_else(|| Error::Output(format!("detached loop {}", disk.display())))?;
+            Some(backing)
+        } else {
+            backing_identity(disk, dev_root, false)?
+        };
+        if let Some(backing) = identity {
             work.push(backing);
         }
         // A partition can inherit a stack from its disk. Follow the disk's
@@ -222,10 +239,13 @@ impl Inventory {
     // Follow the storage containing a file, without declaring distinct files
     // on the same host filesystem to be the same extent.
     pub(super) fn storage_overlaps(&self, host: u64) -> Result<bool> {
+        self.storage_overlaps_at(host, Path::new("/sys"), Path::new("/dev"))
+    }
+
+    fn storage_overlaps_at(&self, host: u64, root: &Path, dev_root: &Path) -> Result<bool> {
         if self.devices.is_empty() && self.images.is_empty() {
             return Ok(false);
         }
-        let root = Path::new("/sys");
         let mut pending = vec![host];
         let mut seen = HashSet::new();
         while let Some(dev) = pending.pop() {
@@ -243,24 +263,7 @@ impl Inventory {
                 }
                 continue;
             }
-            let host = inventory(root, Some(dev), None)?;
-            // A mounted loop's backing pathname can resolve to an unrelated
-            // inode in this namespace. Check the kernel before creating files there.
-            for member in &host.devices {
-                if libc::major(*member) == 7 {
-                    let node = fs::canonicalize(sys_device(root, *member))?;
-                    let disk = disk_of(&node)?;
-                    if backing_identity(disk, Path::new("/dev"), false)?
-                        != backing_identity(disk, Path::new("/dev"), true).map_err(|e| {
-                            Error::Output(format!("cannot verify backing store: {e}"))
-                        })?
-                    {
-                        return Err(Error::Output(
-                            "ambiguous backing store on output path".into(),
-                        ));
-                    }
-                }
-            }
+            let host = inventory_at(root, dev_root, Some(dev), None, true)?;
             if !self.devices.is_disjoint(&host.devices) || !self.images.is_disjoint(&host.images) {
                 return Ok(true);
             }
@@ -365,6 +368,7 @@ mod tests {
         let devices = root.join("dev/block");
         let disk = root.join("disk");
         fs::create_dir(&disk).unwrap();
+        fs::write(disk.join("dev"), "8:0").unwrap();
         fs::create_dir(disk.join("slaves")).unwrap();
         fs::create_dir(disk.join("holders")).unwrap();
         for id in ["8:3", "8:4"] {
@@ -380,12 +384,24 @@ mod tests {
         .unwrap();
         // A mapping may hold the whole disk even when the source is a partition.
         symlink(devices.join("9:0"), disk.join("holders/whole")).unwrap();
-        let part =
-            inventory_at(root, &root.join("nodes"), Some(libc::makedev(8, 4)), None).unwrap();
+        let part = inventory_at(
+            root,
+            &root.join("nodes"),
+            Some(libc::makedev(8, 4)),
+            None,
+            false,
+        )
+        .unwrap();
         assert!(part.devices.contains(&libc::makedev(9, 0)));
-        let ids = inventory_at(root, &root.join("nodes"), Some(libc::makedev(9, 0)), None)
-            .unwrap()
-            .devices;
+        let ids = inventory_at(
+            root,
+            &root.join("nodes"),
+            Some(libc::makedev(9, 0)),
+            None,
+            false,
+        )
+        .unwrap()
+        .devices;
         assert!(ids.contains(&libc::makedev(8, 3)));
         assert!(!ids.contains(&libc::makedev(8, 4)));
     }
@@ -434,6 +450,62 @@ mod tests {
                 && matches!(loop_result, Err(Error::Output(_))),
             "holder={holder_result:?} loop={loop_result:?}"
         );
+    }
+
+    #[test]
+    fn extended_loop_partition_requires_kernel_identity() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path();
+        // The class listing need not supply an alias (e.g. a loop attached
+        // between enumeration and following the partition's dev/block link).
+        fs::create_dir_all(root.join("class/block")).unwrap();
+        let disk = root.join("devices/virtual/block/loop42");
+        let part = disk.join("loop42p1");
+        for node in [&disk, &part] {
+            fs::create_dir_all(node.join("holders")).unwrap();
+            fs::create_dir(node.join("slaves")).unwrap();
+        }
+        fs::create_dir(disk.join("loop")).unwrap();
+        let backing = root.join("image");
+        fs::write(&backing, []).unwrap();
+        fs::write(
+            disk.join("loop/backing_file"),
+            backing.as_os_str().as_bytes(),
+        )
+        .unwrap();
+        fs::write(disk.join("dev"), "7:42").unwrap();
+        fs::write(part.join("dev"), "259:5").unwrap();
+        fs::write(part.join("partition"), "1").unwrap();
+        fs::create_dir_all(root.join("dev/block")).unwrap();
+        symlink(&part, root.join("dev/block/259:5")).unwrap();
+        symlink(&disk, root.join("dev/block/7:42")).unwrap();
+        let source = Inventory {
+            images: HashSet::from([(1, 2)]),
+            ..Default::default()
+        };
+        for missing_sysfs_name in [false, true] {
+            if missing_sysfs_name {
+                fs::remove_file(disk.join("loop/backing_file")).unwrap();
+            }
+            let partition_source = inventory_at(
+                root,
+                &root.join("nodes"),
+                Some(libc::makedev(259, 5)),
+                None,
+                false,
+            );
+            assert!(
+                matches!(partition_source, Err(Error::Output(_))),
+                "source accepted a pathname without ioctl"
+            );
+            let err = source
+                .storage_overlaps_at(libc::makedev(259, 5), root, &root.join("nodes"))
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("cannot verify backing store"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
@@ -516,8 +588,14 @@ mod tests {
             )
             .unwrap();
         }
-        let found =
-            inventory_at(root, &root.join("nodes"), Some(libc::makedev(9, 0)), None).unwrap();
+        let found = inventory_at(
+            root,
+            &root.join("nodes"),
+            Some(libc::makedev(9, 0)),
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             found.devices,
             HashSet::from([

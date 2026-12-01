@@ -214,3 +214,16 @@ scripts/test_unit_devices.sh (exit 0)
 L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
 F4 (DIND) sparse and large file hashes match
 ```
+
+## Fourth export review
+
+A private F3 image reproduced a false success for changed MATLAB text after a linked truncate. Directory, image and loop exports now mark that file and the file missing its deletion record unverified. The ordinary linked truncate produced no historical row. The image gate also supplied a stale version 3 catalog. On a disposable read-only partition with major 259, strace recorded successful LOOP_GET_STATUS64 on its parent.
+
+Before the fix the planner accepted a one-byte staging shortfall and a directory size of zero, the partition inventory accepted a pathname without kernel confirmation, and the trace matcher missed /dev/mapper/data. An initial Clippy run reported a collapsible conditional. The final formatting, Clippy, build and full Cargo gates passed (46 tests, zero failed or ignored). The trace gate passed 29 unit tests. All three private loop gates passed and the workspace had zero remaining loop attachments or mounts.
+
+```text
+orphan_or_truncate signal.m UNVERIFIED False
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F4 (DIND) sparse and large file hashes match
+```

@@ -114,4 +114,5 @@ check_confidence() {
 check_confidence confidence uncertain ""
 check_confidence export_confidence stale ""
 check_confidence export_confidence interrupted magic-
+check_confidence export_confidence truncated interval-
 echo "PASS: 9 file hashes, missing/mismatched confirmation, insufficient capacity, source overlap, shared and nested loop backing, mounted refusal, detached."

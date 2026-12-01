@@ -368,18 +368,25 @@ fn events(
             let at = orders.partition_point(|&order| order < latest.order);
             orders.get(at).is_some_and(|&order| order <= end)
         });
+        // Linked copies matching the live map are skipped when choosing a
+        // historical candidate. A later such copy (including truncate to
+        // zero) still ends the lifetime of the selected historical mapping.
+        let superseded = vs
+            .iter()
+            .any(|n| n.links != 0 && n.order > latest.order && n.order <= end);
         let orphan_interval = vs.iter().any(|n| {
             n.order >= latest.order
                 && n.order <= end
                 && n.links == 0
                 && (n.dtime == 0 || n.size != 0 || !n.trusted)
         });
-        let trusted = !orphan_interval
+        let trusted = death.is_some()
+            && !superseded
+            && !orphan_interval
             && !table_uncertain
             && reliable_journal
             && latest.trusted
             && !latest.runs.is_empty()
-            && death.is_some()
             && !paths.is_empty();
         out.push(Event {
             attributes: Some(v.attributes.clone()),

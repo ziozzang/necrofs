@@ -24,6 +24,9 @@ def main(binary, work):
     assert plan["files"] == len(oracle["files"]) and plan["target"] == str(out)
     assert 0 < plan["required_bytes"] == plan["size_bytes"] < src.stat().st_size
     assert not out.exists() and not db.exists()
+    directory = work / "directory"
+    denied = subprocess.run([*args[:-2], "--target", directory, "--size", "4096"], capture_output=True)
+    assert denied.returncode == 20 and not directory.exists() and not db.exists()
     refused(src)
     alias = work / "alias"
     os.link(src, alias)

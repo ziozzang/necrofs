@@ -62,3 +62,18 @@ fn a_later_bitmap_must_rule_out_intervening_use() {
             .success()
     );
 }
+
+#[test]
+fn missing_death_and_linked_truncate_limit_confidence() {
+    assert!(
+        std::process::Command::new("python3")
+            .args([
+                "tests/export_confidence.py",
+                env!("CARGO_BIN_EXE_necrofs"),
+                "interval"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}

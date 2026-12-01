@@ -78,6 +78,67 @@ def gate(binary, tmp):
     assert sha(image) == digest
 
 
+def interval_fixture(image):
+    """F3 contains two linked copies and a final deletion in the same inode table."""
+    folder = FIX / "F3"
+    run("zstd", "-qd", folder / "deleted.img.zst", "-o", image)
+    files = {Path(f["path"]).name: f for f in json.loads((folder / "expected.json").read_text())["files"]}
+    later, final = [int(run("debugfs", "-R", f"bmap <8> {slot}", image)) for slot in (12, 21)]
+    with image.open("r+b") as f:
+        def field(block, name, offset, value):
+            f.seek(block * 4096 + (files[name]["inode"] - 1) % 16 * 256 + offset)
+            f.write(value)
+        # Open orphan followed by an incomplete deletion record.
+        field(later, "small.npy", 26, bytes(2))
+        field(final, "small.npy", 20, bytes(4))
+        # A linked truncate followed by unlink. A live empty inode with the
+        # same generation also makes the truncation map match the home map.
+        for name in ("large.npy", "signal.m"):
+            field(later, name, 4, bytes(4))
+        field(38, "signal.m", 26, struct.pack("<H", 1))
+        field(38, "signal.m", 20, bytes(4))
+        # Simulate reuse after truncate with equally plausible MATLAB text.
+        row = files["signal.m"]
+        f.seek(row["runs"][0]["physical"] * 4096)
+        f.write(b"%" * row["size"])
+    image.chmod(0o444)
+
+
+def check_interval(report):
+    rows = {r["name"]: r for r in report["files"]}
+    assert rows["analyze.py"]["ok"]
+    assert "large.npy" not in rows  # last linked copy was already empty
+    for name in ("small.npy", "signal.m"):
+        row = rows[name]
+        print("orphan_or_truncate", name, row["status"], row["ok"], flush=True)
+        assert not row["ok"] and row["output"].startswith("files_partial/")
+
+
+def interval(binary, tmp):
+    image = tmp / "source"
+    interval_fixture(image)
+    digest = sha(image)
+    args = [binary, "dump", "--source", image, "--catalog", tmp / "catalog"]
+    run(*args, "--target", tmp / "out")
+    report = json.loads((tmp / "out/manifest.json").read_text())
+    script = next(r for r in report["files"] if r["name"] == "signal.m")
+    oracle = json.loads((FIX / "F3/expected.json").read_text())["files"]
+    original = next(r for r in oracle if r["path"].endswith("/signal.m"))
+    assert sha(tmp / "out" / script["output"]) != original["sha256"]
+    check_interval(report)
+    with sqlite3.connect(tmp / "catalog") as db:
+        db.execute("UPDATE source SET schema_version=3")
+        for ino, body in db.execute("SELECT ino,record_json FROM candidates").fetchall():
+            row = json.loads(body)
+            if row["name"] == "signal.m":
+                row.update(trusted=True, status="VERIFIED")
+                db.execute("UPDATE candidates SET status='VERIFIED',record_json=? WHERE ino=?",
+                           (json.dumps(row), ino))
+    run(*args, "--target-kind", "image", "--target", tmp / "disk.img")
+    check_interval(json.loads(run("debugfs", "-R", "cat /manifest.json", tmp / "disk.img")))
+    assert sha(image) == digest
+
+
 def magic_fixture(image):
     run("zstd", "-qd", FIX / "F1/deleted.img.zst", "-o", image)
     slot = int(run("debugfs", "-R", "bmap <8> 12", image))
@@ -159,6 +220,10 @@ def later_bitmap(binary, tmp):
 if __name__ == "__main__":
     if sys.argv[1] == "--fixture":
         fixture(Path(sys.argv[2]))
+    elif sys.argv[1] == "--interval-fixture":
+        interval_fixture(Path(sys.argv[2]))
+    elif sys.argv[1] == "--interval-manifest":
+        check_interval(json.load(sys.stdin))
     elif sys.argv[1] == "--magic-fixture":
         magic_fixture(Path(sys.argv[2]))
     elif sys.argv[1] == "--magic-manifest":
@@ -167,4 +232,4 @@ if __name__ == "__main__":
         check(json.load(sys.stdin))
     else:
         with tempfile.TemporaryDirectory(dir=ROOT, prefix=".gate-") as tmp:
-            {"content": gate, "journal": journal_magic, "bitmap": later_bitmap}[sys.argv[2]](sys.argv[1], Path(tmp))
+            {"interval": interval, "content": gate, "journal": journal_magic, "bitmap": later_bitmap}[sys.argv[2]](sys.argv[1], Path(tmp))

@@ -213,3 +213,16 @@ scripts/test_unit_devices.sh (종료 0)
 L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
 F4 (DIND) sparse and large file hashes match
 ```
+
+## 4차 출력 검토
+
+F3 시험 이미지에서 길이가 0으로 잘린 후 다른 MATLAB 본문이 들어간 파일이 성공으로 표시됐다. 수정 후 디렉터리·이미지·루프 출력 모두 이 파일과 삭제 완료 기록이 없는 파일을 미검증으로 분류했다. 마지막 연결 사본이 빈 일반 절단 사례는 결과에 없었다. 이미지 출력은 버전 3 카탈로그에 넣은 잘못된 성공 판정도 다시 계산했다. 주 장치 번호가 259인 읽기 전용 일회용 파티션에서는 상위 loop에 대한 커널 신원 조회 성공을 추적했다.
+
+수정 전에는 임시 공간이 1바이트 부족하거나 디렉터리 계획 크기가 0이어도 허용했다. 파티션의 원본 파일명만으로도 검사가 통과했고 추적 패턴은 /dev/mapper/data를 놓쳤다. 첫 Clippy 검사에서 중첩 조건 경고가 나왔다. 최종 서식·Clippy·빌드·전체 Cargo 시험은 통과했다. 46개 통과, 실패와 건너뜀은 0개였다. 시스템 호출을 추적한 단위 시험 29개와 전용 루프 시험 3종이 통과했고 작업 경로에 남은 루프와 마운트는 0개였다.
+
+```text
+orphan_or_truncate signal.m UNVERIFIED False
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F4 (DIND) sparse and large file hashes match
+```
