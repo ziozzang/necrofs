@@ -29,6 +29,16 @@ impl Hypothesis {
     }
 }
 
+/// Describes the displayed basename independently of the recovered byte stream.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NameStatus {
+    Verified,
+    Estimated,
+    #[default]
+    Fallback,
+}
+
 const MAX_CLUES: usize = 8192;
 const MAX_REFERENCES: usize = 65536;
 const MAX_HYPOTHESES: usize = 256;
@@ -37,11 +47,12 @@ const MAX_TRACE_BYTES: u64 = 16 << 20;
 
 #[derive(Default)]
 pub(crate) struct Clues {
+    pub(super) directory_names: super::directory_names::DirectoryNames,
     trace_files: usize,
     trace_bytes: u64,
     slack_count: usize,
     copy_count: usize,
-    slack: BTreeMap<u32, BTreeSet<String>>,
+    slack: BTreeMap<(u32, Option<u32>), BTreeMap<String, String>>,
     references: BTreeSet<(u8, String, String)>,
     pub(crate) edges: BTreeSet<(String, String, String)>,
     copies: BTreeMap<String, Vec<Hypothesis>>,
@@ -132,8 +143,19 @@ impl Clues {
         self.slack_count >= MAX_CLUES
     }
 
-    pub(super) fn add_slack(&mut self, ino: u32, name: String) {
-        if !self.slack_full() && self.slack.entry(ino).or_default().insert(name) {
+    pub(super) fn add_slack(
+        &mut self,
+        ino: u32,
+        generation: Option<u32>,
+        name: String,
+        source: &str,
+    ) {
+        if self.slack_full() {
+            return;
+        }
+        let names = self.slack.entry((ino, generation)).or_default();
+        if let std::collections::btree_map::Entry::Vacant(slot) = names.entry(name) {
+            slot.insert(source.to_owned());
             self.slack_count += 1;
         }
     }
@@ -292,8 +314,63 @@ impl Clues {
     }
 }
 
+/// Accept explicit metadata in source comments. Imports, package names and the
+/// interpreter in a shebang can be shared by many files.
+fn header_names(text: &str, suffix: &str, path: &str, out: &mut Vec<Hypothesis>) {
+    for line in text.trim_start_matches('\u{feff}').lines().take(32) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("#!") {
+            continue;
+        }
+        let Some(comment) = line.strip_prefix(['#', '%']) else {
+            break;
+        };
+        let comment = comment.trim();
+        let file = comment.strip_prefix("@file ").or_else(|| {
+            let (key, value) = comment.split_once(':')?;
+            (key.eq_ignore_ascii_case("file") || key.eq_ignore_ascii_case("filename"))
+                .then_some(value)
+        });
+        if let Some(name) = file
+            .and_then(|s| basename(s.trim()))
+            .filter(|n| ext(n) == suffix)
+        {
+            out.push(Hypothesis::new(
+                name,
+                6,
+                0.85,
+                &format!("file header in {path}"),
+            ));
+        }
+        if suffix == "py"
+            && let Some((key, value)) = comment.split_once(':')
+            && key.eq_ignore_ascii_case("module")
+        {
+            let module = value.trim();
+            if module.len() <= 250
+                && module.split('.').all(|part| {
+                    let mut bytes = part.bytes();
+                    bytes
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+                && let Some(stem) = module.rsplit('.').next()
+            {
+                out.push(Hypothesis::new(
+                    &format!("{stem}.py"),
+                    6,
+                    0.75,
+                    &format!("module header in {path}"),
+                ));
+            }
+        }
+    }
+}
+
 fn declared(text: &str, suffix: &str) -> Option<String> {
     for line in text.lines().take(64).map(str::trim) {
+        // Retain the previously supported filename comment outside the header.
         if let Some(comment) = line
             .strip_prefix("# filename:")
             .or_else(|| line.strip_prefix("% filename:"))
@@ -339,11 +416,27 @@ impl Recovery<'_> {
             let suffix = ext(&e.name);
             let h = &mut e.evidence.name_hypotheses;
             if e.evidence.engine == Engine::Journal
-                && let Some(names) = e.ino.and_then(|i| clues.slack.get(&i))
+                && let Some(ino) = e.ino
             {
-                for n in names.iter().take(MAX_HYPOTHESES) {
-                    h.push(Hypothesis::new(n, 3, 0.80, "directory slack"));
+                for key in [(ino, None), (ino, e.generation)] {
+                    if let Some(names) = clues.slack.get(&key) {
+                        for (name, source) in names.iter().take(MAX_HYPOTHESES) {
+                            h.push(Hypothesis::new(name, 3, 0.80, source));
+                        }
+                    }
                 }
+            }
+            if e.evidence.engine == Engine::Carve
+                && e.status == "UNVERIFIED"
+                && c.damaged_ranges.is_empty()
+            {
+                h.extend(
+                    clues
+                        .directory_names
+                        .matching(e.size, &e.runs, self.0.fs.block_size)
+                        .iter()
+                        .cloned(),
+                );
             }
             if e.name_evidence.is_empty() || e.evidence.engine != Engine::Journal {
                 h.push(Hypothesis::new(&e.name, 7, 0.10, &e.path));
@@ -361,10 +454,11 @@ impl Recovery<'_> {
                         })?
                 {
                     clues.trace(&e.path, &data, e.size);
-                    if let Ok(s) = std::str::from_utf8(&data)
-                        && let Some(n) = declared(s, suffix)
-                    {
-                        h.push(Hypothesis::new(&n, 6, 0.75, &e.path));
+                    if let Ok(s) = std::str::from_utf8(&data) {
+                        header_names(s, suffix, &e.path, h);
+                        if let Some(n) = declared(s, suffix) {
+                            h.push(Hypothesis::new(&n, 6, 0.75, &e.path));
+                        }
                     }
                 }
                 if let [variable] = e.evidence.variables.as_slice() {
@@ -418,14 +512,16 @@ impl Recovery<'_> {
                 }
             }
             rank(h);
-            h.truncate(MAX_HYPOTHESES);
-            if let Some(best) = preferred(h)
-                && (e.evidence.engine != Engine::Journal || e.name_evidence.is_empty())
+            if (e.evidence.engine != Engine::Journal || e.name_evidence.is_empty())
+                && let Some(best) = preferred(h)
+                && h.iter().take(MAX_HYPOTHESES).any(|clue| clue.name == best)
                 && let Some(first) = e.runs.first()
             {
+                e.evidence.name_status = NameStatus::Estimated;
                 e.name = best.to_owned();
                 e.path = format!("/recovered/block-{}/{}", first.physical, e.name);
             }
+            h.truncate(MAX_HYPOTHESES);
         }
         Ok(())
     }
@@ -485,7 +581,7 @@ mod tests {
         }
         assert!(!large.reserve_trace("trace.m", 1));
         for i in 0..=MAX_CLUES {
-            small.add_slack(i as u32, "file.m".into());
+            small.add_slack(i as u32, None, "file.m".into(), "directory slack");
             small.trace(&format!("/{i}.asv"), b"x", 1);
         }
         assert_eq!(small.slack.len(), MAX_CLUES);
@@ -534,7 +630,7 @@ mod tests {
         event.evidence.name_hypotheses.clear();
         event.name = "unknown".into();
         let mut clues = Clues::default();
-        clues.add_slack(ino, "restored.py".into());
+        clues.add_slack(ino, None, "restored.py".into(), "directory slack");
         let mut rows = [stream(&mut recovery, event)];
         recovery.infer_names(&mut clues, &mut rows).unwrap();
         let renamed = &rows[0].event;

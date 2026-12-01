@@ -78,31 +78,56 @@ pub(crate) fn escaped(bytes: &[u8]) -> String {
     label
 }
 
-/// Inspect only aligned record space after the live name. A broken chain ends that slack span.
+/// Follow aligned record boundaries, including older deletions nested inside a merged record.
+/// An invalid child ends only that span. Htree routing entries contain hashes, not names.
 pub(super) fn slack(mut bytes: &[u8], typed: bool, max_ino: u32) -> Vec<(u32, String)> {
     let mut out = Vec::new();
-    while bytes.len() >= DE_NAME {
-        let Some((_, length, n)) = shape(bytes, typed) else {
-            break;
-        };
-        let mut tail = &bytes[(DE_NAME + n).next_multiple_of(4)..length];
-        while let Some((ino, span, n)) = shape(tail, typed) {
+    if bytes.get(DX_INFO_LENGTH) == Some(&8)
+        && bytes.get(DX_RESERVED..DX_RESERVED + 4) == Some(&[0; 4])
+        && bytes.get(DE_NAME..DE_NAME + 1) == Some(b".")
+        && bytes.get(DX_DOTDOT_NAME..DX_DOTDOT_NAME + 2) == Some(b"..")
+        && le16(bytes, DE_RECORD).ok() == Some(12)
+    {
+        return out;
+    }
+    let mut spans = Vec::new();
+    while let Some((owner, length, n)) = shape(bytes, typed) {
+        // A full-block empty entry can disguise an htree interior node.
+        if !(owner == 0
+            && n == 0
+            && length == bytes.len()
+            && le16(bytes, DE_NAME).is_ok_and(|limit| {
+                usize::from(limit) == (length - DE_NAME) / 8
+                    || usize::from(limit) + 1 == (length - DE_NAME) / 8
+            }))
+        {
+            spans.push(&bytes[(DE_NAME + n).next_multiple_of(4)..length]);
+        }
+        while let Some(tail) = spans.pop() {
+            let Some((ino, span, n)) = shape(tail, typed) else {
+                continue;
+            };
             let name = &tail[DE_NAME..DE_NAME + n];
+            let kind = if typed { tail[DE_FILE_TYPE] } else { 0 };
             if ino == 0
                 || ino > max_ino
+                || kind > 7
                 || name.is_empty()
                 || name.contains(&0)
                 || name.contains(&b'/')
                 || name == b"."
                 || name == b".."
             {
-                break;
+                continue;
             }
-            let label = escaped(name);
-            if label.len() <= 255 {
-                out.push((ino, label));
+            if kind <= 1 {
+                let label = escaped(name);
+                if label.len() <= 255 {
+                    out.push((ino, label));
+                }
             }
-            tail = &tail[span..];
+            spans.push(&tail[span..]);
+            spans.push(&tail[(DE_NAME + n).next_multiple_of(4)..span]);
         }
         bytes = &bytes[length..];
     }
@@ -111,7 +136,12 @@ pub(super) fn slack(mut bytes: &[u8], typed: bool, max_ino: u32) -> Vec<(u32, St
 
 fn shape(bytes: &[u8], typed: bool) -> Option<(u32, usize, usize)> {
     let ino = le32(bytes, DE_INODE).ok()?;
-    let length = usize::from(le16(bytes, DE_RECORD).ok()?);
+    let raw = le16(bytes, DE_RECORD).ok()?;
+    let length = if bytes.len() == 65536 && matches!(raw, 0 | u16::MAX) {
+        65536
+    } else {
+        usize::from(raw)
+    };
     let n = if typed {
         usize::from(*bytes.get(DE_NAME_LEN)?)
     } else {
@@ -124,6 +154,19 @@ fn shape(bytes: &[u8], typed: bool) -> Option<(u32, usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn htree_hashes_and_block_pointers_do_not_supply_names() {
+        let mut block = [0u8; 128];
+        block[4..6].copy_from_slice(&128u16.to_le_bytes());
+        block[8..10].copy_from_slice(&15u16.to_le_bytes()); // dx limit
+        block[10..12].copy_from_slice(&1u16.to_le_bytes()); // dx count
+        // The routing bytes would also decode as an aligned, regular-file dirent.
+        block[12..14].copy_from_slice(&120u16.to_le_bytes());
+        block[14..16].copy_from_slice(&[4, 1]);
+        block[16..20].copy_from_slice(b"bait");
+        assert!(slack(&block, true, 100_000).is_empty());
+    }
+
     #[test]
     fn zero_record_cannot_loop() {
         assert!(entries(&[0; 32], 4096, true, 16).is_err());

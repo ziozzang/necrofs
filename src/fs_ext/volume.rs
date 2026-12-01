@@ -179,6 +179,13 @@ impl<'a> Volume<'a> {
         }
         self.bit(g.block_bitmap, index % per)
     }
+    /// Test a validated inode number against its initialized allocation bitmap.
+    pub(super) fn inode_free(&mut self, ino: u32) -> Result<bool> {
+        let index = ino - 1;
+        let g = self.group(u64::from(index / self.fs.inodes_per_group))?;
+        Ok(g.flags & 1 == 0
+            && !self.bit(g.inode_bitmap, u64::from(index % self.fs.inodes_per_group))?)
+    }
     /// Read one allocated inode from its group table, rejecting a dangling live reference.
     pub fn inode(&mut self, ino: u32) -> Result<Vec<u8>> {
         if ino == 0 || ino > self.fs.inodes {

@@ -6,6 +6,7 @@ use super::{
     layout::*,
     live::timestamp,
     mapping::{self, Run},
+    naming::NameStatus,
     superblock::Superblock,
     volume::{Volume, invalid},
 };
@@ -70,6 +71,8 @@ pub(crate) struct OrphanMap {
 #[derive(Clone, Serialize, serde::Deserialize)]
 pub(crate) struct Evidence {
     pub engine: Engine,
+    #[serde(default)]
+    pub name_status: NameStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_oid: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -116,6 +119,7 @@ impl Event {
     /// Require a trusted journal identity and deletion interval before checking file bytes.
     pub(crate) fn has_verified_provenance(&self) -> bool {
         self.evidence.engine == Engine::Journal
+            && self.evidence.name_status == NameStatus::Verified
             && !self.name_evidence.is_empty()
             && self.trusted
             && self.ino.is_some()
@@ -125,6 +129,9 @@ impl Event {
     }
     pub(crate) fn mark_read_error(&mut self) {
         self.trusted = false;
+        if self.evidence.name_status == NameStatus::Verified {
+            self.evidence.name_status = NameStatus::Estimated;
+        }
         if self.status != "PARTIAL" {
             self.status = "UNVERIFIED".into();
         }
@@ -164,19 +171,23 @@ fn current_dirs(
             for n in r.physical..r.physical + r.length {
                 owners.insert(n, ino);
                 let bytes = vol.block(n)?;
+                let typed = vol.fs.incompat & 2 != 0;
+                let entries =
+                    dirent::typed_entries(&bytes, vol.fs.block_size, typed, vol.fs.inodes)?;
                 if scan_names && !clues.slack_full() {
-                    for (child, name) in
-                        dirent::slack(&bytes, vol.fs.incompat & 2 != 0, vol.fs.inodes)
-                    {
-                        clues.add_slack(child, name);
+                    let source = format!("directory inode {ino}, block {n}, slack");
+                    let slack = dirent::slack(&bytes, typed, vol.fs.inodes);
+                    super::naming::optional_trace(
+                        clues
+                            .directory_names
+                            .numbered_siblings(vol, &entries, &slack, &source),
+                        || warnings.push(format!("UNREADABLE_NAME_TRACE {ino}")),
+                    )?;
+                    for (child, name) in slack {
+                        clues.add_slack(child, None, name, &source);
                     }
                 }
-                for (child, name, _) in dirent::typed_entries(
-                    &bytes,
-                    vol.fs.block_size,
-                    vol.fs.incompat & 2 != 0,
-                    vol.fs.inodes,
-                )? {
+                for (child, name, _) in entries {
                     let record = vol.inode(child)?;
                     let mode = le16(&record, I_MODE)? & 0xf000;
                     if scan_names && mode == 0x8000 && super::naming::interesting(&name) {
@@ -428,6 +439,7 @@ fn events(
             .find(|v| v.trusted && v.links > 0 && v.order >= birth);
         let mut name_hypotheses = Vec::new();
         let mut paths = Vec::new();
+        let mut matched_basename = false;
         for n in names
             .iter()
             .rev()
@@ -444,6 +456,9 @@ fn events(
                 let path = format!("{parent}/{}", n.name);
                 if !paths.contains(&path) {
                     let matched = first_known.is_some_and(|v| v.order <= n.order);
+                    if paths.is_empty() {
+                        matched_basename = matched;
+                    }
                     name_hypotheses.push(super::naming::Hypothesis::new(
                         &n.name,
                         if matched { 1 } else { 2 },
@@ -482,7 +497,7 @@ fn events(
             && reliable_journal
             && latest.trusted
             && !latest.runs.is_empty()
-            && !paths.is_empty();
+            && matched_basename;
         out.push(Event {
             attributes: Some(v.attributes.clone()),
             ino: Some(ino),
@@ -490,6 +505,17 @@ fn events(
             uid: Some(v.uid),
             evidence: Evidence {
                 engine: Engine::Journal,
+                name_status: if matched_basename
+                    && reliable_journal
+                    && latest.trusted
+                    && !table_uncertain
+                {
+                    NameStatus::Verified
+                } else if !paths.is_empty() {
+                    NameStatus::Estimated
+                } else {
+                    NameStatus::Fallback
+                },
                 git_oid: None,
                 name_hypotheses,
                 duplicate_group: None,
@@ -571,6 +597,13 @@ pub(crate) fn read_with_names(
         }
     }
     let versions = versions(&mut vol, &journal, &tables, &copies, &mut warnings)?;
+    // Bind slack in a journal copy to the inode generation present at that point.
+    let mut generations = BTreeMap::<u32, Vec<&Version>>::new();
+    if scan_names {
+        for v in &versions {
+            generations.entry(v.ino).or_default().push(v);
+        }
+    }
     let mut names = Vec::new();
     let itable_len = (u64::from(fs.inodes_per_group) * u64::from(fs.inode_size))
         .div_ceil(u64::from(fs.block_size));
@@ -606,6 +639,24 @@ pub(crate) fn read_with_names(
                     })
                     .or_else(|| owners.get(&c.fs_block).copied());
                 if let Some(dir_ino) = owner {
+                    if scan_names && tx.committed && c.csum_ok != Some(false) && !clues.slack_full()
+                    {
+                        let source = format!(
+                            "journal sequence {}, directory inode {dir_ino}, block {}, slack",
+                            tx.seq, c.fs_block
+                        );
+                        for (ino, name) in dirent::slack(b, fs.incompat & 2 != 0, fs.inodes) {
+                            if let Some(history) = generations.get(&ino) {
+                                let end = history.partition_point(|v| v.order <= order);
+                                if let Some(v) = history[..end]
+                                    .last()
+                                    .filter(|v| v.trusted && v.mode & 0xf000 == 0x8000)
+                                {
+                                    clues.add_slack(ino, Some(v.generation), name, &source);
+                                }
+                            }
+                        }
+                    }
                     for (ino, name, file_type) in entries {
                         names.push(Name {
                             dir_fs_block: c.fs_block,

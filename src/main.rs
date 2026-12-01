@@ -199,11 +199,14 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
         return output.report(&h.events);
     }
     let mut out = io::stdout().lock();
-    writeln!(out, "commit_time,seq,inode,name,path,uid,size,status")?;
+    writeln!(
+        out,
+        "commit_time,seq,inode,name,path,uid,size,status,name_status"
+    )?;
     for e in h.events {
         writeln!(
             out,
-            "{},{},{},\"{}\",\"{}\",{},{},{}",
+            "{},{},{},\"{}\",\"{}\",{},{},{},{}",
             e.commit_time.map(|n| n.to_string()).unwrap_or_default(),
             e.deleted_seq.map(|n| n.to_string()).unwrap_or_default(),
             e.ino.map(|n| n.to_string()).unwrap_or_default(),
@@ -211,7 +214,8 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
             e.path.replace('"', "\"\""),
             e.uid.map(|n| n.to_string()).unwrap_or_default(),
             e.size,
-            e.status
+            e.status,
+            serde_json::to_string(&e.evidence.name_status)?
         )?;
     }
     Ok(())

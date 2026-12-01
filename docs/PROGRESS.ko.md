@@ -334,3 +334,19 @@ cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
 81 passed, 0 failed, 0 ignored (all test binaries combined)
 ```
+
+## 단계 8 이름 복구
+
+같은 이미지에서 두 판이 출력한 파일을 직접 해시해 이름을 대조했다. 이름 일치는 대량 삭제 0/48개에서 32/48개, 디렉터리 통째 삭제 0/36개에서 34/36개, 번호가 붙은 이웃이 있는 조건 0/48개에서 24/48개, 저널 사본에 이름 하나가 가려진 조건 8/9개에서 9/9개로 늘었다. 기존 S3에서는 두 판 모두 스크립트 네 개의 본문만 회수했다. 오래된 헤더 때문에 틀린 추정이 한 건 있었지만 성공 표시는 없었다. 기존 고정 이미지 17개의 출력 141개 중 성공 표시 118개는 모두 원래 경로와 내용이 일치했다. 모든 비교에서 원본 해시가 보존됐다.
+
+마운트하지 않은 전용 루프 장치 출력과 단위 시험의 장치 접근 추적을 통과했다. 가상 메모리 한도 512 MiB에서 10 GiB 희소 이미지는 28.4초, 전체를 채운 이미지는 58.6초에 검사했다. 최적화 빌드의 전체 시험 83개도 통과했다.
+
+일반 빌드의 전체 시험 합계는 통과 83개, 실패 0개, 건너뜀 0개다.
+
+```text
+cargo fmt --check  (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.52s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.19s
+```
