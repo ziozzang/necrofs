@@ -135,3 +135,20 @@ F4/S6: 9 names, hashes and mtimes match, zero false successes.
 F1/S8: 9 names, hashes and mtimes match, zero false successes.
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
 ```
+
+## Safety review after stage 4
+
+Before the fixes, seven policy and geometry tests failed. Deliberately incorrect reports escaped seven checks and all six invalid fixture setups reached the allocation boundary. The corrected guards and test gates passed. The mixed mount modes and stacked device relationships were checked with synthetic kernel records. A private loop exercised real mounts, a read-only bind with an inaccessible backing pathname, dump rejection before catalog creation and recovery to a safe sibling directory.
+
+Formatting, Clippy and all 24 Rust test entries passed. The eight clean images agreed with dumpe2fs. All 117 recovered files across 13 images matched their pre-deletion records. The two live-map gates, 36 files in a newly produced S1 matrix and a 17,066-byte UTF-8 holdout also passed. The working directories had zero remaining mount points and loop attachments.
+
+```text
+cargo fmt --check (exit 0)
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.28s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.91s
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F4 (DIND) sparse and large file hashes match
+Holdout: 2 KiB ext4, UTF-8 path and 17066 original bytes checked.
+```

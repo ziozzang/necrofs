@@ -1,6 +1,12 @@
 # Source from a bash script with ROOT set to the absolute repository path.
 # Only fresh files inside this private directory can be formatted or attached.
 export PATH="$PATH:/usr/sbin:/sbin" LC_ALL=C
+# losetup --raw escapes bytes outside this portable pathname alphabet.
+# Require a physical directory before allocating anything used by sudo.
+if [[ ! ${ROOT:-} =~ ^/[a-zA-Z0-9._/-]+$ || ! -d $ROOT || $(realpath -- "$ROOT") != "$ROOT" ]]; then
+    echo "Fixture root must be an existing absolute, portable directory path" >&2
+    return 1
+fi
 work=$(mktemp -d "$ROOT/.fixture-XXXXXXXX")
 image="$work/disk.img"
 mnt="$work/mount"

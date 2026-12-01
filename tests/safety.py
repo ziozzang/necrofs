@@ -20,9 +20,11 @@ def main(binary):
         os.link(img, hard)
         (root / "sym").symlink_to(img)
 
-        def check(code, *args):
+        def check(code, *args, error=None):
             proc = subprocess.run([binary or "necrofs-not-implemented", "inspect", *args], capture_output=True)
             assert proc.returncode == code, (args, proc.returncode, proc.stderr)
+            if error:
+                assert error in proc.stderr, (args, proc.stderr)
             return proc.stdout
 
         try:
@@ -38,10 +40,17 @@ def main(binary):
             report = json.loads(check(0, "--source", img, "--target", safe, "--json"))
             assert report["source_kind"] == "ImageFile" and not report["mounted_rw"]
             assert not safe.parent.exists()
-            for sample in (bytes(12), bytes(2048)):
+            (root / "directory").mkdir()
+            check(0, "--source", img, "--target", root / "directory/../safe-target")
+            dangling = root / "unresolved"
+            dangling.symlink_to("missing")
+            check(20, "--source", img, "--target", str(dangling) + "/", error=b"unsafe output")
+            check(20, "--source", img, "--target", root / "missing/../new", error=b"unsafe output")
+            for sample, reason in [(bytes(12), b"read beyond source length"),
+                                   (bytes(2048), b"missing Ext signature")]:
                 invalid = root / "invalid"
                 invalid.write_bytes(sample)
-                check(1, "--source", invalid)
+                check(1, "--source", invalid, error=reason)
         finally:
             assert before == sha(img)
     print("Image aliases and catalog companions refused (20); image unchanged.")

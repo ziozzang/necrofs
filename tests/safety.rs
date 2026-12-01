@@ -9,3 +9,14 @@ fn image_output_guards() {
         .expect("run the Python safety gate");
     assert!(status.success());
 }
+
+#[test]
+fn gate_checks_notice_invalid_inputs() {
+    assert!(
+        std::process::Command::new("python3")
+            .arg("tests/gate_checks.py")
+            .status()
+            .expect("run gate checks")
+            .success()
+    );
+}

@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::{
     fs::{File, Metadata, OpenOptions},
     io::{self, Seek, SeekFrom},
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -23,9 +23,8 @@ pub(crate) struct BlockReader {
 }
 
 impl BlockReader {
-    /// Open the previously identified evidence read-only and reject a changed identity.
-    pub(crate) fn open(path: &Path, expected: &Metadata) -> Result<Self> {
-        let mut file = OpenOptions::new()
+    fn open_checked(path: &Path, expected: &Metadata) -> Result<File> {
+        let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
@@ -43,6 +42,42 @@ impl BlockReader {
         ) {
             return Err(Error::Invalid("source changed during resolution".into()));
         }
+        Ok(file)
+    }
+
+    /// Query the backing inode of a verified loop node. A detached loop has no inode.
+    pub(crate) fn loop_identity(path: &Path, dev: u64) -> Result<Option<(u64, u64)>> {
+        use linux_raw_sys::loop_device::{LOOP_GET_STATUS64, loop_info64};
+        use std::os::fd::AsRawFd;
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.file_type().is_block_device() || meta.rdev() != dev || libc::major(dev) != 7 {
+            return Err(Error::Invalid("expected the identified loop device".into()));
+        }
+        let file = Self::open_checked(path, &meta)?;
+        let mut info = std::mem::MaybeUninit::<loop_info64>::zeroed();
+        // SAFETY: the read-only ioctl writes one UAPI loop_info64 into aligned storage.
+        let rc = unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                LOOP_GET_STATUS64.into(),
+                info.as_mut_ptr(),
+            )
+        };
+        if rc < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENXIO) {
+                return Ok(None);
+            }
+            return Err(error.into());
+        }
+        // SAFETY: the buffer was zeroed and the successful ioctl filled integer fields.
+        let info = unsafe { info.assume_init() };
+        Ok(Some((info.lo_device, info.lo_inode)))
+    }
+
+    /// Open the previously identified evidence read-only and reject a changed identity.
+    pub(crate) fn open(path: &Path, expected: &Metadata) -> Result<Self> {
+        let mut file = Self::open_checked(path, expected)?;
         let length = file.seek(SeekFrom::End(0))?;
         Ok(Self {
             file,

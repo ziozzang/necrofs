@@ -134,3 +134,20 @@ F4/S6: 9 names, hashes and mtimes match, zero false successes.
 F1/S8: 9 names, hashes and mtimes match, zero false successes.
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
 ```
+
+## 4단계 이후 원본 보호 재검토
+
+수정 전에 보호 판정과 디스크 형식 시험 7개가 실패했다. 기존 게이트는 틀린 보고서 7종을 통과시켰고, 잘못된 시험 환경 6종에서도 임시 폴더 생성 단계에 진입했다. 수정 후 모두 통과했다. 마운트 옵션 조합과 적층 장치 관계는 합성 커널 기록으로 확인했다. 일회용 루프에서는 실제 마운트, 이미지 경로를 가린 읽기 전용 바인드, 카탈로그 생성 전 dump 거부, 안전한 형제 폴더 복구를 확인했다.
+
+코드 형식, 정적 검사, Rust 시험 항목 24개가 모두 통과했다. 정상 이미지 8개는 dumpe2fs 결과와 일치했다. 이미지 13개의 복구 파일 117개는 삭제 전 기록과 일치했다. 추가 블록 배치 시험 2종, 새로 생성한 이미지의 파일 36개, UTF-8 이름을 가진 17,066바이트 파일도 통과했다. 작업 경로에 남은 마운트와 루프 연결은 각각 0개였다.
+
+```text
+cargo fmt --check (exit 0)
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.28s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.91s
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F4 (DIND) sparse and large file hashes match
+Holdout: 2 KiB ext4, UTF-8 path and 17066 original bytes checked.
+```

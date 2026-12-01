@@ -170,7 +170,7 @@ pub(crate) fn dump(opts: Dump) -> Result<()> {
     let parent = target
         .parent()
         .ok_or_else(|| Error::Output("invalid target directory".into()))?;
-    input.source.assert_not_on_source(parent)?;
+    input.source.guard_staging_parent(parent)?;
     let (digest, view) = input.inventory(&opts.scan)?;
     let staging = tempfile::Builder::new()
         .prefix(".necrofs-")

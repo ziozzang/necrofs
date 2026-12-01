@@ -1,13 +1,13 @@
+mod devices;
+mod mounts;
+
 use crate::error::{Error, Result};
+use devices::{Inventory, disk_of, inventory, sys_device};
+use mounts::source_mounts;
 use std::{
-    collections::HashSet,
-    ffi::OsString,
     fs::{self, Metadata},
     io::ErrorKind,
-    os::unix::{
-        ffi::OsStringExt,
-        fs::{FileTypeExt, MetadataExt},
-    },
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -15,39 +15,10 @@ pub(crate) struct Source {
     pub(crate) kind: &'static str,
     pub(crate) path: PathBuf,
     pub(crate) metadata: Metadata,
-    devices: HashSet<u64>,
-    image_id: Option<(u64, u64)>,
+    inventory: Inventory,
+    mount_points: Vec<PathBuf>,
     pub(crate) mounted_rw: bool,
     pub(crate) discard: Option<bool>,
-}
-
-fn device_id(s: &str) -> Result<u64> {
-    let invalid = || Error::Invalid("invalid kernel major:minor device number".into());
-    let (major, minor) = s.trim().split_once(':').ok_or_else(invalid)?;
-    Ok(libc::makedev(
-        major.parse().map_err(|_| invalid())?,
-        minor.parse().map_err(|_| invalid())?,
-    ))
-}
-
-fn sys_device(dev: u64) -> PathBuf {
-    PathBuf::from(format!(
-        "/sys/dev/block/{}:{}",
-        libc::major(dev),
-        libc::minor(dev)
-    ))
-}
-
-fn backing_identity(sys: &Path) -> Result<Option<(u64, u64)>> {
-    let file = match fs::read(sys.join("loop/backing_file")) {
-        Ok(name) => name,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let name = file.strip_suffix(b"\n").unwrap_or(&file);
-    let meta = fs::metadata(PathBuf::from(OsString::from_vec(name.to_vec())))
-        .map_err(|e| Error::Invalid(format!("cannot identify active loop backing file: {e}")))?;
-    Ok(Some((meta.dev(), meta.ino())))
 }
 
 impl Source {
@@ -78,79 +49,33 @@ impl Source {
             ));
         };
 
-        let mut devices = HashSet::new();
+        let root = Path::new("/sys");
+        let block = metadata
+            .file_type()
+            .is_block_device()
+            .then(|| metadata.rdev());
         let mut discard = None;
-        let image_id = if metadata.is_file() {
-            Some((metadata.dev(), metadata.ino()))
-        } else {
-            let dev = metadata.rdev();
-            devices.insert(dev);
-            let sys = fs::canonicalize(sys_device(dev))?;
-            let disk = if sys.join("partition").exists() {
-                sys.parent().unwrap_or(&sys)
-            } else {
-                &sys
-            };
+        if let Some(dev) = block {
+            let sys = fs::canonicalize(sys_device(root, dev))?;
+            let disk = disk_of(&sys)?;
             discard = fs::read_to_string(disk.join("queue/discard_max_bytes"))
                 .ok()
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .map(|n| n > 0);
-            backing_identity(disk)?
-        };
-        if let Some(id) = image_id {
-            for entry in fs::read_dir("/sys/class/block")? {
-                let entry = entry?;
-                if entry.file_name().as_encoded_bytes().starts_with(b"loop")
-                    && backing_identity(&entry.path())? == Some(id)
-                {
-                    devices.insert(device_id(&fs::read_to_string(entry.path().join("dev"))?)?);
-                }
-            }
         }
-        // Include partitions and holders (e.g. device-mapper) of the evidence device.
-        let mut work: Vec<_> = devices.iter().copied().collect();
-        while let Some(dev) = work.pop() {
-            let sys = sys_device(dev);
-            for entry in fs::read_dir(&sys)? {
-                let p = entry?.path();
-                if p.join("partition").is_file() {
-                    let child = device_id(&fs::read_to_string(p.join("dev"))?)?;
-                    if devices.insert(child) {
-                        work.push(child);
-                    }
-                }
-            }
-            for entry in fs::read_dir(sys.join("holders"))? {
-                let held = device_id(&fs::read_to_string(entry?.path().join("dev"))?)?;
-                if devices.insert(held) {
-                    work.push(held);
-                }
-            }
-        }
-
-        let mut mounted_rw = false;
-        // Paths may contain non-UTF-8 bytes. Only the numeric ID and ASCII options matter.
-        for line in fs::read("/proc/self/mountinfo")?
-            .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-        {
-            let mut fields = line.split(|b| *b == b' ');
-            let id = fields
-                .nth(2)
-                .and_then(|s| std::str::from_utf8(s).ok())
-                .ok_or_else(|| Error::Invalid("invalid mountinfo device".into()))?;
-            let opts = fields
-                .nth(2)
-                .ok_or_else(|| Error::Invalid("invalid mountinfo options".into()))?;
-            mounted_rw |=
-                devices.contains(&device_id(id)?) && opts.split(|b| *b == b',').any(|s| s == b"rw");
-        }
+        let inventory = inventory(
+            root,
+            block,
+            metadata.is_file().then(|| (metadata.dev(), metadata.ino())),
+        )?;
+        let (mounted_rw, mount_points) =
+            source_mounts(&inventory.devices, &fs::read("/proc/self/mountinfo")?)?;
         Ok(Self {
             path,
             metadata,
             kind,
-            devices,
-            image_id,
+            inventory,
+            mount_points,
             mounted_rw,
             discard,
         })
@@ -158,37 +83,52 @@ impl Source {
 
     /// Check the existing output or its nearest existing ancestor, without creating anything.
     pub(crate) fn assert_not_on_source(&self, output: &Path) -> Result<()> {
-        let absolute = std::path::absolute(output)?;
+        self.check_output(output, true)
+    }
+
+    /// Verify where the private staging directory will be created. Its siblings may be mounts.
+    pub(crate) fn guard_staging_parent(&self, parent: &Path) -> Result<()> {
+        self.check_output(parent, false)
+    }
+
+    fn check_output(&self, output: &Path, guard_subtree: bool) -> Result<()> {
+        let refused = || Error::Output(output.display().to_string());
+        let absolute: PathBuf = std::path::absolute(output)?.components().collect();
         let mut current = absolute.as_path();
         loop {
-            match fs::metadata(current) {
-                Ok(m) => {
-                    if self.devices.contains(&m.dev())
-                        || self.image_id == Some((m.dev(), m.ino()))
-                        || !(m.is_file() || m.is_dir())
-                    {
-                        return Err(Error::Output(output.display().to_string()));
-                    }
-                    return Ok(());
-                }
+            match fs::symlink_metadata(current) {
+                Ok(_) => break,
                 Err(e) if e.kind() == ErrorKind::NotFound => {
-                    if fs::symlink_metadata(current).is_ok()
-                        || current
-                            .components()
-                            .any(|c| c == std::path::Component::ParentDir)
-                    {
-                        return Err(Error::Output(format!(
-                            "unresolved output {}",
-                            output.display()
-                        )));
+                    // Only peel ordinary missing names. A missing prefix before
+                    // ".." cannot be resolved safely by lexical cancellation.
+                    if current.file_name().is_none() {
+                        return Err(refused());
                     }
-                    current = current
-                        .parent()
-                        .ok_or_else(|| Error::Output(output.display().to_string()))?;
+                    current = current.parent().ok_or_else(refused)?;
                 }
                 Err(e) => return Err(e.into()),
             }
         }
+        let existing = fs::canonicalize(current).map_err(|_| refused())?;
+        let m = fs::metadata(&existing)?;
+        if self.inventory.devices.contains(&m.dev())
+            || self.inventory.images.contains(&(m.dev(), m.ino()))
+            || !(m.is_file() || m.is_dir())
+        {
+            return Err(refused());
+        }
+        if guard_subtree {
+            let tail = absolute.strip_prefix(current).map_err(|_| refused())?;
+            let resolved = existing.join(tail);
+            if self
+                .mount_points
+                .iter()
+                .any(|mount| mount.starts_with(&resolved))
+            {
+                return Err(refused());
+            }
+        }
+        Ok(())
     }
 
     /// Validate the SQLite file and every companion SQLite can create beside it.
@@ -205,5 +145,65 @@ impl Source {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn dangling_directory_spelling_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, []).unwrap();
+        let src = Source::resolve(&path).unwrap();
+        let link = dir.path().join("unresolved");
+        symlink("missing", &link).unwrap();
+        for output in [link.clone(), link.join(""), link.join("child")] {
+            assert!(
+                matches!(src.assert_not_on_source(&output), Err(Error::Output(_))),
+                "{output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_existing_parent_before_new_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, []).unwrap();
+        let src = Source::resolve(&path).unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        assert!(
+            src.assert_not_on_source(&dir.path().join("sub/../new"))
+                .is_ok()
+        );
+        assert!(
+            src.assert_not_on_source(&dir.path().join("absent/../new"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_parent_of_source_mount() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, []).unwrap();
+        let mut src = Source::resolve(&path).unwrap();
+        src.mount_points.push(dir.path().join("mount"));
+        let alias = dir.path().join("same");
+        symlink(dir.path(), &alias).unwrap();
+        for output in [dir.path(), &alias] {
+            assert!(matches!(
+                src.assert_not_on_source(output),
+                Err(Error::Output(_))
+            ));
+        }
+        assert!(
+            src.assert_not_on_source(&dir.path().join("sibling"))
+                .is_ok()
+        );
     }
 }

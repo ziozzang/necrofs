@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 bin=${1:-"$ROOT/target/debug/necrofs"}
+[[ $(id -u) != 0 && -f $bin && -x $bin ]] || { echo "Run as an ordinary user with a built executable" >&2; exit 1; }
 source "$ROOT/scripts/private_loop.sh"
 for variant in F1 F4; do
     zstd -qd "$ROOT/tests/fixtures/images/$variant/before.img.zst" -o "$image"

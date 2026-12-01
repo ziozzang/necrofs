@@ -26,6 +26,10 @@ def inspect(binary, image):
     if not binary:
         raise AssertionError("inspect is not implemented")
     data = json.loads(run(binary, "inspect", "--source", image, "--json"))
+    validate_clean_report(data, image, "ImageFile")
+
+
+def validate_clean_report(data, image, kind):
     header = dict(line.split(":", 1) for line in run("dumpe2fs", "-h", image).splitlines() if ":" in line)
     blocks = int(header["Block count"])
     first = int(header["First block"])
@@ -34,7 +38,15 @@ def inspect(binary, image):
     assert data["block_count"] == blocks
     assert data["groups"] == (blocks - first + per - 1) // per
     assert data["descriptor_size"] == int(header.get("Group descriptor size", 32))
-    assert set(data["features"]) == set(header["Filesystem features"].split())
+    assert data["first_data_block"] == first
+    assert data["blocks_per_group"] == per
+    assert data["inode_size"] == int(header["Inode size"])
+    assert sorted(data["features"]) == sorted(header["Filesystem features"].split())
+    assert data["source_kind"] == kind and data["mounted_rw"] is False
+    assert data["bad_ranges"] == []
+    if kind == "ImageFile":
+        assert data["discard_supported"] is None
+    assert data["warnings"] == (["DISCARD_SUPPORTED"] if data["discard_supported"] else [])
 
 
 def main(binary):

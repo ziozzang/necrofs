@@ -5,6 +5,7 @@ pub(crate) const SUPER_SIZE: usize = 1024;
 pub(crate) const BLOCKS_LO: usize = 0x04;
 pub(crate) const FIRST_DATA: usize = 0x14;
 pub(crate) const LOG_BLOCK_SIZE: usize = 0x18;
+pub(crate) const LOG_CLUSTER_SIZE: usize = 0x1c;
 pub(crate) const BLOCKS_PER_GROUP: usize = 0x20;
 pub(crate) const MAGIC: usize = 0x38;
 pub(crate) const REVISION: usize = 0x4c;

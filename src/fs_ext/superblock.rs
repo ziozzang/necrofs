@@ -106,9 +106,14 @@ impl Superblock {
         let block_count = (u64::from(high) << 32) | u64::from(le32(b, BLOCKS_LO)?);
         let first_data_block = le32(b, FIRST_DATA)?;
         let blocks_per_group = le32(b, BLOCKS_PER_GROUP)?;
+        let bigalloc = ro_compat & 0x200 != 0;
+        let expected_first =
+            u32::from(block_size == 1024 && (!bigalloc || le32(b, LOG_CLUSTER_SIZE)? == 0));
+        if first_data_block != expected_first {
+            return Err(Error::Invalid("invalid first data block".into()));
+        }
         if blocks_per_group == 0
             || block_count <= first_data_block.into()
-            || first_data_block > 1
             || block_count > length / u64::from(block_size)
         {
             return Err(Error::Invalid(
@@ -117,13 +122,17 @@ impl Superblock {
         }
         let groups = (block_count - u64::from(first_data_block)).div_ceil(blocks_per_group.into());
         let descriptor_size = if wide { le16(b, DESC_SIZE)? } else { 32 };
-        let inode_size = if le32(b, REVISION)? == 0 {
+        let revision = le32(b, REVISION)?;
+        if revision > 1 {
+            return Err(Error::Invalid("unsupported Ext revision".into()));
+        }
+        let inode_size = if revision == 0 {
             128
         } else {
             le16(b, INODE_SIZE)?
         };
         if !(descriptor_size.is_power_of_two()
-            && u32::from(descriptor_size) <= block_size
+            && descriptor_size <= 1024
             && (!wide || descriptor_size >= 64)
             && inode_size.is_power_of_two()
             && inode_size >= 128
@@ -165,7 +174,7 @@ impl Superblock {
             needs_recovery: incompat & 4 != 0,
             fast_commit: compat & 0x400 != 0,
             inline_data: incompat & 0x8000 != 0,
-            bigalloc: ro_compat & 0x200 != 0,
+            bigalloc,
             meta_bg: incompat & 16 != 0,
             external_journal: incompat & 8 != 0
                 || le32(b, JOURNAL_DEV)? != 0
@@ -195,5 +204,96 @@ impl Superblock {
                 .map(String::as_str),
         );
         flags
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header() -> [u8; SUPER_SIZE] {
+        let mut b = [0; SUPER_SIZE];
+        for (at, value) in [
+            (LOG_BLOCK_SIZE, 2u32),
+            (BLOCKS_LO, 64),
+            (BLOCKS_PER_GROUP, 32),
+            (REVISION, 1),
+            (INCOMPAT, 128),
+        ] {
+            b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, value) in [(MAGIC, 0xef53u16), (INODE_SIZE, 256), (DESC_SIZE, 64)] {
+            b[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn rejects_inconsistent_geometry() {
+        for (at, value, reason) in [
+            (FIRST_DATA, 1, "first data block"),
+            (REVISION, 2, "revision"),
+            (DESC_SIZE, 2048, "descriptor or inode size"),
+            (LOG_BLOCK_SIZE, 7, "Ext block size"),
+            (BLOCKS_PER_GROUP, 0, "block count"),
+            (BLOCKS_HI, u32::MAX, "block count"),
+            (DESC_SIZE, 48, "descriptor or inode size"),
+            (INODE_SIZE, 96, "descriptor or inode size"),
+            (BLOCKS_LO, 0, "block count"),
+            (LOG_BLOCK_SIZE, 0, "first data block"),
+        ] {
+            let mut b = header();
+            if at == DESC_SIZE || at == INODE_SIZE {
+                b[at..at + 2].copy_from_slice(&u16::try_from(value).unwrap().to_le_bytes());
+            } else {
+                b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            let err = Superblock::parse(&b, 64 * 4096)
+                .err()
+                .expect("invalid geometry was accepted");
+            assert!(
+                err.to_string().contains(reason),
+                "field {at:#x} = {value}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_small_blocks_with_bigalloc_clusters() {
+        let mut b = header();
+        b[LOG_BLOCK_SIZE..LOG_BLOCK_SIZE + 4].copy_from_slice(&0u32.to_le_bytes());
+        b[LOG_CLUSTER_SIZE..LOG_CLUSTER_SIZE + 4].copy_from_slice(&4u32.to_le_bytes());
+        b[RO_COMPAT..RO_COMPAT + 4].copy_from_slice(&0x200u32.to_le_bytes());
+        let fs = Superblock::parse(&b, 64 * 1024).unwrap();
+        assert_eq!(fs.first_data_block, 0);
+        assert_eq!(fs.warnings(), ["BIGALLOC"]);
+    }
+
+    #[test]
+    fn reports_each_feature_warning() {
+        let mut b = header();
+        for (at, value) in [
+            (INCOMPAT, 0x8001_801cu32),
+            (COMPAT, 0x8000_0400),
+            (RO_COMPAT, 0x8000_0200),
+        ] {
+            b[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let fs = Superblock::parse(&b, 64 * 4096).unwrap();
+        assert_eq!(
+            fs.warnings(),
+            [
+                "NEEDS_RECOVERY",
+                "FAST_COMMIT",
+                "INLINE_DATA",
+                "BIGALLOC",
+                "META_BG",
+                "EXTERNAL_JOURNAL",
+                "ENCRYPT",
+                "unknown_compat_0x80000000",
+                "unknown_incompat_0x80000000",
+                "unknown_ro_compat_0x80000000"
+            ]
+        );
     }
 }
