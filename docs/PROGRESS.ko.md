@@ -277,3 +277,17 @@ Ran 2 tests in 17.498s
 
 OK
 ```
+
+## 5·6단계 교차 리뷰
+
+Cargo 시험 74건 모두 통과. 전용 loop 출력의 저널·Git·Vim 파일을 마운트 없이 확인했다. 첫 충돌 시험에서 서로 다른 블록 번호를 가진 후보를 써서 순번을 시험하지 못했다. 같은 내용을 가리키는 경로 세 개로 시험 조건을 바로잡았다.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s
+cargo test --locked (exit 0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+tests/stage6_block.sh (exit 0)
+11 candidates written to /dev/loop0
+```

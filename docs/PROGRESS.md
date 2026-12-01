@@ -331,3 +331,17 @@ Ran 2 tests in 17.498s
 
 OK
 ```
+
+## Stage 5/6 cross-review
+
+All 74 Cargo tests passed. The private loop test verified mixed journal, Git and Vim output without mounting. An initial collision test used three different physical runs. The final fixture models three paths for the same content to exercise the numbered suffix.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s
+cargo test --locked (exit 0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+tests/stage6_block.sh (exit 0)
+11 candidates written to /dev/loop0
+```
