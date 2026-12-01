@@ -215,7 +215,7 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
             e.uid.map(|n| n.to_string()).unwrap_or_default(),
             e.size,
             e.status,
-            serde_json::to_string(&e.evidence.name_status)?
+            e.evidence.name_status.as_str()
         )?;
     }
     Ok(())

@@ -1,6 +1,6 @@
 //! Name hypotheses are independent of content verification. Keep the supporting source.
 use super::{
-    history::Engine,
+    history::{Engine, Event},
     mapping::Run,
     recovery::{Candidate, Recovery},
     volume::Volume,
@@ -16,6 +16,8 @@ pub(crate) struct Hypothesis {
     tier: u8,
     weight: f32,
     source: String,
+    #[serde(skip)]
+    identifies_content: bool,
 }
 
 impl Hypothesis {
@@ -25,6 +27,13 @@ impl Hypothesis {
             tier,
             weight,
             source: source.to_owned(),
+            identifies_content: false,
+        }
+    }
+    fn content_name(name: &str, tier: u8, weight: f32, source: &str) -> Self {
+        Self {
+            identifies_content: true,
+            ..Self::new(name, tier, weight, source)
         }
     }
 }
@@ -39,6 +48,16 @@ pub(crate) enum NameStatus {
     Fallback,
 }
 
+impl NameStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Estimated => "estimated",
+            Self::Fallback => "fallback",
+        }
+    }
+}
+
 const MAX_CLUES: usize = 8192;
 const MAX_REFERENCES: usize = 65536;
 const MAX_HYPOTHESES: usize = 256;
@@ -50,9 +69,9 @@ pub(crate) struct Clues {
     pub(super) directory_names: super::directory_names::DirectoryNames,
     trace_files: usize,
     trace_bytes: u64,
-    slack_count: usize,
+    directory_entry_count: usize,
     copy_count: usize,
-    slack: BTreeMap<(u32, Option<u32>), BTreeMap<String, String>>,
+    directory_entries: BTreeMap<(u32, Option<u32>), BTreeMap<String, String>>,
     references: BTreeSet<(u8, String, String)>,
     pub(crate) edges: BTreeSet<(String, String, String)>,
     copies: BTreeMap<String, Vec<Hypothesis>>,
@@ -118,6 +137,46 @@ fn pyc_header(bytes: &[u8]) -> bool {
 }
 
 impl Clues {
+    fn directory_conflict(&self, e: &mut Event, undamaged: bool, block_size: u32) -> bool {
+        // Prefer the directory entry witnessed with this inode generation.
+        // A residual entry alone cannot distinguish two uses of the same slot.
+        let suffix = ext(&e.name);
+        let h = &mut e.evidence.name_hypotheses;
+        let bound = e
+            .ino
+            .zip(e.generation)
+            .filter(|_| e.evidence.engine == Engine::Journal)
+            .and_then(|(ino, generation)| self.directory_entries.get(&(ino, Some(generation))));
+        let mut directory = Vec::new();
+        if let Some(names) = bound.or_else(|| {
+            e.ino
+                .filter(|_| e.evidence.engine == Engine::Journal)
+                .and_then(|ino| self.directory_entries.get(&(ino, None)))
+        }) {
+            directory.extend(
+                names
+                    .iter()
+                    .map(|(name, source)| Hypothesis::new(name, 3, 0.80, source)),
+            );
+        } else if e.evidence.engine == Engine::Carve && e.status == "UNVERIFIED" && undamaged {
+            directory.extend_from_slice(self.directory_names.matching(e.size, &e.runs, block_size));
+        }
+        directory.retain(|d| suffix.is_empty() || ext(&d.name).eq_ignore_ascii_case(suffix));
+        let mut conflict = false;
+        if let Some(first) = directory.first() {
+            let mut supported = bound.is_some();
+            conflict = directory.iter().any(|d| d.name != first.name);
+            for clue in h.iter().filter(|h| h.identifies_content) {
+                supported |= clue.name == first.name;
+                conflict |= clue.name != first.name;
+            }
+            if supported || conflict {
+                h.extend(directory);
+            }
+        }
+        conflict
+    }
+
     pub(super) fn reserve_trace(&mut self, name: &str, size: u64) -> bool {
         let saturated = if name.ends_with(".asv") || checksum_list(name) {
             self.copy_count >= MAX_CLUES
@@ -139,24 +198,24 @@ impl Clues {
         true
     }
 
-    pub(super) fn slack_full(&self) -> bool {
-        self.slack_count >= MAX_CLUES
+    pub(super) fn directory_entries_full(&self) -> bool {
+        self.directory_entry_count >= MAX_CLUES
     }
 
-    pub(super) fn add_slack(
+    pub(super) fn add_directory_entry(
         &mut self,
         ino: u32,
         generation: Option<u32>,
         name: String,
         source: &str,
     ) {
-        if self.slack_full() {
+        if self.directory_entries_full() {
             return;
         }
-        let names = self.slack.entry((ino, generation)).or_default();
+        let names = self.directory_entries.entry((ino, generation)).or_default();
         if let std::collections::btree_map::Entry::Vacant(slot) = names.entry(name) {
             slot.insert(source.to_owned());
-            self.slack_count += 1;
+            self.directory_entry_count += 1;
         }
     }
 
@@ -228,7 +287,7 @@ impl Clues {
                     self.copies
                         .entry(hash.to_ascii_lowercase())
                         .or_default()
-                        .push(Hypothesis::new(name, 4, 0.92, path));
+                        .push(Hypothesis::content_name(name, 4, 0.92, path));
                     self.copy_count += 1;
                 }
             }
@@ -243,7 +302,7 @@ impl Clues {
                 self.copies
                     .entry(format!("{:x}", Sha256::digest(bytes)))
                     .or_default()
-                    .push(Hypothesis::new(name, 4, 0.92, path));
+                    .push(Hypothesis::content_name(name, 4, 0.92, path));
             }
             return;
         }
@@ -333,9 +392,9 @@ fn header_names(text: &str, suffix: &str, path: &str, out: &mut Vec<Hypothesis>)
         });
         if let Some(name) = file
             .and_then(|s| basename(s.trim()))
-            .filter(|n| ext(n) == suffix)
+            .filter(|n| suffix.is_empty() || ext(n) == suffix)
         {
-            out.push(Hypothesis::new(
+            out.push(Hypothesis::content_name(
                 name,
                 6,
                 0.85,
@@ -357,7 +416,7 @@ fn header_names(text: &str, suffix: &str, path: &str, out: &mut Vec<Hypothesis>)
                 })
                 && let Some(stem) = module.rsplit('.').next()
             {
-                out.push(Hypothesis::new(
+                out.push(Hypothesis::content_name(
                     &format!("{stem}.py"),
                     6,
                     0.75,
@@ -368,7 +427,7 @@ fn header_names(text: &str, suffix: &str, path: &str, out: &mut Vec<Hypothesis>)
     }
 }
 
-fn declared(text: &str, suffix: &str) -> Option<String> {
+fn declared(text: &str, suffix: &str, path: &str) -> Option<Hypothesis> {
     for line in text.lines().take(64).map(str::trim) {
         // Retain the previously supported filename comment outside the header.
         if let Some(comment) = line
@@ -376,7 +435,7 @@ fn declared(text: &str, suffix: &str) -> Option<String> {
             .or_else(|| line.strip_prefix("% filename:"))
             && let Some(name) = basename(comment.trim()).filter(|n| ext(n) == suffix)
         {
-            return Some(name.into());
+            return Some(Hypothesis::content_name(name, 6, 0.75, path));
         }
         let id = match suffix {
             "py" => line
@@ -399,7 +458,7 @@ fn declared(text: &str, suffix: &str) -> Option<String> {
                 && s.len() < 200
                 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         }) {
-            return Some(format!("{id}.{suffix}"));
+            return Some(Hypothesis::new(&format!("{id}.{suffix}"), 6, 0.75, path));
         }
     }
     None
@@ -415,29 +474,6 @@ impl Recovery<'_> {
             let e = &mut c.event;
             let suffix = ext(&e.name);
             let h = &mut e.evidence.name_hypotheses;
-            if e.evidence.engine == Engine::Journal
-                && let Some(ino) = e.ino
-            {
-                for key in [(ino, None), (ino, e.generation)] {
-                    if let Some(names) = clues.slack.get(&key) {
-                        for (name, source) in names.iter().take(MAX_HYPOTHESES) {
-                            h.push(Hypothesis::new(name, 3, 0.80, source));
-                        }
-                    }
-                }
-            }
-            if e.evidence.engine == Engine::Carve
-                && e.status == "UNVERIFIED"
-                && c.damaged_ranges.is_empty()
-            {
-                h.extend(
-                    clues
-                        .directory_names
-                        .matching(e.size, &e.runs, self.0.fs.block_size)
-                        .iter()
-                        .cloned(),
-                );
-            }
             if e.name_evidence.is_empty() || e.evidence.engine != Engine::Journal {
                 h.push(Hypothesis::new(&e.name, 7, 0.10, &e.path));
             }
@@ -446,7 +482,9 @@ impl Recovery<'_> {
                     .entry(suffix.to_owned())
                     .or_default()
                     .insert(c.content_sha256.clone());
-                if (interesting(&e.name) || suffix == "txt")
+                if (interesting(&e.name)
+                    || suffix == "txt"
+                    || (e.evidence.engine == Engine::Journal && e.name_evidence.is_empty()))
                     && clues.reserve_trace(&e.name, e.size)
                     && let Some(data) =
                         optional_trace(sample(&mut self.0, &e.runs, e.size, false), || {
@@ -456,8 +494,12 @@ impl Recovery<'_> {
                     clues.trace(&e.path, &data, e.size);
                     if let Ok(s) = std::str::from_utf8(&data) {
                         header_names(s, suffix, &e.path, h);
-                        if let Some(n) = declared(s, suffix) {
-                            h.push(Hypothesis::new(&n, 6, 0.75, &e.path));
+                        if let Some(declaration) = declared(s, suffix, &e.path)
+                            && !h
+                                .iter()
+                                .any(|clue| clue.tier == 6 && clue.name == declaration.name)
+                        {
+                            h.push(declaration);
                         }
                     }
                 }
@@ -473,6 +515,7 @@ impl Recovery<'_> {
         // Tuple order already ranks and deduplicates before the per-candidate cut.
         for (tier, name, source) in std::mem::take(&mut clues.references) {
             let h = Hypothesis {
+                identifies_content: false,
                 name,
                 tier,
                 weight: if tier == 4 { 0.75 } else { 0.65 },
@@ -511,8 +554,12 @@ impl Recovery<'_> {
                     );
                 }
             }
+            let conflict =
+                clues.directory_conflict(e, c.damaged_ranges.is_empty(), self.0.fs.block_size);
+            let h = &mut e.evidence.name_hypotheses;
             rank(h);
             if (e.evidence.engine != Engine::Journal || e.name_evidence.is_empty())
+                && !conflict
                 && let Some(best) = preferred(h)
                 && h.iter().take(MAX_HYPOTHESES).any(|clue| clue.name == best)
                 && let Some(first) = e.runs.first()
@@ -581,10 +628,10 @@ mod tests {
         }
         assert!(!large.reserve_trace("trace.m", 1));
         for i in 0..=MAX_CLUES {
-            small.add_slack(i as u32, None, "file.m".into(), "directory slack");
+            small.add_directory_entry(i as u32, None, "file.m".into(), "directory slack");
             small.trace(&format!("/{i}.asv"), b"x", 1);
         }
-        assert_eq!(small.slack.len(), MAX_CLUES);
+        assert_eq!(small.directory_entries.len(), MAX_CLUES);
         assert_eq!(
             small.copies.values().map(Vec::len).sum::<usize>(),
             MAX_CLUES
@@ -630,7 +677,13 @@ mod tests {
         event.evidence.name_hypotheses.clear();
         event.name = "unknown".into();
         let mut clues = Clues::default();
-        clues.add_slack(ino, None, "restored.py".into(), "directory slack");
+        clues.add_directory_entry(ino, None, "stale.py".into(), "directory slack");
+        clues.add_directory_entry(
+            ino,
+            event.generation,
+            "restored.py".into(),
+            "same-generation live entry",
+        );
         let mut rows = [stream(&mut recovery, event)];
         recovery.infer_names(&mut clues, &mut rows).unwrap();
         let renamed = &rows[0].event;

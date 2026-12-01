@@ -410,3 +410,16 @@ Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.52s
 cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.19s
 ```
+
+## Stage 8 reuse and name conflicts
+
+All nine kernel-unlinked F1 files had zero size and empty block maps in the home inode. All nine paths and content hashes matched the oracle. The controlled reuse case preserved both contradictory names as evidence and kept the fallback path. An early test setup overwrote the residual entry with its next insertion. Creating the control file before the deletion preserved both clues.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.80s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+87 passed, 0 failed, 0 ignored (all test binaries combined)
+```

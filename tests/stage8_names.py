@@ -152,24 +152,16 @@ def measure(binary, image, expected, root, scenario, improved):
                     h["name"] == row["name"] and h["tier"] < 7 and 0 < h["weight"] < 1
                     for h in row["name_hypotheses"]
                 )
-            if scenario == "tree" and exact:
-                assert row["name_hypotheses"][0]["source"].startswith(
-                    "removed directory inode"
-                )
+            if scenario == "kernel":
+                assert status == "verified" and row["ok"] and exact
             if scenario == "journal" and path.endswith("/analyze.py"):
-                assert status == "estimated" and not row["ok"] and exact
-                assert row["name_hypotheses"][0]["source"].startswith(
-                    "journal sequence"
-                )
-            if scenario == "series":
-                assert exact == path.startswith("/series/")
-                if exact:
-                    assert "numbered siblings" in row["name_hypotheses"][0]["source"]
+                assert status == "fallback" and not row["ok"] and not exact
+                assert not any(h["tier"] == 3 for h in row["name_hypotheses"])
             if scenario == "batch" and path.endswith("/sample_002.py"):
                 assert status == "estimated" and row["name"] == "obsolete.py"
             elif scenario in ("batch", "tree", "series") and not exact:
                 assert status == "fallback"
-    wanted = {"batch": 32, "tree": 34, "series": 24, "journal": 9}
+    wanted = {"batch": 32, "tree": 0, "series": 0, "journal": 8, "kernel": 9}
     if improved:
         if scenario == "S3":
             # Measure future basename improvements without prescribing zero recall.
@@ -178,13 +170,14 @@ def measure(binary, image, expected, root, scenario, improved):
             assert correct == wanted[scenario], (scenario, correct, wanted)
         assert wrong_guess == int(scenario == "batch")
         if scenario == "journal":
-            # A stage 7 catalog for the same source must be recomputed.
+            # A pre-fix stage 8 catalog for the same source must be recomputed.
             with sqlite3.connect(root / "catalog") as db:
-                db.execute("UPDATE source SET schema_version=10")
+                db.execute("UPDATE source SET schema_version=11")
                 db.execute("DELETE FROM candidates")
             refreshed = json.loads(run(binary, "filter", *args, "--json"))["files"]
             assert any(
-                r["name"] == "analyze.py" and r["name_status"] == "estimated"
+                r["content_sha256"] == expected["/study/analyze.py"]
+                and r["name_status"] == "fallback"
                 for r in refreshed
             )
             assert sha(image) == before
@@ -200,8 +193,118 @@ def measure(binary, image, expected, root, scenario, improved):
     )
 
 
+def reused_and_colliding(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        image = root / "source.img"
+        copy_image(FIX / "F1/before.img.zst", image)
+        local = root / "data"
+        local.write_text("print(0)\n")
+        debug(
+            image,
+            [
+                "mkdir /series",
+                "mkdir /secret",
+                "mkdir /removed",
+                f"write {local} /series/item100.py",
+                f"write {local} /series/item101.py",
+            ],
+        )
+
+        def inode(path):
+            return re.search(
+                r"Inode:\s+(\d+)", run("debugfs", "-R", f"stat {path}", image)
+            )[1]
+
+        def write(path, header, marker):
+            data = f"#!/usr/bin/env python3\n{header}print({marker})\n".encode()
+            local.write_bytes(data)
+            debug(image, [f"write {local} {path}"])
+            return hashlib.sha256(data).hexdigest()
+
+        # Reallocate the same inode in another directory, then delete it again.
+        supported = write("/series/item002.py", "# filename: item002.py\n", 5)
+        write("/series/item001.py", "", 1)
+        slot = inode("/series/item001.py")
+        debug(
+            image,
+            [
+                "set_inode_field /series/item001.py generation 11",
+                "rm /series/item001.py",
+            ],
+        )
+        reused = write("/secret/real.py", "# File: real.py\n", 2)
+        assert inode("/secret/real.py") == slot
+        debug(image, ["set_inode_field /secret/real.py generation 22"])
+        # Keep the reused inode occupied while preparing independent samples.
+        same = [write(f"/secret/alias{i}", "# filename: same.py\n", i) for i in (3, 4)]
+        newer = write("/removed/stale.py", "# File: later.py\n", 6)
+        child = inode("/removed/stale.py")
+        parent = inode("/removed")
+        modified = write("/removed/old.py", "# File: modified.py\n", 8)
+        modified_slot = inode("/removed/old.py")
+        other_format = write("/removed/mistaken.R", "# File: script.py\n", 7)
+        debug(
+            image,
+            [
+                "rm /removed/mistaken.R",
+                "rm /removed/old.py",
+                "rm /removed/stale.py",
+                "rmdir /removed",
+                f"set_inode_field <{parent}> dtime @2000000000",
+                f"set_inode_field <{child}> dtime @2000000001",
+                f"set_inode_field <{modified_slot}> ctime @2000000001",
+                "rm /series/item002.py",
+                "rm /secret/alias4",
+                "rm /secret/alias3",
+                "rm /secret/real.py",
+            ],
+        )
+        image.chmod(0o444)
+        before = sha(image)
+        out = root / "out"
+        rows = json.loads(
+            run(
+                binary,
+                "dump",
+                "--source",
+                image,
+                "--catalog",
+                root / "catalog",
+                "--target",
+                out,
+                "--json",
+            )
+        )["files"]
+        hits = {sha(out / r["output"]): r for r in rows}
+        assert hits[reused]["name_status"] == "fallback", hits[reused]
+        assert {h["name"] for h in hits[reused]["name_hypotheses"]} >= {
+            "item001.py",
+            "real.py",
+        }
+        for digest, name in [
+            (newer, "later.py"),
+            (other_format, "script.py"),
+            (modified, "modified.py"),
+            (supported, "item002.py"),
+            *((digest, "same.py") for digest in same),
+        ]:
+            row = hits[digest]
+            assert (
+                row["name"] == name
+                and row["name_status"] == "estimated"
+                and not row["ok"]
+            ), row
+            assert re.fullmatch(r"/recovered/block-\d+/" + re.escape(name), row["path"])
+        assert hits[same[0]]["output"] != hits[same[1]]["output"]
+        assert sum(h["tier"] == 6 for h in hits[same[0]]["name_hypotheses"]) == 1
+        assert hits[supported]["name_hypotheses"][0]["tier"] == 3
+        assert before == sha(image)
+
+
 def main(binary, baseline):
-    for scenario in ("S3", "batch", "tree", "series", "journal"):
+    reused_and_colliding(binary)
+    for scenario in ("kernel", "S3", "batch", "tree", "series", "journal"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             image = root / "image"
@@ -213,6 +316,18 @@ def main(binary, baseline):
                     for f in gold
                     if Path(f["path"]).suffix in (".py", ".R", ".m", ".sh")
                 }
+            elif scenario == "kernel":
+                # make_fixtures.sh used Linux rm after recording the independent oracle.
+                gold = json.loads((FIX / "F1/expected.json").read_text())
+                copy_image(FIX / "F1/deleted.img.zst", image)
+                assert sha(image) == gold["images"]["deleted"]
+                for f in gold["files"]:
+                    stat = run("debugfs", "-R", f"stat <{f['inode']}>", image)
+                    assert re.search(r"\bSize:\s+0\b", stat) and "dtime:" in stat, stat
+                    assert not run(
+                        "debugfs", "-R", f"blocks <{f['inode']}>", image
+                    ).strip()
+                expected = {f["path"]: f["sha256"] for f in gold["files"]}
             elif scenario == "journal":
                 expected = journal_slack(image)
             else:

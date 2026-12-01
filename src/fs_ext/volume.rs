@@ -181,6 +181,9 @@ impl<'a> Volume<'a> {
     }
     /// Test a validated inode number against its initialized allocation bitmap.
     pub(super) fn inode_free(&mut self, ino: u32) -> Result<bool> {
+        if ino == 0 || ino > self.fs.inodes {
+            return Err(invalid("inode out of range"));
+        }
         let index = ino - 1;
         let g = self.group(u64::from(index / self.fs.inodes_per_group))?;
         Ok(g.flags & 1 == 0

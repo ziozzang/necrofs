@@ -174,7 +174,7 @@ fn current_dirs(
                 let typed = vol.fs.incompat & 2 != 0;
                 let entries =
                     dirent::typed_entries(&bytes, vol.fs.block_size, typed, vol.fs.inodes)?;
-                if scan_names && !clues.slack_full() {
+                if scan_names && !clues.directory_entries_full() {
                     let source = format!("directory inode {ino}, block {n}, slack");
                     let slack = dirent::slack(&bytes, typed, vol.fs.inodes);
                     super::naming::optional_trace(
@@ -184,7 +184,7 @@ fn current_dirs(
                         || warnings.push(format!("UNREADABLE_NAME_TRACE {ino}")),
                     )?;
                     for (child, name) in slack {
-                        clues.add_slack(child, None, name, &source);
+                        clues.add_directory_entry(child, None, name, &source);
                     }
                 }
                 for (child, name, _) in entries {
@@ -597,11 +597,14 @@ pub(crate) fn read_with_names(
         }
     }
     let versions = versions(&mut vol, &journal, &tables, &copies, &mut warnings)?;
-    // Bind slack in a journal copy to the inode generation present at that point.
-    let mut generations = BTreeMap::<u32, Vec<&Version>>::new();
+    // A directory record has no generation field. Only bind a name to an
+    // inode observed live in the very same committed journal transaction.
+    let mut live_generations = BTreeMap::new();
     if scan_names {
         for v in &versions {
-            generations.entry(v.ino).or_default().push(v);
+            if v.trusted && v.mode & 0xf000 == 0x8000 && v.links > 0 && v.dtime == 0 {
+                live_generations.insert((v.order, v.ino), v.generation);
+            }
         }
     }
     let mut names = Vec::new();
@@ -639,25 +642,16 @@ pub(crate) fn read_with_names(
                     })
                     .or_else(|| owners.get(&c.fs_block).copied());
                 if let Some(dir_ino) = owner {
-                    if scan_names && tx.committed && c.csum_ok != Some(false) && !clues.slack_full()
-                    {
-                        let source = format!(
-                            "journal sequence {}, directory inode {dir_ino}, block {}, slack",
-                            tx.seq, c.fs_block
-                        );
-                        for (ino, name) in dirent::slack(b, fs.incompat & 2 != 0, fs.inodes) {
-                            if let Some(history) = generations.get(&ino) {
-                                let end = history.partition_point(|v| v.order <= order);
-                                if let Some(v) = history[..end]
-                                    .last()
-                                    .filter(|v| v.trusted && v.mode & 0xf000 == 0x8000)
-                                {
-                                    clues.add_slack(ino, Some(v.generation), name, &source);
-                                }
-                            }
-                        }
-                    }
                     for (ino, name, file_type) in entries {
+                        if tx.committed
+                            && c.csum_ok != Some(false)
+                            && file_type <= 1
+                            && !clues.directory_entries_full()
+                            && let Some(&generation) = live_generations.get(&(order, ino))
+                        {
+                            clues.add_directory_entry(ino, Some(generation), name.clone(), &format!(
+                                "journal sequence {}, directory inode {dir_ino}, block {}, live entry and inode generation {generation}", tx.seq, c.fs_block));
+                        }
                         names.push(Name {
                             dir_fs_block: c.fs_block,
                             dir_ino,

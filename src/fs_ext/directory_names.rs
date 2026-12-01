@@ -21,7 +21,14 @@ pub(super) struct DirectoryNames {
 
 /// Require a free inode slot with deletion metadata and a complete in-inode extent map.
 /// Deeper trees need additional mapping reads and are outside this clue's budget.
-fn deleted_run(vol: &mut Volume<'_>, ino: u32, kind: u16) -> Result<Option<(u64, Run)>> {
+struct DeletedRun {
+    size: u64,
+    run: Run,
+    dtime: u32,
+    ctime: i64,
+}
+
+fn deleted_run(vol: &mut Volume<'_>, ino: u32, kind: u16) -> Result<Option<DeletedRun>> {
     if ino < 11 || ino > vol.fs.inodes || !vol.inode_free(ino)? {
         return Ok(None);
     }
@@ -47,7 +54,12 @@ fn deleted_run(vol: &mut Volume<'_>, ino: u32, kind: u16) -> Result<Option<(u64,
             && r.logical == 0
             && r.length == size.div_ceil(vol.fs.block_size.into()) =>
         {
-            Some((size, r.clone()))
+            Some(DeletedRun {
+                size,
+                run: r.clone(),
+                dtime: le32(&inode, I_DTIME)?,
+                ctime: super::live::timestamp(&inode, I_CTIME, I_CTIME_EXTRA)?,
+            })
         }
         _ => None,
     })
@@ -62,15 +74,35 @@ fn series(name: &str) -> Option<(&str, usize, &str)> {
 }
 
 impl DirectoryNames {
-    fn record(&mut self, vol: &mut Volume<'_>, ino: u32, name: &str, source: &str) -> Result<()> {
-        if self.reads >= MAX_READS || name.len() > 255 {
-            return Ok(());
+    fn take_read(&mut self) -> bool {
+        if self.reads >= MAX_READS {
+            return false;
         }
         self.reads += 1;
-        if let Some((size, run)) = deleted_run(vol, ino, 0x8000)? {
+        true
+    }
+
+    fn directory_offsets(blocks: u64) -> std::ops::Range<u64> {
+        0..blocks.min(MAX_DIRECTORY_BLOCKS)
+    }
+
+    fn record(
+        &mut self,
+        vol: &mut Volume<'_>,
+        ino: u32,
+        name: &str,
+        source: &str,
+        directory_death: Option<u32>,
+    ) -> Result<()> {
+        if name.len() > 255 || !self.take_read() {
+            return Ok(());
+        }
+        if let Some(file) = deleted_run(vol, ino, 0x8000)?
+            && directory_death.is_none_or(|end| file.dtime <= end && file.ctime <= i64::from(end))
+        {
             let source = format!("{source}, file inode {ino}, matching size and extent");
             self.names
-                .entry((run.physical, size))
+                .entry((file.run.physical, file.size))
                 .or_default()
                 .push(Hypothesis::new(name, 3, 0.80, &source));
         }
@@ -107,6 +139,7 @@ impl DirectoryNames {
                     *ino,
                     name,
                     &format!("{source}, numbered siblings {first} and {second}"),
+                    None,
                 )?;
             }
         }
@@ -123,19 +156,20 @@ impl DirectoryNames {
         {
             return Ok(());
         }
-        self.reads += 1;
-        let owner = le32(first, DE_INODE)?;
-        let Some((_, dir)) = deleted_run(vol, owner, 0x4000)? else {
-            return Ok(());
-        };
-        if dir.physical != block {
+        if !self.take_read() {
             return Ok(());
         }
-        for offset in 0..dir.length.min(MAX_DIRECTORY_BLOCKS) {
-            if self.reads >= MAX_READS {
+        let owner = le32(first, DE_INODE)?;
+        let Some(dir) = deleted_run(vol, owner, 0x4000)? else {
+            return Ok(());
+        };
+        if dir.run.physical != block {
+            return Ok(());
+        }
+        for offset in Self::directory_offsets(dir.run.length) {
+            if !self.take_read() {
                 break;
             }
-            self.reads += 1;
             let addr = block + offset; // mapping::runs checked the entire physical extent.
             let other;
             let bytes = if offset == 0 {
@@ -165,6 +199,7 @@ impl DirectoryNames {
                     ino,
                     &name,
                     &format!("removed directory inode {owner}, block {addr}"),
+                    Some(dir.dtime),
                 )?;
             }
         }
@@ -181,5 +216,23 @@ impl DirectoryNames {
             return names;
         }
         &[]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_directory_cannot_exhaust_scan() {
+        assert_eq!(
+            DirectoryNames::directory_offsets(u64::MAX).count() as u64,
+            MAX_DIRECTORY_BLOCKS
+        );
+        let mut names = DirectoryNames::default();
+        for _ in 0..MAX_READS {
+            assert!(names.take_read());
+        }
+        assert!(!names.take_read());
+        assert_eq!(names.reads, MAX_READS);
     }
 }

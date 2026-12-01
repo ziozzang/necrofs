@@ -350,3 +350,16 @@ Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.52s
 cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.19s
 ```
+
+## 파일 번호 재사용과 이름 충돌 재검증
+
+실제 rm 고정 이미지의 파일 9개는 삭제된 번호에 크기와 블록이 남지 않았고 9개 모두 저널로 이름과 내용을 확인했다. 번호가 재사용된 시험에서는 충돌하는 두 이름을 근거로 남기고 임시 이름을 유지했다. 첫 시험 준비 과정에서 다음 파일을 만들면서 예전 이름 흔적을 덮어쓴 것을 확인해 대조 파일을 삭제 전에 만들도록 순서를 바로잡았다.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.80s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+87 passed, 0 failed, 0 ignored (all test binaries combined)
+```
