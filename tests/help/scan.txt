@@ -1,4 +1,4 @@
-Check journal candidates for surviving blocks and save a SQLite catalog
+Catalog journal evidence, orphan maps and files inferred from free blocks
 
 Usage: necrofs scan [OPTIONS] --source <SOURCE>
 

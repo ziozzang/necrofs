@@ -100,3 +100,9 @@ Stage 4 tests four S4 crash snapshots, four S6 removed trees and one F1/S8 reuse
 For disk exports, `cargo test --locked --test export` compares an automatically sized filesystem with the independent deletion oracle and checks help snapshots. The readback unit test changes a data byte after writing and requires exit code 1. Run `cargo build && scripts/test_export_loop.sh` as an ordinary user with noninteractive sudo to exercise the block writer. It uses only its own temporary images, checks refusal and source hashes, mounts the completed output read-only for an independent hash check, then detaches its loops.
 
 For the third export review, run `scripts/test_unit_devices.sh` to trace the Rust unit tests and their children for host block-node lookups. The loop export gate also needs strace. It checks fsync, successful BLKFLSBUF on the same output descriptor and the subsequent read-only open. The recovery confidence tests compare manifests from directory, image and private loop exports.
+
+## Stage 5 fixtures
+
+Run `cargo test --test stage5` without privileges. The gates scan and export detached regular images, reusing a source-bound catalog and checking SHA-256 before and after each case. In S2 a new live file occupies part of the deleted NumPy array. The expected damaged ranges come from intersecting the two independently recorded physical maps. S3 commits 57,600 timestamp updates to cycle the journal. S7 alternates synchronous writes to two files, records the original map and digest offline, then deletes the target. Additional cases isolate an ext3 indirect block, a journal-only leaf, a free leaf and an uninitialized bitmap group.
+
+The one-time producer `scripts/make_stage5_fixtures.sh` requires an ordinary user with sudo and an absent output directory. It uses owned temporary loop images only to produce the kernel state. The tests use the committed, compressed fixtures.

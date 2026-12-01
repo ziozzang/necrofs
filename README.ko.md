@@ -14,6 +14,8 @@ necrofs scan --source copy.img --catalog /recovery/case.sqlite --json
 necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /recovery/output
 ```
 
+저널에서 파일을 찾지 못하면 고아 매핑과 미할당 블록의 흔적도 검사한다. 블록 위치로 이름을 붙인 추정 결과는 `files_partial/recovered/`에 저장하며 확신도가 낮다. [복구 엔진](docs/agent/engines.ko.md)
+
 각 파일의 상태·손상 바이트 구간·SHA-256은 `manifest.json`에서 확인한다. 삭제 전에 독립적으로 기록한 해시가 있으면 복구한 내용이 원본과 일치하는지 대조할 수 있다.
 
 ## 새 이미지나 블록 장치로 복구하기

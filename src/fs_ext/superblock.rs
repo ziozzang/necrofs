@@ -13,6 +13,10 @@ pub(crate) struct Superblock {
     pub blocks_per_group: u32,
     pub groups: u64,
     pub descriptor_size: u16,
+    #[serde(skip)]
+    pub reserved_gdt: u16,
+    #[serde(skip)]
+    pub backup_groups: [u32; 2],
     pub inode_size: u16,
     pub inodes: u32,
     pub inodes_per_group: u32,
@@ -183,6 +187,8 @@ impl Superblock {
             blocks_per_group,
             groups,
             descriptor_size,
+            reserved_gdt: le16(b, RESERVED_GDT)?,
+            backup_groups: [le32(b, BACKUP_GROUPS)?, le32(b, BACKUP_GROUPS + 4)?],
             inode_size,
             inodes: le32(b, INODES)?,
             inodes_per_group,

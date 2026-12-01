@@ -108,3 +108,6 @@ pub(crate) fn be32(b: &[u8], off: usize) -> Result<u32> {
 pub(crate) fn be16(b: &[u8], off: usize) -> Result<u16> {
     Ok(u16::from_be_bytes(field(b, off)?))
 }
+
+pub(super) const RESERVED_GDT: usize = 0xce;
+pub(super) const BACKUP_GROUPS: usize = 0x24c;

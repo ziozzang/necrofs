@@ -227,3 +227,40 @@ F1/S8: 9 names, hashes and mtimes match, zero false successes.
 L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
 F4 (DIND) sparse and large file hashes match
 ```
+
+## Stage 5 plan
+
+1. Freeze image-based gates for partial overwrite, expired journal history and a fragmented depth-one extent tree.
+2. Exercise each format correction in SPEC §4.4 before implementing the analyzers.
+3. Scan free orphan maps and unclaimed bitmap ranges after journal recovery.
+4. Keep inferred maps, file boundaries and names visible as lower-confidence evidence in every export.
+5. Run the gates, formatting, Clippy and the full test suite, then record results and limits.
+
+### Stage 5 evidence
+
+The frozen images come from kernel writes on private fixture loops. All recovery commands read detached regular files. Before implementation, S2 already returned the correct damage interval. S3 returned zero candidates. The isolated S7 journal leaf and the ext3 indirect table both yielded zero files matching the original digest. Seven format tests initially failed to build because the analyzer entry point did not exist.
+
+| Gate | Result |
+|---|---|
+| S2 partial overwrite | The replacement overlaps bytes [1892352, 2088960) of the deleted NumPy array. Its journal candidate was PARTIAL with exactly that interval and ok=false. Removing inode history produced the same interval in the carve and zeros throughout the excluded range. |
+| S3 expired history | All four small code files matched their pre-deletion SHA-256, with offset names and no journal candidates or successes. The directory and image manifests agreed. Ordinary and compressed MAT both reported the variable `signal`. |
+| S7 depth-one extent tree | The original 12 MiB file matched its hash across five runs. Removing the home leaf preserved named recovery. Isolating its final journal leaf, then its free on-disk leaf, reproduced the hash twice with MAPPED_ORPHAN and ok=false. |
+| SPEC §4.4 | Individual tests cover both MAT byte orders, small tags, compressed names and disk lengths, MAT 7.3, HDF5 user blocks and all four superblock versions, opaque NumPy dtypes, UTF-8 boundaries and NUL padding. |
+| Additional safety | The surviving ext3 indirect map recovered the original 513-block array. Uninitialized-group scanning excluded backup metadata. A constructed HDF5 user block spanning two 1 KiB Ext blocks exported all expected bytes. Snapshot version 4 and a cached carve mislabeled VERIFIED were both rescanned from the source. |
+
+D26–D28 describe confidence, absolute HDF5 EOF and the S7 leaf selection. The format parsers bound NPY headers to 64 KiB, compressed-name inflation to 4 KiB and text runs to 64 MiB. Inferring adjacency can join unrelated data. The output digest identifies recovered bytes. Original identity requires independent evidence.
+
+The release build scanned an empty 10 GiB sparse ext4 image in 60.79 seconds against a 300-second target, with identical SHA-256 before and after. The timed interval includes source hashing and catalog creation. This measures an empty filesystem on this host.
+
+Final commands and output excerpts follow. The complete Cargo run passed 58 tests with zero failed or ignored. The 13 prior recovery scenarios still matched all 117 original names, digests and modification times. The unit-test syscall trace passed 39 tests without consulting host device nodes. The fixture generator released its private mounts and loops.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+cargo test --locked --no-fail-fast (exit 0)
+S2: exact damaged byte intervals [[1892352, 2088960]] ok=false
+S3: 4/4 small code files match, binary formats match, zero journal rows or ok
+S7: journal inode, isolated journal leaf and free leaf match 5 fragments
+ext3: direct prefix and surviving indirect map match original hash
+scripts/test_unit_devices.sh: test result: ok. 39 passed; 0 failed; 0 ignored
+```

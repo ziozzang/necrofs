@@ -72,7 +72,7 @@ pub(crate) fn save(
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     tx.execute(
-        "INSERT INTO source VALUES(4,?,?,?,?)",
+        "INSERT INTO source VALUES(5,?,?,?,?)",
         params![
             digest,
             dirty,
@@ -135,13 +135,17 @@ pub(crate) fn save(
                 e.ino,
                 e.generation,
                 e.path,
-                r.engine,
+                match e.evidence.engine {
+                    crate::fs_ext::history::Engine::Journal => "journal",
+                    crate::fs_ext::history::Engine::Orphan => "orphan",
+                    crate::fs_ext::history::Engine::Carve => "carve",
+                },
                 e.status,
                 e.uid,
                 e.mtime,
                 e.deleted_at,
                 e.deleted_seq,
-                true,
+                e.evidence.size_exact,
                 r.free_block_ratio,
                 serde_json::to_string(&r.damaged_ranges)?,
                 r.content_sha256,
@@ -190,14 +194,17 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Option<Snapshot>> {
         ));
     }
     match version {
-        1..=3 => return Ok(None), // Recompute confidence from the digest-matched source.
-        4 => (),
+        1..=4 => return Ok(None), // Recompute confidence from the digest-matched source.
+        5 => (),
         _ => return Err(Error::Invalid("unsupported catalog version".into())),
     }
-    let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation")?;
+    let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation,path")?;
     let mut rows = Vec::new();
     for item in q.query_map([], |r| r.get::<_, String>(0))? {
         let c: Candidate = serde_json::from_str(&item?)?;
+        if c.event.status == "VERIFIED" && !c.event.has_verified_provenance() {
+            return Ok(None); // Rebuild a contradictory confidence record from the source.
+        }
         if selected(opts, &c) {
             rows.push(c)
         }
@@ -216,7 +223,7 @@ pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {
         .deleted_at
         .map(i64::from)
         .or_else(|| e.commit_time.and_then(|n| i64::try_from(n).ok()));
-    opts.uid.is_none_or(|uid| uid == e.uid)
+    opts.uid.is_none_or(|uid| Some(uid) == e.uid)
         && opts
             .path_prefix
             .as_ref()

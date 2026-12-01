@@ -29,6 +29,7 @@ pub(crate) struct Version {
     pub ctime: i64,
     pub dtime: u32,
     pub links: u16,
+    #[serde(default)]
     pub flags: u32,
     pub runs: Vec<Run>,
     pub csum_ok: Option<bool>,
@@ -50,15 +51,47 @@ pub(crate) struct Name {
     #[serde(skip)]
     trusted: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Engine {
+    Journal,
+    Orphan,
+    Carve,
+}
+
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub(crate) struct OrphanMap {
+    pub map_block: u64,
+    pub journal_seq: Option<u32>,
+    pub logical_start: u64,
+}
+
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub(crate) struct Evidence {
+    pub engine: Engine,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orphan_map: Option<OrphanMap>,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub flags: Vec<String>,
+    #[serde(default)]
+    pub size_known: bool,
+    #[serde(default)]
+    pub size_exact: bool,
+    #[serde(default)]
+    pub variables: Vec<String>,
+}
+
 #[derive(Serialize, serde::Deserialize, Clone)]
 pub(crate) struct Event {
     #[serde(default)]
     pub attributes: Option<Attributes>,
-    pub ino: u32,
-    pub generation: u32,
+    pub ino: Option<u32>,
+    pub generation: Option<u32>,
     pub size: u64,
-    pub mtime: i64,
-    pub uid: u32,
+    pub mtime: Option<i64>,
+    pub uid: Option<u32>,
     pub deleted_at: Option<u32>,
     pub deleted_seq: Option<u32>,
     pub commit_time: Option<u64>,
@@ -69,8 +102,19 @@ pub(crate) struct Event {
     pub kind: String,
     pub status: String,
     pub trusted: bool,
+    #[serde(flatten)]
+    pub evidence: Evidence,
 }
 impl Event {
+    /// Require a trusted journal identity and deletion interval before checking file bytes.
+    pub(crate) fn has_verified_provenance(&self) -> bool {
+        self.evidence.engine == Engine::Journal
+            && self.trusted
+            && self.ino.is_some()
+            && self.generation.is_some()
+            && self.deleted_seq.is_some()
+            && self.deleted_at.is_some()
+    }
     pub(crate) fn mark_read_error(&mut self) {
         self.trusted = false;
         if self.status != "PARTIAL" {
@@ -390,11 +434,20 @@ fn events(
             && !paths.is_empty();
         out.push(Event {
             attributes: Some(v.attributes.clone()),
-            ino,
-            generation,
-            uid: v.uid,
+            ino: Some(ino),
+            generation: Some(generation),
+            uid: Some(v.uid),
+            evidence: Evidence {
+                engine: Engine::Journal,
+                orphan_map: None,
+                confidence: "EXACT_EXTENT".into(),
+                size_known: true,
+                size_exact: true,
+                flags: Vec::new(),
+                variables: Vec::new(),
+            },
             size: v.size,
-            mtime: v.mtime,
+            mtime: Some(v.mtime),
             deleted_at: death.map(|n| n.dtime),
             deleted_seq: death.map(|n| n.seq),
             commit_time: death.and_then(|n| j.transactions.get(n.order)?.commit_time),
@@ -413,7 +466,11 @@ fn events(
 /// Read historical metadata and resolve candidates without modifying source blocks.
 pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History> {
     let mut vol = Volume::bootstrap(reader, fs)?;
-    let mut journal = jbd2::scan(&mut vol)?;
+    let mut journal = if fs.compat & 4 == 0 && !fs.needs_recovery {
+        Journal::absent()
+    } else {
+        jbd2::scan(&mut vol)?
+    };
     let overlay = journal.overlay(fs.needs_recovery)?;
     let replayed_blocks = overlay.len();
     vol.install(overlay);
@@ -539,7 +596,9 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
         for e in by_deletion.remove(&t.seq).into_iter().flatten() {
             if let Some(reason) = later_allocation_warning(&mut vol, &e.runs, &later)? {
                 e.trusted = false;
-                journal.warnings.push(format!("{reason} {}", e.ino));
+                journal
+                    .warnings
+                    .push(format!("{reason} {}", e.ino.unwrap_or_default()));
             }
         }
         for c in t.copies.iter().filter(|c| c.class == "block_bitmap") {

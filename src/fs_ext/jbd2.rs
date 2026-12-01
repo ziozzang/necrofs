@@ -29,8 +29,10 @@ pub(crate) struct Transaction {
     #[serde(skip)]
     pub next_jblk: u32,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Journal {
+    #[serde(skip)]
+    pub(super) map: Vec<mapping::Run>,
     pub first: u32,
     pub start: u32,
     pub sequence: u32,
@@ -419,6 +421,7 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
         .filter(|(p, _)| !claimed.contains(p))
         .collect();
     Ok(Journal {
+        map: ring.map,
         first,
         start,
         sequence,
@@ -431,6 +434,14 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
 }
 
 impl Journal {
+    /// Empty history for a clean Ext filesystem explicitly formatted without a journal.
+    pub(super) fn absent() -> Self {
+        Self {
+            warnings: vec!["NO_JOURNAL".into()],
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn note_read_error(&mut self) {
         if !self.warnings.iter().any(|w| w == "BAD_RANGES") {
             self.warnings.push("BAD_RANGES".into());
@@ -546,6 +557,7 @@ mod tests {
     #[test]
     fn replay_follows_head_sequence_wrap_and_revokes_only_committed_blocks() -> Result<()> {
         let mut j = Journal {
+            map: vec![],
             first: 1,
             start: 8,
             sequence: u32::MAX,

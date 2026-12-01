@@ -76,6 +76,7 @@ impl Evidence {
             .into_iter()
             .map(|e| r.stream(e, &mut io::sink()))
             .collect::<Result<Vec<_>>>()?;
+        r.discover(&h.journal, &mut rows)?;
         if self.digest()? != digest {
             return Err(Error::Invalid("source changed during scan".into()));
         }
@@ -186,7 +187,11 @@ fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Res
     .join(if flat { Path::new(name) } else { &decoded });
     if !used.insert(p.clone()) {
         let mut suffix = name.to_owned();
-        suffix.push(format!(".inode-{}-{}", c.event.ino, c.event.generation));
+        if let (Some(ino), Some(generation)) = (c.event.ino, c.event.generation) {
+            suffix.push(format!(".inode-{ino}-{generation}"));
+        } else {
+            suffix.push(".inferred");
+        }
         p.set_file_name(suffix);
         if !used.insert(p.clone()) {
             return Err(Error::Invalid("recovered output name collision".into()));
@@ -234,7 +239,11 @@ pub(crate) fn dump(opts: Dump) -> Result<()> {
         );
         // Catalogs written by earlier versions lack exact inode attributes.
         // Recover them from the same source-bound journal version.
-        if view.rows.iter().any(|c| c.event.attributes.is_none()) {
+        if view
+            .rows
+            .iter()
+            .any(|c| c.event.ino.is_some() && c.event.attributes.is_none())
+        {
             let history = history::read(&mut input.reader, &input.fs)?;
             let mut attrs: std::collections::BTreeMap<_, _> = history
                 .events
@@ -242,7 +251,7 @@ pub(crate) fn dump(opts: Dump) -> Result<()> {
                 .map(|e| ((e.ino, e.generation), e.attributes))
                 .collect();
             for c in &mut view.rows {
-                if c.event.attributes.is_none() {
+                if c.event.ino.is_some() && c.event.attributes.is_none() {
                     c.event.attributes = attrs.remove(&(c.event.ino, c.event.generation)).flatten();
                 }
             }
@@ -378,8 +387,11 @@ fn write_directory_file(
             return Err(Error::Invalid("recovered output hash mismatch".into()));
         }
     }
-    let seconds = Duration::from_secs(c.event.mtime.unsigned_abs());
-    let mtime = if c.event.mtime < 0 {
+    let Some(mtime) = c.event.mtime else {
+        return Ok(computed);
+    };
+    let seconds = Duration::from_secs(mtime.unsigned_abs());
+    let mtime = if mtime < 0 {
         UNIX_EPOCH.checked_sub(seconds)
     } else {
         UNIX_EPOCH.checked_add(seconds)

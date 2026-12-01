@@ -198,3 +198,21 @@ pub(super) fn mapped<'a>(
     }
     Ok((map.runs, map.incomplete))
 }
+
+/// Decode a complete exterior extent leaf without trusting an inode or following pointers.
+pub(super) fn orphan_leaf(vol: &mut Volume<'_>, bytes: &[u8]) -> Option<Vec<Run>> {
+    if usize::from(le16(bytes, EH_MAX).ok()?) != bytes.len().checked_sub(EH_BYTES)? / EXTENT_BYTES
+        || le16(bytes, EH_ENTRIES).ok()? == 0
+    {
+        return None;
+    }
+    let mut map = Map {
+        history: None,
+        vol,
+        seen: HashSet::new(),
+        runs: Vec::new(),
+        incomplete: false,
+    };
+    map.extents(bytes, 0, 0, 1u64 << 32).ok()?;
+    Some(map.runs)
+}

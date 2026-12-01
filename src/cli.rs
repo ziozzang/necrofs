@@ -22,7 +22,7 @@ pub(crate) enum Cmd {
     Journal(JournalArgs),
     /// List historical file versions and deletion evidence.
     Timeline(Timeline),
-    /// Check journal candidates for surviving blocks and save a SQLite catalog.
+    /// Catalog journal evidence, orphan maps and files inferred from free blocks.
     Scan(Scan),
     /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),
