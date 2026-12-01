@@ -17,3 +17,48 @@ fn damaged_latest_inode_reuse_and_text_eof_stay_unverified() {
             .success()
     );
 }
+
+#[test]
+fn incomplete_or_stale_content_stays_unverified() {
+    assert!(
+        std::process::Command::new("python3")
+            .args([
+                "tests/export_confidence.py",
+                env!("CARGO_BIN_EXE_necrofs"),
+                "content"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn unexpected_journal_magic_reduces_confidence() {
+    assert!(
+        std::process::Command::new("python3")
+            .args([
+                "tests/export_confidence.py",
+                env!("CARGO_BIN_EXE_necrofs"),
+                "journal"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn a_later_bitmap_must_rule_out_intervening_use() {
+    assert!(
+        std::process::Command::new("python3")
+            .args([
+                "tests/export_confidence.py",
+                env!("CARGO_BIN_EXE_necrofs"),
+                "bitmap"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}

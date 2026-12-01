@@ -179,7 +179,9 @@ impl Ring {
                         }
                         let mut data = self.block(vol, pos)?;
                         if be32(&data, 0)? == J_MAGIC || !claimed.insert(pos) {
-                            return Ok(tx);
+                            return Err(invalid(
+                                "descriptor data slot is a control block or already claimed",
+                            ));
                         }
                         charge_evidence(remaining, data.len())?;
                         let ok = checksummed.then(|| {
@@ -409,6 +411,9 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
         }
     }
     transactions.sort_by_key(|t| t.seq.wrapping_sub(sequence) as i32);
+    if vol.has_read_errors() {
+        warnings.push("BAD_RANGES".into());
+    }
     let unattached = orphans
         .into_iter()
         .filter(|(p, _)| !claimed.contains(p))
@@ -426,6 +431,12 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
 }
 
 impl Journal {
+    pub(crate) fn note_read_error(&mut self) {
+        if !self.warnings.iter().any(|w| w == "BAD_RANGES") {
+            self.warnings.push("BAD_RANGES".into());
+        }
+    }
+
     /// Replay only the contiguous, committed active chain; honor revokes across transactions.
     pub(super) fn overlay(&self, dirty: bool) -> Result<BTreeMap<u64, Vec<u8>>> {
         let mut blocks = BTreeMap::new();

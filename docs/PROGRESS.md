@@ -196,3 +196,21 @@ scripts/test_loop_safety.sh: output guards 20; live refusal 22; LIVE_SOURCE; det
 scripts/test_export_loop.sh: latest_extent_unreadable: ('UNVERIFIED', False, 'files_partial/study/large.npy')
 scripts/test_live_maps.sh: F4 (DIND) sparse and large file hashes match
 ```
+
+## Third export review
+
+Seven incorrect successes on copies of F3 moved to files_partial in directory, image and private loop output. Five successes on a checksummed image with an interrupted descriptor became zero in all three modes. The pre-fix partition guard accepted both a whole-disk holder and a loop using the whole disk. An exact-image-size staging budget was accepted, a small directory budget refused, and the block writer reopened its output without invalidating the block cache. The fake loop unit test issued statx on three host device paths.
+
+The full Cargo suite passed 42 tests with zero failures or ignored tests. All 117 files on the 13 reference images matched their pre-deletion records. The trace of 26 Rust unit tests found zero host block-node lookups. All three private loop gates passed. A valid NPY value changed without any observable allocation or file-format change still passed the structural checks with a different pre-deletion hash. This is the D10/D20 confidence limit.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0)
+cargo test --locked (exit 0)
+unreadable_later_bitmap UNVERIFIED False
+invalid_compressed_checksum UNVERIFIED False files_partial/study/compressed.mat
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+scripts/test_unit_devices.sh (exit 0)
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F4 (DIND) sparse and large file hashes match
+```

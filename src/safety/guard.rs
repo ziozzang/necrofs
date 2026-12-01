@@ -197,12 +197,27 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
+    fn fixture_image(path: &Path) -> Source {
+        let metadata = path.metadata().unwrap();
+        let mut inventory = Inventory::default();
+        inventory.images.insert((metadata.dev(), metadata.ino()));
+        Source {
+            kind: "ImageFile",
+            path: path.into(),
+            metadata,
+            inventory,
+            mount_points: Vec::new(),
+            mounted_rw: false,
+            discard: None,
+        }
+    }
+
     #[test]
     fn dangling_directory_spelling_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         fs::write(&path, []).unwrap();
-        let src = Source::resolve(&path).unwrap();
+        let src = fixture_image(&path);
         let link = dir.path().join("unresolved");
         symlink("missing", &link).unwrap();
         for output in [link.clone(), link.join(""), link.join("child")] {
@@ -218,7 +233,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         fs::write(&path, []).unwrap();
-        let src = Source::resolve(&path).unwrap();
+        let src = fixture_image(&path);
         fs::create_dir(dir.path().join("sub")).unwrap();
         assert!(
             src.assert_not_on_source(&dir.path().join("sub/../new"))
@@ -235,7 +250,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         fs::write(&path, []).unwrap();
-        let mut src = Source::resolve(&path).unwrap();
+        let mut src = fixture_image(&path);
         src.mount_points.push(dir.path().join("mount"));
         let alias = dir.path().join("same");
         symlink(dir.path(), &alias).unwrap();

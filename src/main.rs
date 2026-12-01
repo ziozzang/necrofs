@@ -127,7 +127,10 @@ fn history(path: &std::path::Path, check_survival: bool) -> Result<fs_ext::histo
         }
     }
     if !reader.bad_ranges.is_empty() {
-        history.journal.warnings.push("BAD_RANGES".into())
+        history.journal.note_read_error();
+        for event in &mut history.events {
+            event.mark_read_error();
+        }
     }
     Ok(history)
 }

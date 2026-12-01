@@ -40,19 +40,19 @@ fn sys_id(node: &Path) -> Result<u64> {
 
 // A deleted or namespace-local backing pathname may be unavailable to stat.
 // Query only the kernel identity, never data sectors, on a verified loop node.
-fn loop_status(sys: &Path) -> Result<Option<LoopBacking>> {
+fn loop_status(sys: &Path, dev_root: &Path) -> Result<Option<LoopBacking>> {
     let dev = sys_id(sys)?;
     if libc::major(dev) != 7 {
         return Err(Error::Invalid("expected a loop device".into()));
     }
-    let node = Path::new("/dev").join(
+    let node = dev_root.join(
         sys.file_name()
             .ok_or_else(|| Error::Invalid("missing loop name".into()))?,
     );
     BlockReader::loop_identity(&node, dev)
 }
 
-fn backing_identity(sys: &Path, strict: bool) -> Result<Option<LoopBacking>> {
+fn backing_identity(sys: &Path, dev_root: &Path, strict: bool) -> Result<Option<LoopBacking>> {
     let backing = sys.join("loop/backing_file");
     let name = match fs::read(&backing) {
         Ok(name) => name,
@@ -64,7 +64,7 @@ fn backing_identity(sys: &Path, strict: bool) -> Result<Option<LoopBacking>> {
             )));
         }
     };
-    identify_active_backing(sys, strict, &name, || loop_status(sys))
+    identify_active_backing(sys, strict, &name, || loop_status(sys, dev_root))
 }
 
 fn identify_active_backing(
@@ -107,7 +107,11 @@ fn identify_active_backing(
     )))
 }
 
-fn loop_aliases(root: &Path, strict: bool) -> Result<HashMap<LoopBacking, Vec<u64>>> {
+fn loop_aliases(
+    root: &Path,
+    dev_root: &Path,
+    strict: bool,
+) -> Result<HashMap<LoopBacking, Vec<u64>>> {
     let mut aliases = HashMap::<_, Vec<_>>::new();
     for entry in fs::read_dir(root.join("class/block"))? {
         let entry = entry?;
@@ -120,7 +124,7 @@ fn loop_aliases(root: &Path, strict: bool) -> Result<HashMap<LoopBacking, Vec<u6
             continue;
         }
         let node = entry.path();
-        if let Some(image) = backing_identity(&node, strict)? {
+        if let Some(image) = backing_identity(&node, dev_root, strict)? {
             match sys_id(&node) {
                 Ok(dev) => aliases.entry(image).or_default().push(dev),
                 Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound && !node.try_exists()? => {
@@ -155,8 +159,17 @@ pub(super) fn inventory(
     block: Option<u64>,
     image: Option<Identity>,
 ) -> Result<Inventory> {
+    inventory_at(root, Path::new("/dev"), block, image)
+}
+
+fn inventory_at(
+    root: &Path,
+    dev_root: &Path,
+    block: Option<u64>,
+    image: Option<Identity>,
+) -> Result<Inventory> {
     let mut found = Inventory::default();
-    let aliases = loop_aliases(root, false)?;
+    let aliases = loop_aliases(root, dev_root, false)?;
     let mut work = Vec::new();
     if let Some(dev) = block {
         work.push(LoopBacking::Device(dev));
@@ -180,7 +193,7 @@ pub(super) fn inventory(
         };
         let node = fs::canonicalize(sys_device(root, dev))?;
         let disk = disk_of(&node)?;
-        if let Some(backing) = backing_identity(disk, false)? {
+        if let Some(backing) = backing_identity(disk, dev_root, false)? {
             work.push(backing);
         }
         // A partition can inherit a stack from its disk. Follow the disk's
@@ -237,8 +250,8 @@ impl Inventory {
                 if libc::major(*member) == 7 {
                     let node = fs::canonicalize(sys_device(root, *member))?;
                     let disk = disk_of(&node)?;
-                    if backing_identity(disk, false)?
-                        != backing_identity(disk, true).map_err(|e| {
+                    if backing_identity(disk, Path::new("/dev"), false)?
+                        != backing_identity(disk, Path::new("/dev"), true).map_err(|e| {
                             Error::Output(format!("cannot verify backing store: {e}"))
                         })?
                     {
@@ -269,12 +282,22 @@ impl Inventory {
     // second loop node separately attached to the same bytes.
     pub(super) fn check_destructive_aliases(&self, target: u64) -> Result<()> {
         let root = Path::new("/sys");
-        let visible = loop_aliases(root, false)?;
-        if visible != loop_aliases(root, true)? {
+        let visible = loop_aliases(root, Path::new("/dev"), false)?;
+        if visible != loop_aliases(root, Path::new("/dev"), true)? {
             return Err(Error::Output(
                 "loop backing identities changed or differ across namespaces".into(),
             ));
         }
+        self.check_aliases_at(root, target, visible, &fs::read("/proc/self/mountinfo")?)
+    }
+
+    fn check_aliases_at(
+        &self,
+        root: &Path,
+        target: u64,
+        visible: HashMap<LoopBacking, Vec<u64>>,
+        mountinfo: &[u8],
+    ) -> Result<()> {
         // Only holders in the selected device's own stack participate in its
         // exclusive claim. Another mapping can cover the same underlying sectors.
         let mut stack = HashSet::new();
@@ -287,7 +310,21 @@ impl Inventory {
                 }
             }
         }
+        let mut overlapping = self.devices.clone();
         for dev in &self.devices {
+            let node = fs::canonicalize(sys_device(root, *dev))?;
+            let disk = disk_of(&node)?;
+            if disk != node {
+                overlapping.insert(sys_id(disk)?);
+            }
+        }
+        if !super::mounts::source_mounts(&overlapping, mountinfo)?
+            .1
+            .is_empty()
+        {
+            return Err(Error::Output("target storage is mounted".into()));
+        }
+        for dev in &overlapping {
             for holder in fs::read_dir(sys_device(root, *dev).join("holders"))? {
                 if !stack.contains(&sys_id(&holder?.path())?) {
                     return Err(Error::Output(
@@ -299,7 +336,7 @@ impl Inventory {
         for (backing, nodes) in visible {
             let related = match backing {
                 LoopBacking::Image(dev, ino) => self.images.contains(&(dev, ino)),
-                LoopBacking::Device(dev) => self.devices.contains(&dev),
+                LoopBacking::Device(dev) => overlapping.contains(&dev),
             };
             if related && (nodes.len() != 1 || matches!(backing, LoopBacking::Device(_))) {
                 return Err(Error::Output("shared loop backing store".into()));
@@ -343,13 +380,60 @@ mod tests {
         .unwrap();
         // A mapping may hold the whole disk even when the source is a partition.
         symlink(devices.join("9:0"), disk.join("holders/whole")).unwrap();
-        let part = inventory(root, Some(libc::makedev(8, 4)), None).unwrap();
+        let part =
+            inventory_at(root, &root.join("nodes"), Some(libc::makedev(8, 4)), None).unwrap();
         assert!(part.devices.contains(&libc::makedev(9, 0)));
-        let ids = inventory(root, Some(libc::makedev(9, 0)), None)
+        let ids = inventory_at(root, &root.join("nodes"), Some(libc::makedev(9, 0)), None)
             .unwrap()
             .devices;
         assert!(ids.contains(&libc::makedev(8, 3)));
         assert!(!ids.contains(&libc::makedev(8, 4)));
+    }
+
+    #[test]
+    fn partition_rejects_parent_holder_and_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let disk = root.join("disk");
+        let part = disk.join("part");
+        let dev = libc::makedev(8, 1);
+        for node in [&disk, &part] {
+            fs::create_dir_all(node.join("holders")).unwrap();
+            fs::create_dir(node.join("slaves")).unwrap();
+        }
+        fs::write(disk.join("dev"), "8:0").unwrap();
+        fs::write(part.join("dev"), "8:1").unwrap();
+        fs::write(part.join("partition"), "1").unwrap();
+        fs::create_dir_all(root.join("dev/block")).unwrap();
+        symlink(&part, root.join("dev/block/8:1")).unwrap();
+        symlink(&disk, root.join("dev/block/8:0")).unwrap();
+        let inventory = Inventory {
+            devices: HashSet::from([dev]),
+            ..Default::default()
+        };
+        let sibling = b"1 0 8:2 / /sibling rw - ext4 /dev/mock rw";
+        inventory
+            .check_aliases_at(root, dev, HashMap::new(), sibling)
+            .unwrap();
+        let whole = b"1 0 8:0 / /whole rw - ext4 /dev/mock rw";
+        assert!(matches!(
+            inventory.check_aliases_at(root, dev, HashMap::new(), whole),
+            Err(Error::Output(_))
+        ));
+        let alias = HashMap::from([(
+            LoopBacking::Device(libc::makedev(8, 0)),
+            vec![libc::makedev(7, 1)],
+        )]);
+        let loop_result = inventory.check_aliases_at(root, dev, alias, b"");
+        let holder = disk.join("holders/mapper");
+        fs::create_dir(&holder).unwrap();
+        fs::write(holder.join("dev"), "253:0").unwrap();
+        let holder_result = inventory.check_aliases_at(root, dev, HashMap::new(), b"");
+        assert!(
+            matches!(holder_result, Err(Error::Output(_)))
+                && matches!(loop_result, Err(Error::Output(_))),
+            "holder={holder_result:?} loop={loop_result:?}"
+        );
     }
 
     #[test]
@@ -372,13 +456,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let node = dir.path().join("loop73");
         fs::create_dir_all(node.join("loop")).unwrap();
+        fs::write(node.join("dev"), "7:73").unwrap();
         fs::write(
             node.join("loop/backing_file"),
             dir.path().join("gone").as_os_str().as_encoded_bytes(),
         )
         .unwrap();
         assert!(
-            backing_identity(&node, false)
+            backing_identity(&node, &dir.path().join("nodes"), false)
                 .unwrap_err()
                 .to_string()
                 .contains("loop73")
@@ -391,7 +476,11 @@ mod tests {
         let node = dir.path().join("class/block/loop73");
         fs::create_dir_all(node.parent().unwrap()).unwrap();
         symlink("vanished", &node).unwrap();
-        assert!(loop_aliases(dir.path(), false).unwrap().is_empty());
+        assert!(
+            loop_aliases(dir.path(), dir.path(), false)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -427,7 +516,8 @@ mod tests {
             )
             .unwrap();
         }
-        let found = inventory(root, Some(libc::makedev(9, 0)), None).unwrap();
+        let found =
+            inventory_at(root, &root.join("nodes"), Some(libc::makedev(9, 0)), None).unwrap();
         assert_eq!(
             found.devices,
             HashSet::from([

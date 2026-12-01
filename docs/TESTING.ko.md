@@ -136,3 +136,5 @@ F1~F4에 각각 before.img.zst, deleted.img.zst와 expected.json이 있다. 정�
 4단계는 기존 S1 전체와 tests/fixtures/recovery의 S4 비정상 종료 4종·S6 디렉터리 삭제 4종·F1/S8 재사용 1종을 시험한다. 해당 디렉터리가 없는 사본에서 scripts/make_recovery_fixtures.sh로 생성한다. 일반 권한 시험은 모든 출력 해시·mtime·SQLite 근거·손상 바이트 구간을 대조한다. 오래된 홈 비트맵을 넣는 시험은 활성 저널 리플레이가 있어야 통과한다.
 
 새 디스크 출력은 `cargo test --locked --test export`로 자동 크기 산정, 삭제 전 기록과의 대조, 도움말을 검사한다. 읽기 검증 단위 시험은 이미지 한 바이트를 바꾼 뒤 종료 코드 1을 확인한다. 일반 사용자로 `cargo build && scripts/test_export_loop.sh`를 실행하면 비대화형 sudo로 일회용 이미지와 루프에서만 블록 쓰기를 시험한다. 거부 조건과 원본 해시를 검사하고 복구 장치를 읽기 전용으로 마운트해 해시를 대조한 뒤 연결을 해제한다.
+
+3차 출력 검토의 단위 시험은 `scripts/test_unit_devices.sh`로 실행한다. 시스템 호출을 추적해 자식 프로세스까지 호스트 블록 장치 경로를 조회하는지 확인한다. 루프 출력 시험도 strace를 사용한다. 같은 출력 장치에서 쓰기 동기화와 BLKFLSBUF가 성공한 후 읽기 전용으로 여는 순서를 검사한다. 복구 신뢰도 시험은 디렉터리·이미지·전용 루프 출력에서 읽은 복구 목록을 비교한다.

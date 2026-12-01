@@ -19,36 +19,6 @@ pub(crate) struct Candidate {
     pub damaged_ranges: Vec<[u64; 2]>,
     pub content_sha256: String,
 }
-fn signature(name: &str, first: &[u8], file_size: u64) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("py" | "r" | "sh" | "m" | "txt" | "csv") => {
-            let text = match std::str::from_utf8(first) {
-                Ok(s) => Some(s),
-                Err(e) if (first.len() as u64) < file_size && e.error_len().is_none() => {
-                    std::str::from_utf8(&first[..e.valid_up_to()]).ok()
-                }
-                _ => None,
-            };
-            text.is_some_and(|s| {
-                !s.trim().is_empty()
-                    && s.chars()
-                        .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
-            })
-        }
-        Some("npy") => first.starts_with(b"\x93NUMPY") && matches!(first.get(6), Some(1..=3)),
-        Some("mat") => {
-            (first.starts_with(b"MATLAB 5.0 MAT-file")
-                && matches!(first.get(126..128), Some(b"IM" | b"MI")))
-                || (first.starts_with(b"MATLAB 7.3 MAT-file")
-                    && first.get(512..520) == Some(b"\x89HDF\r\n\x1a\n"))
-        }
-        Some("h5" | "hdf5") => [0, 512, 1024, 2048]
-            .iter()
-            .any(|&i| first.get(i..i + 8) == Some(b"\x89HDF\r\n\x1a\n")),
-        _ => false,
-    }
-}
 pub(crate) struct Recovery<'a>(Volume<'a>);
 impl<'a> Recovery<'a> {
     /// Apply the active metadata overlay before checking any allocation or reading output bytes.
@@ -95,7 +65,8 @@ impl<'a> Recovery<'a> {
                 .ok_or_else(|| invalid("candidate map overflow"))?;
         }
         let mut hash = Sha256::new();
-        let mut first = Vec::new();
+        let mut content = super::content::ContentCheck::new(&event.name);
+        let mut initialized = 0u64;
         let mut nonzero = false;
         let mut free = 0u64;
         let mut mapped = 0u64;
@@ -124,12 +95,11 @@ impl<'a> Recovery<'a> {
                 }
                 if !r.unwritten {
                     data = Some(vol.block(block)?);
+                    initialized += 1;
                 }
             }
             let chunk = &data.as_deref().unwrap_or(&zeros)[..count];
-            if logical == 0 {
-                first.extend_from_slice(chunk)
-            }
+            content.feed(chunk);
             nonzero |= chunk.iter().any(|b| *b != 0);
             hash.update(chunk);
             out.write_all(chunk)?;
@@ -140,7 +110,7 @@ impl<'a> Recovery<'a> {
             "UNVERIFIED"
         } else if !nonzero {
             "TRIMMED_SUSPECT"
-        } else if event.trusted && mapped > 0 && signature(&event.name, &first, event.size) {
+        } else if event.trusted && initialized == event.size.div_ceil(bs) && content.matches() {
             "VERIFIED"
         } else {
             "UNVERIFIED"

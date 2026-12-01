@@ -70,6 +70,15 @@ pub(crate) struct Event {
     pub status: String,
     pub trusted: bool,
 }
+impl Event {
+    pub(crate) fn mark_read_error(&mut self) {
+        self.trusted = false;
+        if self.status != "PARTIAL" {
+            self.status = "UNVERIFIED".into();
+        }
+    }
+}
+
 pub(crate) struct History {
     pub replayed_blocks: usize,
     pub journal: Journal,
@@ -281,7 +290,10 @@ fn events(
         w.starts_with("INVALID_TRANSACTION ")
             || matches!(
                 w.as_str(),
-                "JOURNAL_LOCATION_INFERRED" | "UNSUPPORTED_JOURNAL_COMPAT" | "FAST_COMMIT"
+                "BAD_RANGES"
+                    | "JOURNAL_LOCATION_INFERRED"
+                    | "UNSUPPORTED_JOURNAL_COMPAT"
+                    | "FAST_COMMIT"
             )
     });
     for ((ino, generation), vs) in groups {
@@ -303,10 +315,9 @@ fn events(
         if latest.size == 0 {
             continue;
         }
-        let death = vs
-            .iter()
-            .copied()
-            .find(|n| n.order >= latest.order && n.links == 0 && n.dtime != 0 && n.trusted);
+        let death = vs.iter().copied().find(|n| {
+            n.order >= latest.order && n.links == 0 && n.size == 0 && n.dtime != 0 && n.trusted
+        });
         let end = death.map_or(latest.order, |n| n.order);
         // Keep the latest partial map. When every extent is lost, an older
         // mapped copy can still provide bytes, but cannot establish success.
@@ -357,7 +368,14 @@ fn events(
             let at = orders.partition_point(|&order| order < latest.order);
             orders.get(at).is_some_and(|&order| order <= end)
         });
-        let trusted = !table_uncertain
+        let orphan_interval = vs.iter().any(|n| {
+            n.order >= latest.order
+                && n.order <= end
+                && n.links == 0
+                && (n.dtime == 0 || n.size != 0 || !n.trusted)
+        });
+        let trusted = !orphan_interval
+            && !table_uncertain
             && reliable_journal
             && latest.trusted
             && !latest.runs.is_empty()
@@ -491,6 +509,7 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
             }
         }
     }
+    journal.warnings.append(&mut warnings);
     let mut events = events(
         &mut vol,
         &journal,
@@ -508,28 +527,33 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
             by_deletion.entry(seq).or_default().push(e);
         }
     }
-    let mut later = BTreeMap::<u64, Vec<u8>>::new();
+    let mut later = BTreeMap::new();
     for t in journal.transactions.iter().rev().filter(|t| t.committed) {
         for e in by_deletion.remove(&t.seq).into_iter().flatten() {
-            if reused_after_deletion(&mut vol, &e.runs, &later)? {
+            if let Some(reason) = later_allocation_warning(&mut vol, &e.runs, &later)? {
                 e.trusted = false;
-                journal
-                    .warnings
-                    .push(format!("POST_DELETION_ALLOCATION {}", e.ino));
+                journal.warnings.push(format!("{reason} {}", e.ino));
             }
         }
-        for c in t
-            .copies
-            .iter()
-            .filter(|c| c.class == "block_bitmap" && c.csum_ok != Some(false))
-        {
-            let bits = later
+        for c in t.copies.iter().filter(|c| c.class == "block_bitmap") {
+            if c.csum_ok == Some(false) {
+                later.insert(c.fs_block, LaterAllocations::Unreadable);
+            } else if let LaterAllocations::Seen(bits) = later
                 .entry(c.fs_block)
-                .or_insert_with(|| vec![0; c.bytes.len()]);
-            for (seen, current) in bits.iter_mut().zip(&c.bytes) {
-                *seen |= current
+                .or_insert_with(|| LaterAllocations::Seen(vec![0; c.bytes.len()]))
+            {
+                for (seen, current) in bits.iter_mut().zip(&c.bytes) {
+                    *seen |= current;
+                }
             }
         }
+    }
+    // A read can fail during the ring scan, inode lookup or later bitmap checks.
+    if vol.has_read_errors() {
+        for event in &mut events {
+            event.mark_read_error();
+        }
+        journal.note_read_error();
     }
     Ok(History {
         replayed_blocks,
@@ -540,13 +564,18 @@ pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History>
     })
 }
 
-fn reused_after_deletion(
+enum LaterAllocations {
+    Unreadable,
+    Seen(Vec<u8>),
+}
+
+fn later_allocation_warning(
     vol: &mut Volume<'_>,
     runs: &[Run],
-    later: &BTreeMap<u64, Vec<u8>>,
-) -> Result<bool> {
+    later: &BTreeMap<u64, LaterAllocations>,
+) -> Result<Option<&'static str>> {
     if later.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     for run in runs {
         for block in run.physical..run.physical + run.length {
@@ -556,16 +585,20 @@ fn reused_after_deletion(
             let per = u64::from(vol.fs.blocks_per_group);
             let bitmap = vol.group(index / per)?.block_bitmap;
             let bit = index % per;
-            if later
-                .get(&bitmap)
-                .and_then(|b| b.get((bit / 8) as usize))
-                .is_some_and(|v| v & (1 << (bit % 8)) != 0)
-            {
-                return Ok(true);
+            match later.get(&bitmap) {
+                Some(LaterAllocations::Unreadable) => return Ok(Some("LATER_BITMAP_CHECKSUM")),
+                Some(LaterAllocations::Seen(bits))
+                    if bits
+                        .get((bit / 8) as usize)
+                        .is_some_and(|v| v & (1 << (bit % 8)) != 0) =>
+                {
+                    return Ok(Some("POST_DELETION_ALLOCATION"));
+                }
+                _ => (),
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -574,6 +607,41 @@ thread_local! { static PATH_VISITS: std::cell::Cell<usize> = const { std::cell::
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bad_journal_sector_invalidates_history() {
+        use crate::safety::reader::BadRange;
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let image = dir.path().join("source.img");
+        assert!(
+            std::process::Command::new("zstd")
+                .args(["-qd", "tests/fixtures/images/F3/deleted.img.zst", "-o"])
+                .arg(&image)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut reader = BlockReader::open(&image, &image.metadata().unwrap()).unwrap();
+        let fs = Superblock::read(&mut reader).unwrap();
+        let slot = std::process::Command::new("/usr/sbin/debugfs")
+            .args(["-R", "bmap <8> 12"])
+            .arg(&image)
+            .output()
+            .unwrap();
+        let block = std::str::from_utf8(&slot.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap();
+        reader.bad_ranges.push(BadRange {
+            offset: block * u64::from(fs.block_size),
+            length: 512,
+        });
+        let history = read(&mut reader, &fs).unwrap();
+        assert!(!history.events.is_empty());
+        assert!(history.events.iter().all(|e| !e.trusted));
+        assert!(history.journal.warnings.iter().any(|w| w == "BAD_RANGES"));
+    }
+
     #[test]
     fn shared_directory_ancestry_is_searched_once() {
         let mut names = Vec::new();

@@ -55,12 +55,19 @@ impl Evidence {
         &mut self,
         opts: &Scan,
         dry_run: bool,
-        prepare: impl Fn(&mut dyn Iterator<Item = &Candidate>) -> Result<T>,
+        prepare: impl Fn(
+            &mut dyn Iterator<Item = &Candidate>,
+            &[String],
+            Option<(&history::History, &[Candidate])>,
+        ) -> Result<T>,
     ) -> Result<(String, Snapshot, T)> {
         let digest = self.digest()?;
         let existing = opts.catalog.try_exists()?;
-        if existing && let Some(view) = catalog::load(opts, &digest)? {
-            let plan = prepare(&mut view.rows.iter())?;
+        if existing
+            && self.reader.bad_ranges.is_empty()
+            && let Some(view) = catalog::load(opts, &digest)?
+        {
+            let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
             return Ok((digest, view, plan));
         }
         let mut h = history::read(&mut self.reader, &self.fs)?;
@@ -73,16 +80,24 @@ impl Evidence {
             return Err(Error::Invalid("source changed during scan".into()));
         }
         if !self.reader.bad_ranges.is_empty() {
-            h.journal.warnings.push("BAD_RANGES".into());
+            h.journal.note_read_error();
+            for row in &mut rows {
+                row.event.mark_read_error();
+            }
         }
-        let plan = prepare(&mut rows.iter().filter(|c| catalog::selected(opts, c)))?;
+        let plan = prepare(
+            &mut rows.iter().filter(|c| catalog::selected(opts, c)),
+            &h.journal.warnings,
+            (!existing).then_some((&h, rows.as_slice())),
+        )?;
         self.source.guard_catalog(&opts.catalog)?;
         if !existing
             && !dry_run
             && !catalog::save(&opts.catalog, &digest, self.fs.needs_recovery, &h, &rows)?
+            && self.reader.bad_ranges.is_empty()
             && let Some(view) = catalog::load(opts, &digest)?
         {
-            let plan = prepare(&mut view.rows.iter())?;
+            let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
             return Ok((digest, view, plan));
         }
         rows.retain(|c| catalog::selected(opts, c));
@@ -104,7 +119,7 @@ pub(crate) fn scan(opts: Scan) -> Result<()> {
     let source = Source::resolve(&opts.source)?;
     source.guard_catalog(&opts.catalog)?;
     let mut input = Evidence::open(source)?;
-    let (digest, view, ()) = input.inventory(&opts, false, |_| Ok(()))?;
+    let (digest, view, ()) = input.inventory(&opts, false, |_, _, _| Ok(()))?;
     let verified = view
         .rows
         .iter()
@@ -187,9 +202,14 @@ pub(crate) fn dump(opts: Dump) -> Result<()> {
     source.guard_catalog(&opts.scan.catalog)?;
     let destination = Destination::check(&opts, &source)?;
     let mut input = Evidence::open(source)?;
-    let (digest, mut view, plan) = input.inventory(&opts.scan, opts.dry_run, |rows| {
-        destination.plan(&opts, rows)
-    })?;
+    let (digest, mut view, plan) =
+        input.inventory(&opts.scan, opts.dry_run, |rows, warnings, pending| {
+            let catalog_bytes = pending
+                .map(|(h, all)| catalog::estimated_bytes(h, all))
+                .transpose()?
+                .unwrap_or(0);
+            destination.plan(&opts, rows, warnings, catalog_bytes)
+        })?;
     if opts.dry_run {
         return if opts.scan.json {
             crate::json(&plan)
@@ -286,6 +306,11 @@ pub(crate) fn dump(opts: Dump) -> Result<()> {
     writeln!(file)?;
     if input.digest()? != digest {
         return Err(Error::Invalid("source changed during dump".into()));
+    }
+    if !input.reader.bad_ranges.is_empty() && manifest.iter().any(|row| row["ok"] == true) {
+        return Err(Error::Invalid(
+            "read errors during dump invalidate verified files".into(),
+        ));
     }
     if let Some(formatter) = formatter {
         let mut expected = export::manifest_files(&manifest)?;

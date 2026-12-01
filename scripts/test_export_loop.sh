@@ -54,7 +54,22 @@ refuse sudo -n "$bin" dump --source "$image" --catalog "$work/unused" --target-k
 [[ $(sha256sum "$image") == "$before" ]]
 dump --dry-run
 [[ $(sha256sum "$image") == "$before" && ! -e $work/catalog ]]
-dump --agent "${confirm[@]}" > "$work/report.json"
+# Trace the cache invalidation on our claimed output fd before independent readback.
+our_loop
+touch "$work/cache.trace"
+sudo -n strace -y -e trace=fsync,ioctl,openat -o "$work/cache.trace" "$bin" dump \
+    --source "$work/source" --catalog "$work/catalog" --target-kind block --target "$loop" \
+    --agent "${confirm[@]}" > "$work/report.json"
+python3 - "$work/cache.trace" "$loop" <<'PYTEST'
+import sys
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text().splitlines()
+fd = "<" + sys.argv[2] + ">"
+sync = next(i for i, line in enumerate(lines) if line.startswith("fsync(") and fd in line and line.endswith("= 0"))
+flush = next((i for i, line in enumerate(lines) if i > sync and fd in line and "BLKFLSBUF" in line and line.endswith("= 0")), None)
+assert flush is not None, "no successful BLKFLSBUF after fsync on the output loop"
+assert any('"' + sys.argv[2] + '"' in line and "O_RDONLY" in line for line in lines[flush+1:])
+PYTEST
 mount_image ro,noload
 our_mount
 sudo -n /usr/bin/python3 -I - "$mnt" <<'PY'
@@ -79,14 +94,24 @@ unmount_image
 detach_image
 [[ $(sha256sum "$work/source") == "$source_hash" ]]
 # Verify the confidence flags in the filesystem written to a disposable block target.
-python3 "$ROOT/tests/confidence.py" --fixture "$work/uncertain"
-attach_image
-our_loop
-sudo -n "$bin" dump --source "$work/uncertain" --catalog "$work/uncertain.db" \
-    --target-kind block --target "$loop" --i-understand-this-erases "$loop"
-mount_image ro,noload
-our_mount
-sudo -n cat "$mnt/manifest.json" | python3 "$ROOT/tests/confidence.py" --manifest
-unmount_image
-detach_image
+check_confidence() {
+    local test=$1 label=$2 mode=$3
+    local source="$work/$label"
+    python3 "$ROOT/tests/$test.py" "--${mode}fixture" "$source"
+    local hash
+    hash=$(sha256sum "$source")
+    attach_image
+    our_loop
+    sudo -n "$bin" dump --source "$source" --catalog "$source.db" \
+        --target-kind block --target "$loop" --i-understand-this-erases "$loop"
+    mount_image ro,noload
+    our_mount
+    sudo -n cat "$mnt/manifest.json" | python3 "$ROOT/tests/$test.py" "--${mode}manifest"
+    unmount_image
+    detach_image
+    [[ $(sha256sum "$source") == "$hash" ]]
+}
+check_confidence confidence uncertain ""
+check_confidence export_confidence stale ""
+check_confidence export_confidence interrupted magic-
 echo "PASS: 9 file hashes, missing/mismatched confirmation, insufficient capacity, source overlap, shared and nested loop backing, mounted refusal, detached."

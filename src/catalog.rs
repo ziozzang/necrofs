@@ -25,6 +25,35 @@ fn parent(p: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+/// Estimate space for a new catalog, including unselected evidence, indexes and SQLite pages.
+pub(crate) fn estimated_bytes(h: &History, rows: &[Candidate]) -> Result<u64> {
+    let overflow = || Error::Output("catalog capacity estimate overflow".into());
+    let mut total = 64 * 1024u64;
+    // Allow for duplicated candidate columns, page splits and overflow pages.
+    let mut reserve = |bytes: usize| -> Result<()> {
+        let n = (bytes as u64)
+            .checked_add(256)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(overflow)?;
+        total = total.checked_add(n).ok_or_else(overflow)?;
+        Ok(())
+    };
+    reserve(serde_json::to_vec(&h.journal.warnings)?.len())?;
+    for _ in &h.journal.transactions {
+        reserve(128)?;
+    }
+    for version in &h.versions {
+        reserve(serde_json::to_vec(version)?.len())?;
+    }
+    for name in &h.names {
+        reserve(name.name.len())?;
+    }
+    for row in rows {
+        reserve(serde_json::to_vec(row)?.len())?;
+    }
+    Ok(total)
+}
+
 /// Store the complete candidate inventory and journal evidence in a transaction.
 pub(crate) fn save(
     path: &Path,
@@ -43,7 +72,7 @@ pub(crate) fn save(
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     tx.execute(
-        "INSERT INTO source VALUES(2,?,?,?,?)",
+        "INSERT INTO source VALUES(3,?,?,?,?)",
         params![
             digest,
             dirty,
@@ -161,8 +190,8 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Option<Snapshot>> {
         ));
     }
     match version {
-        1 => return Ok(None), // Recompute confidence from the digest-matched source.
-        2 => (),
+        1 | 2 => return Ok(None), // Recompute confidence from the digest-matched source.
+        3 => (),
         _ => return Err(Error::Invalid("unsupported catalog version".into())),
     }
     let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation")?;

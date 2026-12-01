@@ -195,3 +195,21 @@ scripts/test_loop_safety.sh: output guards 20; live refusal 22; LIVE_SOURCE; det
 scripts/test_export_loop.sh: latest_extent_unreadable: ('UNVERIFIED', False, 'files_partial/study/large.npy')
 scripts/test_live_maps.sh: F4 (DIND) sparse and large file hashes match
 ```
+
+## 3차 출력 검토
+
+F3 이미지 사본에서 성공으로 잘못 보고되던 7개 파일이 디렉터리·이미지·전용 루프 출력 모두에서 files_partial로 분류됐다. 별도 이미지에서 저널 기록이 중단되자 5개였던 성공 표시가 세 출력 모두 0개가 됐다. 수정 전 파티션 검사는 전체 디스크의 다른 매핑과 루프 사용을 모두 허용했다. 이미지 크기만큼만 여유가 있어도 허용했고 작은 디렉터리 출력은 거부했다. 블록 장치 출력은 캐시 비우기 없이 재검증했다. 모의 루프 단위 시험은 호스트 장치 경로 3개를 조회했다.
+
+전체 Cargo 시험 42개 통과, 실패·건너뜀 0개. 원본 정답이 있는 13개 이미지의 117개 파일은 삭제 전 기록과 일치했다. Rust 단위 시험 26개의 시스템 호출 추적에서 호스트 블록 장치 경로 조회는 0건이었다. 전용 루프 시험 3종도 통과했다. 별도 한계 시험에서 NPY의 유효한 숫자만 바꾸고 할당·형식 기록을 유지하면 삭제 전 해시가 달라도 성공 판정이 유지됐다. D10·D20에 이 한계를 기록했다.
+
+```text
+cargo fmt --check (종료 0)
+cargo clippy --locked --all-targets -- -D warnings (종료 0)
+cargo test --locked (종료 0)
+unreadable_later_bitmap UNVERIFIED False
+invalid_compressed_checksum UNVERIFIED False files_partial/study/compressed.mat
+F1/S8: 9 names, hashes and mtimes match, zero false successes.
+scripts/test_unit_devices.sh (종료 0)
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+F4 (DIND) sparse and large file hashes match
+```

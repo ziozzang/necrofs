@@ -136,30 +136,73 @@ impl Destination {
         &self,
         opts: &Dump,
         rows: &mut dyn Iterator<Item = &Candidate>,
+        warnings: &[String],
+        catalog_bytes: u64,
+    ) -> Result<Plan<'_>> {
+        let mut shared_catalog = catalog_bytes;
+        if catalog_bytes != 0 {
+            let catalog = std::path::absolute(&opts.scan.catalog)?;
+            let parent = catalog
+                .parent()
+                .ok_or_else(|| Error::Output("missing catalog parent".into()))?;
+            if fs::metadata(parent)?.dev() != self.parent_handle.metadata()?.dev() {
+                ensure_space(available_bytes(parent)?, catalog_bytes)?;
+                shared_catalog = 0;
+            }
+        }
+        self.plan_with_space(
+            opts,
+            rows,
+            warnings,
+            shared_catalog,
+            available_bytes(&self.parent)?,
+        )
+    }
+
+    fn plan_with_space(
+        &self,
+        opts: &Dump,
+        rows: &mut dyn Iterator<Item = &Candidate>,
+        warnings: &[String],
+        catalog_bytes: u64,
+        available: u64,
     ) -> Result<Plan<'_>> {
         let overflow = || Error::Output("capacity estimate overflow".into());
-        let mut total = 16 * MIB;
+        let disk = opts.target_kind != TargetKind::Directory;
+        // Fixed files, their containing directory, log and pretty-printed warnings.
+        let mut sidecars = (serde_json::to_vec_pretty(warnings)?.len() as u64)
+            .checked_mul(3)
+            .and_then(|n| n.checked_add(16_384))
+            .ok_or_else(overflow)?;
+        let mut data = 0u64;
         let mut files = 0;
         for c in rows {
             files += 1;
             let levels = c.event.path.split('/').count() as u64;
-            // Budget inode tables, directory/data rounding, the manifest and recovery log.
             let record = serde_json::to_vec_pretty(c)?.len() as u64;
-            let overhead = levels
-                .checked_mul(16_384)
-                .and_then(|n| n.checked_add(record.checked_mul(2)?))
+            sidecars = record
+                .checked_mul(3)
+                .and_then(|n| n.checked_add(4096))
+                .and_then(|n| n.checked_add(sidecars))
                 .ok_or_else(overflow)?;
-            total = total
-                .checked_add(c.event.size)
-                .and_then(|n| n.checked_add(overhead))
+            data = levels
+                .checked_mul(16_384)
+                .and_then(|n| n.checked_add(c.event.size))
+                .and_then(|n| n.checked_add(data))
                 .ok_or_else(overflow)?;
         }
-        let required = total
-            .checked_add(total / 4)
-            .and_then(|n| n.checked_next_multiple_of(MIB))
-            .ok_or_else(overflow)?;
+        let tree = data.checked_add(sidecars).ok_or_else(overflow)?;
+        let required = if disk {
+            let total = tree.checked_add(16 * MIB).ok_or_else(overflow)?;
+            total
+                .checked_add(total / 4)
+                .and_then(|n| n.checked_next_multiple_of(MIB))
+                .ok_or_else(overflow)?
+        } else {
+            tree
+        };
         let size = opts.size.unwrap_or(required);
-        if size < required || !size.is_multiple_of(4096) {
+        if disk && (size < required || !size.is_multiple_of(4096)) {
             return Err(Error::Output(format!(
                 "need at least {required} bytes and a multiple of 4096"
             )));
@@ -172,12 +215,11 @@ impl Destination {
                 )));
             }
         }
-        let available = available_bytes(&self.parent)?;
-        if size > available {
-            return Err(Error::Output(format!(
-                "staging filesystem has {available} bytes available, need {size}"
-            )));
-        }
+        let staging = size
+            .checked_add(if disk { sidecars } else { 0 })
+            .and_then(|n| n.checked_add(catalog_bytes))
+            .ok_or_else(overflow)?;
+        ensure_space(available, staging)?;
         Ok(Plan {
             target: &self.path,
             files,
@@ -265,6 +307,21 @@ impl Destination {
                 return Err(Error::Invalid("incomplete filesystem transfer".into()));
             }
             device.sync_all()?;
+            // SAFETY: BLKFLSBUF has no pointer argument. This exclusive descriptor
+            // still identifies the checked output device, never the source.
+            if unsafe {
+                libc::ioctl(
+                    device.as_raw_fd(),
+                    linux_raw_sys::ioctl::BLKFLSBUF.into(),
+                    0,
+                )
+            } < 0
+            {
+                return Err(Error::Invalid(format!(
+                    "cannot invalidate block target cache before readback: {}",
+                    io::Error::last_os_error()
+                )));
+            }
             verify(&current.path, &meta, files)?;
         } else {
             src.assert_not_on_source(&self.path)?;
@@ -368,6 +425,15 @@ fn verify(path: &Path, meta: &fs::Metadata, files: &Expected) -> Result<()> {
     Ok(())
 }
 
+fn ensure_space(available: u64, required: u64) -> Result<()> {
+    if required > available {
+        return Err(Error::Output(format!(
+            "staging filesystem has {available} bytes available, need {required}"
+        )));
+    }
+    Ok(())
+}
+
 fn available_bytes(parent: &Path) -> Result<u64> {
     let directory = File::open(parent)?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -385,6 +451,60 @@ fn available_bytes(parent: &Path) -> Result<u64> {
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
+
+    fn plan_empty(kind: &str, available: u64, catalog_bytes: u64) -> Result<u64> {
+        use crate::cli::{Cli, Cmd};
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = Destination {
+            path: dir.path().join("out"),
+            parent: dir.path().into(),
+            parent_handle: File::open(dir.path()).unwrap(),
+            block: None,
+            mkfs_args: Vec::new(),
+        };
+        let Cmd::Dump(opts) = Cli::parse_from([
+            "necrofs",
+            "dump",
+            "--source",
+            "input",
+            "--catalog",
+            "db",
+            "--target",
+            "out",
+            "--target-kind",
+            kind,
+        ])
+        .command
+        else {
+            unreachable!()
+        };
+        dest.plan_with_space(
+            &opts,
+            &mut std::iter::empty(),
+            &[],
+            catalog_bytes,
+            available,
+        )
+        .map(|p| p.size_bytes)
+    }
+    #[test]
+    fn image_needs_room_for_staging_files() {
+        let image = plan_empty("image", u64::MAX, 0).unwrap();
+        assert!(plan_empty("image", image + MIB, 0).is_ok());
+        assert!(matches!(
+            plan_empty("image", image + MIB, MIB),
+            Err(Error::Output(_))
+        ));
+        assert!(matches!(
+            plan_empty("image", image, 0),
+            Err(Error::Output(_))
+        ));
+    }
+    #[test]
+    fn directory_needs_no_minimum_image() {
+        assert!(plan_empty("directory", MIB, 0).is_ok());
+    }
 
     #[test]
     fn readback_detects_a_changed_byte_after_formatting() {

@@ -1,4 +1,5 @@
 pub(crate) mod attributes;
+mod content;
 mod dirent;
 pub(crate) use dirent::escaped;
 pub(crate) mod history;
