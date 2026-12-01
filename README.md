@@ -26,3 +26,7 @@ necrofs dump --source copy.img --target restored.img --target-kind image
 ```
 
 The new ext4 filesystem holds the selected recovered files, their metadata and the manifest. Its automatic size follows the recovered data, so a lightly used source can fit on a smaller destination. Use e2fsprogs with tar-enabled `mke2fs` and `debugfs` (tested with 1.47.2). Every file is read back and checked. For an unmounted block target, review the dry run and repeat the exact device path in the erase confirmation. [Block example and working space](docs/agent/workflow.md)
+
+## Agent workflow
+
+Run `necrofs agent-guide` for the embedded manual or `necrofs --agent plan --source copy.img --target restored` for a read-only plan with executable argument arrays. In agent mode, each stdout line is a JSON event. Read the final result and check each recovered file in the manifest. List candidates without creating output with `necrofs filter --source copy.img --filter status:partial`.

@@ -1,0 +1,30 @@
+---
+source: tests/export.rs
+---
+Print a JSON Schema for a report or protocol message
+
+Usage: necrofs schema [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Prints a draft 2020-12 JSON Schema. Input is the report or protocol name. No filesystem access is needed.
+
+Examples
+  necrofs schema event
+  necrofs schema manifest
+  necrofs schema plugin-request
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide outputs.

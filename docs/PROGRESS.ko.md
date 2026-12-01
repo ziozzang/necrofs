@@ -291,3 +291,46 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 tests/stage6_block.sh (exit 0)
 11 candidates written to /dev/loop0
 ```
+
+## 7단계
+
+main 93f9d15에서 설계 §§6.3, 6.10, 7.7을 검증했다. 삭제 사건을 저널 순서로 표시하며 scan·filter·dump가 같은 선택 조건을 사용한다. 영어·한국어 안내서를 내장했고, 에이전트는 plan으로 실행 인자를 얻고 마지막 result에서 성공·오류와 다음 행동을 읽는다.
+
+| 항목 | 실측 |
+|---|---|
+| 거짓 성공 | 17개 이미지에서 후보 141개를 출력했다. 성공으로 표시한 118개의 복구 경로와 삭제 전 SHA-256이 모두 일치했다. 거짓 성공 0개 |
+| S1 / S4 / S6 | F1~F4에서 각 시나리오별 경로·해시 36/36개 일치. S4는 메모리에서 저널을 적용 |
+| S2 | 부분 복구. 손상 구간 [1892352, 2088960)바이트가 정답과 일치 |
+| S3 | 작은 코드 4/4개 내용 일치. 원래 파일명은 코드 0/4개, 전체 0/9개. 원래 이름 9개는 이미지 전체에서도 바이트열로 찾을 수 없었음 |
+| S5 / S7 / S8 | 덮어쓰기 전 코드 1개 일치. 12 MiB 파일의 5개 조각을 합친 해시 일치. 파일 번호를 재사용한 현재 세대를 제외하고 삭제 파일 9/9개 일치 |
+| 원본 불변 | 고정 이미지 17/17개, 이름 비교용 사본 2개와 성능 이미지의 전후 해시 일치. 명령 8개의 시스템 호출을 추적해 원본을 연 7회 모두 읽기 전용임을 확인. doctor는 권한·메타데이터만 조회 |
+| 성능 | 10 GiB 스파스 이미지(실제 할당 73,678,848바이트)를 새 카탈로그로 스캔하는 데 24.91초. 원본 해시 2회와 빈 공간 검사·카탈로그 저장 포함. 시험 코드 1개 해시 일치, 경고 0개. OS 파일 캐시는 비우지 않음 |
+| 추가 이름 단서 | 별도 이미지에서 스크립트 2개를 비교. 해시 목록이 없으면 원래 이름 0/2개, 있으면 2/2개. 내용의 복구 상태는 두 경우 모두 추정으로 유지 |
+| 에이전트 | S1에서 계획이 만든 명령을 셸 없이 차례로 실행해 경로·해시 9/9개 일치. 도움말 13개, 두 언어 안내서의 명령 예제, 종료·상태·이벤트 코드 설명을 검사. 실제 결과·예제로 JSON 스키마 7종 검증 |
+
+재현 명령은 TESTING.ko.md, 지표와 한계는 RESULT.md에 기록했다.
+
+명령 출력 끝부분. 전체 테스트 78개 통과, 실패·무시 0개.
+
+```text
+cargo fmt --check: exit 0 (no output)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+```
+
+## 7단계 교차 리뷰 재검증
+
+고정 이미지 17개에서 출력 141개를 검사했다. 성공으로 표시한 118개는 모두 원래 경로와 독립적으로 계산한 해시가 맞았고 나머지 23개에는 성공 표시가 없었다. 초기 시험에서 모든 이전 판에 미검증 상태를 요구했더니 전체가 손상된 4개에서 실패했다. 최종 시험은 온전히 남은 이전 스크립트와 전체가 손상된 이전 판의 상태·손상 구간을 따로 확인한다. Windows 줄바꿈 이름 단서는 카탈로그 형식 변경 전의 실행 파일에서 기존 기록 재검사가 실패했고, 10판에서는 이전 기록을 다시 스캔한다.
+
+임시 이미지와 마운트하지 않은 전용 loop로 원본 겹침, 부족한 용량, 덮어쓰기 승인, 기록 후 재읽기와 해시 불일치 거부를 확인했다. 보고서 규격 7종을 확인했고 10 GiB 성능 시험 두 종류 모두 가상 메모리 512 MiB 제한에서 통과했다. 측정값은 RESULT.md에 적었다.
+
+```text
+cargo fmt --check  (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 08s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+81 passed, 0 failed, 0 ignored (all test binaries combined)
+```

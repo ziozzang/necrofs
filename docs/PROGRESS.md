@@ -345,3 +345,52 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 tests/stage6_block.sh (exit 0)
 11 candidates written to /dev/loop0
 ```
+
+## Stage 7 plan
+
+Exercise the timeline, add shared selection expressions and a read-only filter view.
+Embed the workflow and expose a machine-readable plan, diagnostics, schemas and final events.
+Compare every success against independent image oracles and time an uncached catalog scan on a 10 GiB sparse filesystem.
+
+### Stage 7 acceptance
+
+From main 93f9d15, exercised §§6.3, 6.10 and 7.7 on unmounted regular images. Timeline emits observed deletions in transaction order. Filter, scan and dump share selection predicates. Both editions of the manual are embedded. Plan, doctor, explain and schema support the same NDJSON success and failure contract as recovery commands.
+
+| Gate | Measured result |
+|---|---|
+| False successes | 0 among 118 files marked ok across 17 images and 141 outputs. Each exported file was hashed independently. Every ok file matched its original path and pre-deletion digest. |
+| S1 / S4 / S6, F1–F4 | 36/36 paths and hashes in each scenario. S4 used committed metadata overlays. |
+| S2 | PARTIAL, one damage interval [1892352, 2088960) bytes, matching the allocation oracle. |
+| S3 content and names | 4/4 small scripts matched by hash. Exact basenames 0/4 for scripts and 0/9 overall. The nine original basenames were absent as byte strings in the entire wrapped image. |
+| S5 / S7 / S8 | Prior script version matched. The 12 MiB file matched across five runs. All nine old paths and hashes matched with the reused live generation excluded. |
+| Source integrity | SHA-256 unchanged on 17/17 matrix inputs, both name-comparison images and the performance image. strace observed seven source opens across eight commands, all O_RDONLY. Doctor used metadata only. |
+| Performance | 24.91 seconds for a fresh release scan of 10 GiB (73,678,848 allocated bytes), including two source hashes, free-space discovery and catalog publication. One known script matched, no warnings. OS caches were left in place. |
+| S3 with additional evidence | Two independently named scripts on separate disposable test copies. Exact basenames rose from 0/2 without a list to 2/2 with matching GNU SHA-256 records. Both remained unverified. |
+| Agent interface | All S1 plan argv executed directly, 9/9 paths and hashes matched. Checked 13 help snapshots, command examples in both manuals, and explanations for exit, status and event codes. All seven schemas passed independent Draft 2020-12 validation on reports and protocol samples. |
+
+See TESTING for the repeatable matrix and timing commands. Directory export with a pre-deletion digest remains the reference for the measured false-success rate. Sources without independent content evidence retain the limits in agent/status.md.
+
+Command output tails. The full run passed 78 tests with zero failures or ignored tests.
+
+```text
+cargo fmt --check: exit 0 (no output)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+```
+
+## Stage 7 cross-review
+
+The acceptance suite now runs from cargo test and checks all 141 outputs from 17 fixed images, including the complete but unverified previous script and all carved rows. A trial assertion that every previous version was UNVERIFIED failed on four wholly damaged versions. The final fixture assertions check the complete script separately and require PARTIAL with the exact whole-file damage interval for the other rows. The CRLF cache migration regression also failed against the pre-migration binary. Catalog version 10 rescans older source-bound records.
+
+The 118 successful rows matched original paths and independent hashes. The 23 other rows had no success flag. Dedicated regular-file and private unmounted loop tests exercised source alias and capacity refusal, exact block confirmation, staged output readback, and digest mismatch before publication. All seven report schemas passed validation. Both 10 GiB layouts passed with a 512 MiB address-space limit. See RESULT.md for timings.
+
+```text
+cargo fmt --check  (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 08s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+81 passed, 0 failed, 0 ignored (all test binaries combined)
+```

@@ -210,6 +210,7 @@ def main(binary, scenario):
             def check_orphan(rows, evidence):
                 (r,) = [r for r in rows if r["content_sha256"] == gold["sha256"]]
                 assert r["engine"] == "orphan" and r["confidence"] == "MAPPED_ORPHAN"
+                assert r["status"] == "UNVERIFIED" and not r["ok"]
                 assert evidence in r["flags"] and len(r["runs"]) >= 5
                 assert r["orphan_map"]["map_block"] == gold["leaf"]
                 assert (r["orphan_map"]["journal_seq"] is not None) == (

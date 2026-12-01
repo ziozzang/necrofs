@@ -26,3 +26,7 @@ necrofs dump --source copy.img --target restored.img --target-kind image
 ```
 
 자동 크기는 선택한 복구 파일 용량을 기준으로 계산한다. 원본보다 작은 장치에도 파일이 들어갈 수 있다. 기본 ext4에 파일과 메타데이터, 매니페스트를 저장한 뒤 모든 파일을 다시 읽어 검증한다. tar 입력을 지원하는 mke2fs와 debugfs가 필요하며 e2fsprogs 1.47.2에서 시험했다. 블록 장치는 마운트를 해제한 뒤 계획을 확인하고 덮어쓰기 옵션에 장치 경로를 그대로 적는다. [장치 사용 예와 작업 공간](docs/agent/workflow.ko.md)
+
+## 자동 복구 절차
+
+`necrofs agent-guide --ko`로 내장 안내를 읽는다. `necrofs --agent plan --source copy.img --target restored`는 파일을 만들지 않고 실행할 명령과 인자를 보여 준다. 에이전트는 표준 출력의 마지막 result와 복구 파일별 manifest 판정을 확인한다. `necrofs filter --source copy.img --filter status:partial`로 부분 복구 후보를 볼 수 있다.

@@ -76,7 +76,7 @@ pub(crate) fn save(
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     tx.execute(
-        "INSERT INTO source VALUES(8,?,?,?,?)",
+        "INSERT INTO source VALUES(10,?,?,?,?)",
         params![
             digest,
             dirty,
@@ -203,8 +203,8 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Option<Snapshot>> {
         ));
     }
     match version {
-        1..=7 => return Ok(None), // Recompute confidence from the digest-matched source.
-        8 => (),
+        1..=9 => return Ok(None), // Recompute confidence from the digest-matched source.
+        10 => (),
         _ => return Err(Error::Invalid("unsupported catalog version".into())),
     }
     let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation,path")?;
@@ -232,7 +232,15 @@ pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {
         .deleted_at
         .map(i64::from)
         .or_else(|| e.commit_time.and_then(|n| i64::try_from(n).ok()));
-    opts.uid.is_none_or(|uid| Some(uid) == e.uid)
+    use crate::cli::Predicate;
+    opts.predicates.iter().all(|p| match p {
+        Predicate::After(lo) => time.is_some_and(|t| t >= *lo),
+        Predicate::Before(hi) => time.is_some_and(|t| t < *hi),
+        Predicate::Uid(uid) => e.uid == Some(*uid),
+        Predicate::Prefix(prefix) => e.path.starts_with(prefix),
+        Predicate::Status(status) => &e.status == status,
+        Predicate::Engine(engine) => &e.evidence.engine == engine,
+    }) && opts.uid.is_none_or(|uid| Some(uid) == e.uid)
         && opts
             .path_prefix
             .as_ref()

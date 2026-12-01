@@ -55,13 +55,16 @@ impl Evidence {
         &mut self,
         opts: &Scan,
         dry_run: bool,
+        output: crate::agent::Output,
         prepare: impl Fn(
             &mut dyn Iterator<Item = &Candidate>,
             &[String],
             Option<(&history::History, &[Candidate])>,
         ) -> Result<T>,
     ) -> Result<(String, Snapshot, T)> {
+        output.progress("source_hash_bytes", 0, self.reader.length)?;
         let digest = self.digest()?;
+        output.progress("source_hash_bytes", self.reader.length, self.reader.length)?;
         let existing = opts.catalog.try_exists()?;
         if existing
             && self.reader.bad_ranges.is_empty()
@@ -124,19 +127,37 @@ impl Evidence {
 }
 
 /// Build or reopen a source-bound catalog and summarize the selected candidates.
-pub(crate) fn scan(opts: Scan) -> Result<()> {
+pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Result<()> {
     let source = Source::resolve(&opts.source)?;
     source.guard_catalog(&opts.catalog)?;
     let mut input = Evidence::open(source)?;
-    let (digest, view, ()) = input.inventory(&opts, false, |_, _, _| Ok(()))?;
+    let (digest, mut view, ()) = input.inventory(&opts, list, output, |_, _, _| Ok(()))?;
     let verified = view
         .rows
         .iter()
         .filter(|c| c.event.status == "VERIFIED")
         .count();
-    if opts.json {
-        crate::json(
-            &json!({"source_sha256":digest,"candidates":view.rows.len(),"verified":verified,"needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings}),
+    if list {
+        view.rows.sort_by(|a, b| {
+            (
+                a.event.ino,
+                a.event.generation,
+                &a.event.path,
+                &a.content_sha256,
+            )
+                .cmp(&(
+                    b.event.ino,
+                    b.event.generation,
+                    &b.event.path,
+                    &b.content_sha256,
+                ))
+        });
+        return output
+            .report(&json!({"files":view.rows,"warnings":view.warnings,"source_sha256":digest}));
+    }
+    if opts.json || output.agent {
+        output.report(
+            &json!({"source_sha256":digest,"candidates":view.rows.len(),"verified":verified,"partial":view.rows.iter().filter(|c| c.event.status == "PARTIAL").count(),"needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings}),
         )
     } else {
         for w in view.warnings {
@@ -231,23 +252,27 @@ fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Res
 }
 
 /// Stage a complete dump privately and publish only after checking all output and source bytes.
-pub(crate) fn dump(opts: Dump) -> Result<()> {
+pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     let disk = opts.target_kind != TargetKind::Directory;
     let source = Source::resolve(&opts.scan.source)?;
     source.guard_catalog(&opts.scan.catalog)?;
     let destination = Destination::check(&opts, &source)?;
     let mut input = Evidence::open(source)?;
-    let (digest, mut view, plan) =
-        input.inventory(&opts.scan, opts.dry_run, |rows, warnings, pending| {
+    let (digest, mut view, plan) = input.inventory(
+        &opts.scan,
+        opts.dry_run,
+        output,
+        |rows, warnings, pending| {
             let catalog_bytes = pending
                 .map(|(h, all)| catalog::estimated_bytes(h, all))
                 .transpose()?
                 .unwrap_or(0);
             destination.plan(&opts, rows, warnings, catalog_bytes)
-        })?;
+        },
+    )?;
     if opts.dry_run {
-        return if opts.scan.json {
-            crate::json(&plan)
+        return if opts.scan.json || output.agent {
+            output.report(&plan)
         } else {
             writeln!(
                 io::stdout().lock(),
@@ -384,8 +409,8 @@ pub(crate) fn dump(opts: Dump) -> Result<()> {
         fs::rename(staging.path(), target)?;
         let _published = staging.keep();
     }
-    if opts.scan.json {
-        crate::json(&result)
+    if opts.scan.json || output.agent {
+        output.report(&result)
     } else {
         writeln!(
             io::stdout().lock(),

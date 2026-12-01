@@ -37,6 +37,24 @@ pub(crate) struct Plan<'a> {
     pub size_bytes: u64,
 }
 
+/// Check the final directory entry without following a symlink at the destination.
+pub(crate) fn check_file_destination(path: &Path, kind: TargetKind) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(m)
+            if kind == TargetKind::Directory
+                && m.is_dir()
+                && fs::read_dir(path)?.next().is_none() =>
+        {
+            Ok(())
+        }
+        Ok(_) => Err(Error::Output(
+            "dump requires a new image or a new or empty directory".into(),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 impl Destination {
     /// Resolve and check all user-selected write paths before opening the catalog.
     pub fn check(opts: &Dump, src: &Source) -> Result<Self> {
@@ -69,19 +87,7 @@ impl Destination {
             catalog.parent()
         } else {
             src.assert_not_on_source(&path)?;
-            match fs::symlink_metadata(&path) {
-                Ok(m)
-                    if kind == TargetKind::Directory
-                        && m.is_dir()
-                        && fs::read_dir(&path)?.next().is_none() => {}
-                Ok(_) => {
-                    return Err(Error::Output(
-                        "dump requires a new image or a new or empty directory".into(),
-                    ));
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.into()),
-            }
+            check_file_destination(&path, kind)?;
             path.parent()
         }
         .ok_or_else(|| Error::Output("missing staging parent".into()))?
@@ -446,7 +452,7 @@ fn ensure_space(available: u64, required: u64) -> Result<()> {
     Ok(())
 }
 
-fn available_bytes(parent: &Path) -> Result<u64> {
+pub(crate) fn available_bytes(parent: &Path) -> Result<u64> {
     let directory = File::open(parent)?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: fd remains open; fstatvfs initializes one aligned statvfs on success.

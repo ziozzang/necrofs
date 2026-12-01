@@ -1,0 +1,32 @@
+---
+source: tests/export.rs
+---
+Inspect historical transactions, metadata block copies and checksums
+
+Usage: necrofs journal [OPTIONS] --source <SOURCE>
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+      --source <SOURCE>
+          Read an unmounted Ext filesystem image or block device
+
+      --json
+          Emit the complete machine-readable report
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Reads journal metadata from an unmounted source. Prints transactions in journal order and their checksums. Writes only stdout.
+
+Examples
+  necrofs journal --source copy.img
+  necrofs journal --source copy.img --json
+  necrofs journal --source copy.img --agent
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide engines.
