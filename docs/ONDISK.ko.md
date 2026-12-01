@@ -13,3 +13,5 @@ ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이�
 | MAT·HDF5 | SPEC 4.4의 엔디언·유저블록·EOF | MAT 실험, HDF5 EOF 미검증 |
 
 [슈퍼블록](https://docs.kernel.org/filesystems/ext4/super.html) · [그룹](https://docs.kernel.org/filesystems/ext4/group_descr.html) · [저널](https://docs.kernel.org/filesystems/ext4/journal.html)
+
+8개 이미지에서 기하 정보를 확인했다. 매직 절대 위치 0x438, 64BIT가 있을 때 디스크립터 크기는 0x4fe의 u16이다. 값은 PROGRESS의 변형별 표에 있다.

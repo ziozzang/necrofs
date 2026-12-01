@@ -23,3 +23,30 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 ```
 
 마지막 실패는 0단계 게이트의 요구 사항이다. 네 쌍 모두에서 같은 미구현 결과를 확인했다.
+
+## 1단계 계획
+
+범위는 오류, CLI, 안전 계층, inspect다. SPEC 4.1~4.2·6.1과 ONDISK 기하·배치 표를 따른다.
+게이트는 7.6 통과 및 F1~F4에서 inspect JSON과 dumpe2fs -h 일치다.
+1. 0단계 대조 시험을 유지하고 출력 별칭·마운트 루프 거부 시험의 실패를 확인한다.
+2. 원본·출력의 신원을 판정하고 읽기 전용 BlockReader로 범위를 검사해 읽는다.
+3. 기하 정보, 기능, 마운트, discard, 미지원 신호를 보고한다.
+4. L0~L2와 수동 L3, 서식·린트 결과를 남긴다.
+
+### 1단계 통과
+
+구현 전 일반 안전 시험은 FileNotFoundError, 루프 시험은 실행 파일이 없어 기대 20, 실제 1로 실패했다. 구현 뒤 삭제 전후 8개 모두 기하·기능이 dumpe2fs와 일치했고 해시가 유지됐다. 별칭·SQLite 부속 경로 및 실제 루프 시험이 통과했다. strace에서 이미지의 O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK 열기를 확인했다. 시험에는 실제 장치를 쓰지 않았다.
+
+| | 블록 바이트 | 그룹 수 | 디스크립터 바이트 |
+|---|---:|---:|---:|
+| F1 | 4096 | 1 | 64 |
+| F2 | 1024 | 8 | 64 |
+| F3 | 4096 | 1 | 32 |
+| F4 | 4096 | 1 | 32 |
+
+```text
+cargo fmt --check (exit 0, no output)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+```

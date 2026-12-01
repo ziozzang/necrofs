@@ -23,3 +23,30 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 ```
 
 The final red test is required by the stage 0 gate. It covers all four pairs and will turn green in stage 1.
+
+## Stage 1 plan
+
+Scope: errors, CLI, safety and inspect. SPEC §§4.1–4.2, 6.1; ONDISK ext geometry and layout.
+Gate: §7.6 passes and inspect JSON agrees with dumpe2fs -h on F1–F4.
+1. Retain the stage 0 red oracle and run new output-alias and mounted-loop refusal tests before implementing.
+2. Resolve sources and output identities before parsing through a bounded read-only BlockReader.
+3. Report geometry, feature flags, mount state, discard and unsupported modes.
+4. Run L0/L1/L2, explicit L3, formatting and lint; record actual results.
+
+### Stage 1 gate passed
+
+Before implementation, the safety gate failed with FileNotFoundError and L3 reported expected 20, got 1 (missing binary). After implementation all eight before/deleted images passed geometry and feature comparisons, including SHA-256 immutability. Rootless alias and sidecar tests and the privileged loop gate passed. strace observed O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK on the image. No real device was used in testing.
+
+| | Block bytes | Groups | Descriptor bytes |
+|---|---:|---:|---:|
+| F1 | 4096 | 1 | 64 |
+| F2 | 1024 | 8 | 64 |
+| F3 | 4096 | 1 | 32 |
+| F4 | 4096 | 1 | 32 |
+
+```text
+cargo fmt --check (exit 0, no output)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+L3 PASS: block node, backing image and mount path; output guards 20; live refusal 22; LIVE_SOURCE; detached.
+```

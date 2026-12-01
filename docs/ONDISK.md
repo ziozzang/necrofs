@@ -13,3 +13,5 @@ Ext offsets are little endian, relative to the 1024-byte superblock at byte 1024
 | MAT/HDF5 | See SPEC §4.4 for endian marker, user block, EOF addresses and lengths | MAT endian and compressed element observed; HDF5 EOF unverified |
 
 [Superblock](https://docs.kernel.org/filesystems/ext4/super.html) · [Group descriptors](https://docs.kernel.org/filesystems/ext4/group_descr.html) · [Journal](https://docs.kernel.org/filesystems/ext4/journal.html)
+
+Fixture-confirmed primary geometry in all eight images (absolute magic 0x438, descriptor u16 at 0x4fe when 64BIT is enabled). See PROGRESS for the per-variant values.
