@@ -56,7 +56,14 @@ impl MatElements {
                 let n = self.remaining.min(data.len() as u64) as usize;
                 if let Some(decoder) = &mut self.decoder {
                     let last = n as u64 == self.remaining;
-                    if !check_compressed(decoder, &data[..n], last, &mut self.expanded) {
+                    if !check_compressed(
+                        decoder,
+                        &data[..n],
+                        last,
+                        &mut self.expanded,
+                        256 << 20,
+                        |_| {},
+                    ) {
                         self.invalid = true;
                         return;
                     }
@@ -96,13 +103,14 @@ impl MatElements {
     }
 }
 
-// Verify the zlib checksum without retaining decompressed matrix data. Stop
-// validating after 256 MiB of expanded payload across this file's elements.
-fn check_compressed(
+// Stream and checksum one zlib element within the file-wide expansion budget.
+pub(super) fn check_compressed(
     decoder: &mut flate2::Decompress,
     mut input: &[u8],
     last: bool,
     expanded: &mut u64,
+    limit: u64,
+    mut visit: impl FnMut(&[u8]),
 ) -> bool {
     let mut scratch = [0; 16 * 1024];
     loop {
@@ -115,9 +123,10 @@ fn check_compressed(
         let consumed = (decoder.total_in() - before_in) as usize;
         let produced = decoder.total_out() - before_out;
         *expanded += produced; // bounded by the budget plus one scratch buffer
-        if *expanded > 256 * 1024 * 1024 {
+        if *expanded > limit {
             return false;
         }
+        visit(&scratch[..produced as usize]);
         input = &input[consumed..]; // flate2 consumed at most the supplied slice
         if status == flate2::Status::StreamEnd {
             return last && input.is_empty();
@@ -289,7 +298,8 @@ pub(super) fn hdf_size(prefix: &[u8], start: usize) -> Option<u64> {
     if address(base)? != start as u64 {
         return None;
     }
-    address(base + 2 * width)
+    let eof = address(base + 2 * width)?;
+    (eof >= (start + 8 + base + 3 * width) as u64).then_some(eof)
 }
 
 enum Format {

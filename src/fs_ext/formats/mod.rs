@@ -1,7 +1,7 @@
 //! Bounded format and boundary inference for maps with no inode length.
-use super::content::{Text, hdf_size, npy_header, npy_layout};
+use super::content::{Text, check_compressed, hdf_size, npy_header, npy_layout};
 use crate::error::Result;
-use std::io::Read;
+use flate2::Decompress;
 
 #[cfg(test)]
 mod tests;
@@ -22,7 +22,7 @@ impl Analysis {
         }
     }
 }
-const HDF: &[u8] = b"\x89HDF\r\n\x1a\n";
+pub(super) const HDF: &[u8] = b"\x89HDF\r\n\x1a\n";
 type ReadAt<'a> = dyn FnMut(u64, usize) -> Result<Vec<u8>> + 'a;
 
 fn code_ext(first: &[u8]) -> Option<&'static str> {
@@ -164,6 +164,49 @@ fn variable(b: &[u8], le: bool) -> Option<String> {
     }
     None
 }
+// Read the complete outer frame, retaining only enough bytes for its variable name.
+fn matrix_prefix(
+    read: &mut ReadAt<'_>,
+    at: u64,
+    span: u64,
+    compressed: bool,
+    le: bool,
+    expanded: &mut u64,
+) -> Result<Option<Vec<u8>>> {
+    let mut decoder = compressed.then(|| Decompress::new(true));
+    let mut prefix = Vec::new();
+    let mut pos = 0;
+    while pos < span {
+        let n = (span - pos).min(65536) as usize;
+        let data = read(at + pos, n)?;
+        if data.len() != n {
+            return Ok(None);
+        }
+        pos += n as u64;
+        let mut retain = |chunk: &[u8]| {
+            let keep = (4096 - prefix.len()).min(chunk.len());
+            prefix.extend_from_slice(&chunk[..keep]);
+        };
+        if let Some(decoder) = &mut decoder {
+            if !check_compressed(decoder, &data, pos == span, expanded, 32 << 20, retain) {
+                return Ok(None);
+            }
+        } else {
+            retain(&data);
+        }
+    }
+    if let Some(decoder) = decoder {
+        let length = prefix.get(4..).and_then(|b| u32_at(b, le));
+        if u32_at(&prefix, le) != Some(14)
+            || length.is_none_or(|n| decoder.total_out() != 8 + u64::from(n).next_multiple_of(8))
+        {
+            return Ok(None);
+        }
+        prefix.drain(..8);
+    }
+    Ok(Some(prefix))
+}
+
 fn matlab(first: &[u8], limit: u64, read: &mut ReadAt<'_>) -> Result<Option<Analysis>> {
     let le = match first.get(124..128) {
         Some(b"\0\x01IM") => true,
@@ -174,13 +217,23 @@ fn matlab(first: &[u8], limit: u64, read: &mut ReadAt<'_>) -> Result<Option<Anal
     let mut variables = Vec::new();
     let mut frames = 0;
     let mut structural = true;
+    let mut expanded = 0;
     while end < limit && frames < 65536 {
-        let tag = read(end, 8)?;
+        let requested = (limit - end).min(8) as usize;
+        let tag = read(end, requested)?;
+        if tag.len() < requested {
+            structural = false;
+            break;
+        }
         let Some(kind @ (14 | 15)) = u32_at(&tag, le) else {
+            if !tag.is_empty() && tag.len() < 8 && tag.iter().any(|b| *b != 0) {
+                structural = false;
+            }
             break;
         };
         let Some(n) = tag.get(4..).and_then(|b| u32_at(b, le)).filter(|n| *n >= 6) else {
-            return Ok(None);
+            structural = false;
+            break;
         };
         let at = end + 8;
         let span = if kind == 15 {
@@ -188,20 +241,16 @@ fn matlab(first: &[u8], limit: u64, read: &mut ReadAt<'_>) -> Result<Option<Anal
         } else {
             u64::from(n).next_multiple_of(8)
         };
-        let data = read(at, (n as usize).min(if kind == 15 { 65536 } else { 4096 }))?;
-        let name = if kind == 15 {
-            let mut prefix = Vec::new();
-            let decoded = flate2::read::ZlibDecoder::new(data.as_slice())
-                .take(4096)
-                .read_to_end(&mut prefix);
-            if decoded.is_ok() && u32_at(&prefix, le) == Some(14) {
-                prefix.get(8..).and_then(|b| variable(b, le))
-            } else {
-                None
-            }
-        } else {
-            variable(&data, le)
+        // Bound both the bytes inspected and the work spent inflating one file.
+        if span > limit - at || at + span > 64 << 20 {
+            structural = false;
+            break;
+        }
+        let Some(prefix) = matrix_prefix(read, at, span, kind == 15, le, &mut expanded)? else {
+            structural = false;
+            break;
         };
+        let name = variable(&prefix, le);
         structural &= name.is_some();
         if let Some(name) = name
             && variables.len() < 256
@@ -223,14 +272,28 @@ fn matlab(first: &[u8], limit: u64, read: &mut ReadAt<'_>) -> Result<Option<Anal
 pub(super) fn analyze(
     first: &[u8],
     limit: u64,
+    cross_block: bool,
     mut read: impl FnMut(u64, usize) -> Result<Vec<u8>>,
 ) -> Result<Option<Analysis>> {
+    let first = &first[..first
+        .len()
+        .min(usize::try_from(limit).unwrap_or(usize::MAX))];
     if first.starts_with(b"\x93NUMPY") {
-        let Some((_, end)) = npy_header(first).filter(|(_, end)| *end <= 65536) else {
+        let Some((_, end)) =
+            npy_header(first).filter(|(_, end)| *end <= 65536 && *end as u64 <= limit)
+        else {
             return Ok(None);
         };
         let header = read(0, end)?;
-        return Ok(npy_layout(&header).map(|size| Analysis::new("npy", size)));
+        let Some(size) = npy_layout(&header) else {
+            return Ok(None);
+        };
+        if let Some(n) = size
+            && (n > limit || read(n - 1, 1)?.len() != 1)
+        {
+            return Ok(None);
+        }
+        return Ok(Some(Analysis::new("npy", size)));
     }
     if first.starts_with(b"MATLAB 5.0 MAT-file") {
         return matlab(first, limit, &mut read);
@@ -240,16 +303,19 @@ pub(super) fn analyze(
         if mat73 && offset != 512 {
             continue;
         }
-        let sig = if let Some(b) = first.get(offset..offset + 8) {
-            b.to_vec()
-        } else {
-            read(offset as u64, 8)?
+        let matches = match first.get(offset..offset + 8) {
+            Some(sig) => sig == HDF,
+            None if cross_block && (offset + 8) as u64 <= limit => read(offset as u64, 8)? == HDF,
+            None => false,
         };
-        if sig != HDF {
+        if !matches {
             continue;
         }
-        let prefix = read(0, offset + 96)?;
-        if let Some(size) = hdf_size(&prefix, offset).filter(|n| *n > offset as u64 + 32) {
+        let prefix = read(0, ((offset + 96) as u64).min(limit) as usize)?;
+        if let Some(size) =
+            hdf_size(&prefix, offset).filter(|n| *n > offset as u64 + 32 && *n <= limit)
+            && read(size - 1, 1)?.len() == 1
+        {
             return Ok(Some(Analysis::new(
                 if mat73 { "mat" } else { "h5" },
                 Some(size),

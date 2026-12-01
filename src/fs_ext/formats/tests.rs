@@ -6,6 +6,7 @@ fn probe(bytes: &[u8], bs: usize) -> Option<Analysis> {
     analyze(
         &bytes[..bs.min(bytes.len())],
         bytes.len() as u64,
+        true,
         |at, len| {
             let start = at as usize;
             Ok(bytes
@@ -153,4 +154,96 @@ fn full_text_block_before_binary_survives_with_uncertain_end() {
     let a = probe(b, 8).unwrap();
     assert_eq!(a.size, Some(8));
     assert!(!a.complete);
+}
+
+#[test]
+fn binary_lengths_must_fit_the_map_and_have_a_readable_end() {
+    let dict = b"{'descr': '|u1', 'shape': (8000,), 'fortran_order': False}\n";
+    let mut npy = b"\x93NUMPY\x01\0".to_vec();
+    npy.extend((dict.len() as u16).to_le_bytes());
+    npy.extend(dict);
+    let mut mat73 = hdf(512, 2);
+    mat73[..19].copy_from_slice(b"MATLAB 7.3 MAT-file");
+    for bytes in [npy, hdf(0, 0), mat73] {
+        let first = &bytes[..bytes.len().min(1024)];
+        for limit in [1024, 16384] {
+            assert!(
+                analyze(first, limit, false, |at, n| {
+                    assert!(at + n as u64 <= limit);
+                    Ok(first
+                        .get(at as usize..)
+                        .unwrap_or_default()
+                        .iter()
+                        .take(n)
+                        .copied()
+                        .collect())
+                })
+                .unwrap()
+                .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn mat_requires_the_entire_frame_and_zlib_checksum() {
+    for compressed in [false, true] {
+        let (mut bytes, end) = mat(true, compressed);
+        assert!(probe(&bytes, 1024).unwrap().complete);
+        bytes.truncate(end - 1);
+        assert!(probe(&bytes, 1024).is_none());
+        assert!(
+            analyze(&bytes[..128], end as u64, false, |at, n| {
+                Ok(bytes
+                    .get(at as usize..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take(n)
+                    .copied()
+                    .collect())
+            })
+            .unwrap()
+            .is_none()
+        );
+        if compressed {
+            bytes.push(0);
+            bytes[end - 2] ^= 0xff;
+            assert!(probe(&bytes, 1024).is_none());
+            // A missing checksum inside an otherwise in-bounds compressed element.
+            bytes.truncate(end - 4);
+            bytes[132..136].copy_from_slice(&((end - 140) as u32).to_le_bytes());
+            assert!(probe(&bytes, 1024).is_none());
+        }
+    }
+}
+
+#[test]
+fn mat_keeps_only_verified_frames_before_damaged_tags() {
+    let (mut bytes, end) = mat(true, true);
+    bytes.truncate(end);
+    for tag in [
+        &[14, 0, 0, 0][..],
+        &[15, 0, 0, 0, 5, 0, 0, 0],
+        &[14, 0, 0, 0, 255, 255, 255, 255],
+    ] {
+        let mut damaged = bytes.clone();
+        damaged.extend(tag);
+        let a = probe(&damaged, 1024).unwrap();
+        assert_eq!(a.variables, ["abc"]);
+        assert_eq!(a.size, Some(end as u64));
+        assert!(!a.complete);
+    }
+}
+
+#[test]
+fn random_sweep_blocks_need_no_extra_format_reads() {
+    for bs in [1024, 2048, 4096] {
+        assert!(
+            analyze(&vec![0xff; bs], 65536, false, |_, _| panic!(
+                "unexpected disk probe"
+            ))
+            .unwrap()
+            .is_none()
+        );
+    }
 }

@@ -8,7 +8,11 @@ use super::{
     volume::{Volume, invalid},
 };
 use crate::error::Result;
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    time::{Duration, Instant},
+};
 
 /// Disjoint half-open physical ranges, including filesystem metadata and prior candidates.
 #[derive(Default)]
@@ -164,19 +168,46 @@ fn indirect(bytes: &[u8], home: u64, limit: u64) -> Option<Vec<Run>> {
     (count >= 2 && ascending * 2 > count).then_some(runs)
 }
 
+// Budgets apply to inference only. Journal-backed rows have already been collected.
+const SWEEP_BYTES: u64 = 16 << 30;
+const OUTPUT_BYTES: u64 = 1 << 30;
+const MAX_CANDIDATES: usize = 4096;
+
 struct Discovery<'a, 'b> {
     recovery: &'a mut Recovery<'b>,
     used: Claimed,
     rows: &'a mut Vec<Candidate>,
     remaining: u64,
+    slots: usize,
+    probe_bytes: u64,
+    deadline: Instant,
+    warnings: BTreeSet<&'static str>,
 }
 impl Discovery<'_, '_> {
+    fn stopped(&mut self) -> bool {
+        let reason = if self.slots == 0 {
+            "candidate count limit"
+        } else if self.probe_bytes == 0 {
+            "format read limit"
+        } else if Instant::now() >= self.deadline {
+            "time limit"
+        } else {
+            return false;
+        };
+        self.warnings.insert(reason);
+        true
+    }
     fn candidate(
         &mut self,
         map: Vec<Run>,
         orphan_map: Option<OrphanMap>,
         infer_direct: bool,
+        cached: Option<&[u8]>,
+        cross_block: bool,
     ) -> Result<bool> {
+        if self.stopped() {
+            return Ok(false);
+        }
         let engine = if orphan_map.is_some() {
             Engine::Orphan
         } else {
@@ -197,11 +228,31 @@ impl Discovery<'_, '_> {
         let a = if !readable_header || orphan_map.as_ref().is_some_and(|m| m.logical_start != 0) {
             None // Reallocated data and interior leaves cannot supply a file header.
         } else {
-            let start = vol.block(first)?;
-            formats::analyze(&start, capacity, |at, n| {
+            let owned;
+            let start = if let Some(block) = cached {
+                block
+            } else {
+                owned = vol.block(first)?;
+                &owned
+            };
+            formats::analyze(start, capacity, cross_block, |at, n| {
+                if self.probe_bytes < n as u64 {
+                    self.probe_bytes = 0;
+                    return Ok(Vec::new());
+                }
+                self.probe_bytes -= n as u64;
+                if let Ok(begin) = usize::try_from(at)
+                    && let Some(slice) = begin.checked_add(n).and_then(|end| start.get(begin..end))
+                {
+                    return Ok(slice.to_vec());
+                }
                 prefix(vol, &self.used, &map, at, n)
             })?
         };
+        if self.stopped() {
+            return Ok(false);
+        }
+        let vol = &mut self.recovery.0;
         let mut a = match a {
             Some(a) => a,
             None if raw => Analysis {
@@ -213,7 +264,7 @@ impl Discovery<'_, '_> {
             None => return Ok(false),
         };
         // An interior break in text cannot shorten a separately surviving map.
-        if raw && !a.complete {
+        if raw && !a.complete && !matches!(a.ext, "mat" | "npy" | "h5") {
             a.size = None;
         }
         let size = a.size.unwrap_or(if engine == Engine::Orphan {
@@ -221,13 +272,16 @@ impl Discovery<'_, '_> {
         } else {
             bs
         });
-        if size == 0 || size > vol.fs.block_count * bs || size.div_ceil(bs) > 1u64 << 32 {
+        if size == 0
+            || size > capacity
+            || size > vol.fs.block_count * bs
+            || size.div_ceil(bs) > 1u64 << 32
+        {
             return Ok(false);
         }
         if size > self.remaining {
-            return Err(crate::error::Error::ResourceLimit(
-                "inferred output exceeds source filesystem size",
-            ));
+            self.warnings.insert("inferred output size limit");
+            return Ok(false);
         }
         let blocks = size.div_ceil(bs);
         let mut runs = Vec::new();
@@ -289,12 +343,13 @@ impl Discovery<'_, '_> {
                 confidence: confidence.into(),
                 orphan_map,
                 flags,
-                size_known: a.complete,
+                size_known: complete,
                 size_exact: false,
                 variables: a.variables,
             },
         };
         self.remaining -= size;
+        self.slots -= 1;
         self.rows
             .push(self.recovery.stream(event, &mut io::sink())?);
         Ok(true)
@@ -334,26 +389,30 @@ impl Discovery<'_, '_> {
                 journal_seq,
                 logical_start,
             };
-            if self.candidate(map, Some(source), !extent)? {
+            if self.candidate(map, Some(source), !extent, None, true)? {
                 self.used.add(home, home + 1)
             }
         }
         Ok(())
     }
 
-    fn sweep(&mut self, orphan: bool) -> Result<()> {
+    fn sweep(&mut self, orphan: bool, byte_limit: u64) -> Result<()> {
         let fs = self.recovery.0.fs;
         let bs = fs.block_size as usize;
         let mut n = u64::from(fs.first_data_block).max(1);
         let mut buf = vec![0; 1 << 20];
-        while n < fs.block_count {
+        let end = fs.block_count.min(n + byte_limit / bs as u64);
+        if end < fs.block_count {
+            self.warnings.insert("free-space scan range limit");
+        }
+        while n < end && !self.stopped() {
             if !self.used.available(&mut self.recovery.0, n)? {
                 n += 1;
                 continue;
             }
             let start = n;
             n += 1;
-            while n < fs.block_count
+            while n < end
                 && n - start < (buf.len() / bs) as u64
                 && self.used.available(&mut self.recovery.0, n)?
             {
@@ -362,6 +421,9 @@ impl Discovery<'_, '_> {
             let bytes = &mut buf[..(n - start) as usize * bs];
             self.recovery.0.read_at(start * bs as u64, bytes)?;
             for (i, block) in bytes.chunks_exact(bs).enumerate() {
+                if self.stopped() {
+                    return Ok(());
+                }
                 let addr = start + i as u64;
                 if self.used.contains(addr) {
                     continue;
@@ -374,43 +436,60 @@ impl Discovery<'_, '_> {
                     }
                 } else {
                     // An HDF5 user block may be all zero, including on 1 KiB Ext.
-                    let cross = bs <= 2048 && block.starts_with(b"\x89HDF\r\n\x1a\n");
+                    let cross = bs <= 2048 && block.starts_with(formats::HDF);
                     if cross {
                         for offset in [1024, 2048].into_iter().filter(|n| n % bs == 0) {
                             if let Some(base) =
                                 addr.checked_sub((offset / bs) as u64).filter(|b| *b > 0)
                                 && self.used.available(&mut self.recovery.0, base)?
                             {
-                                self.contiguous(base)?;
+                                self.contiguous(base, None, true)?;
                             }
                         }
                     }
                     if block[..128].iter().any(|&b| b != 0)
                         || [512, 1024, 2048]
                             .iter()
-                            .any(|&o| block.get(o..o + 8) == Some(b"\x89HDF\r\n\x1a\n"))
+                            .any(|&o| block.get(o..o + 8) == Some(formats::HDF))
                     {
-                        self.contiguous(addr)?;
+                        // A printable user block could itself look like a script. Check
+                        // the buffered signature before accepting the shorter text file.
+                        let ahead = &bytes[i * bs..];
+                        let cross_block = [1024, 2048].into_iter().filter(|&o| o >= bs).any(|o| {
+                            ahead
+                                .get(o..o + 8)
+                                .map_or(bytes.len() == 1 << 20 && n < end, |sig| {
+                                    sig == formats::HDF
+                                })
+                        });
+                        self.contiguous(addr, Some(block), cross_block)?;
                     }
                 }
             }
         }
         Ok(())
     }
-    fn contiguous(&mut self, start: u64) -> Result<()> {
+    fn contiguous(&mut self, start: u64, cached: Option<&[u8]>, cross_block: bool) -> Result<()> {
         let run = Run {
             logical: 0,
             physical: start,
             length: self.recovery.0.fs.block_count - start,
             unwritten: false,
         };
-        self.candidate(vec![run], None, false)?;
+        self.candidate(vec![run], None, false, cached, cross_block)?;
         Ok(())
     }
 }
 impl Recovery<'_> {
     /// Append orphan and carved candidates after reserving journal-backed file mappings.
-    pub(crate) fn discover(&mut self, j: &Journal, rows: &mut Vec<Candidate>) -> Result<()> {
+    pub(crate) fn discover(
+        &mut self,
+        j: &Journal,
+        rows: &mut Vec<Candidate>,
+    ) -> Result<Vec<String>> {
+        if self.0.fs.groups > 65536 {
+            return Ok(vec!["Inference incomplete: metadata group limit".into()]);
+        }
         let mut used = Claimed::default();
         used.reserve_metadata(&mut self.0, j)?;
         for c in rows.iter() {
@@ -423,17 +502,71 @@ impl Recovery<'_> {
             recovery: self,
             used,
             rows,
-            remaining,
+            remaining: remaining.min(OUTPUT_BYTES),
+            slots: MAX_CANDIDATES,
+            probe_bytes: OUTPUT_BYTES,
+            deadline: Instant::now() + Duration::from_secs(180),
+            warnings: BTreeSet::new(),
         };
         for tx in j.transactions.iter().rev().filter(|t| t.committed) {
             for c in tx.copies.iter().rev().filter(|c| {
                 c.csum_ok != Some(false)
                     && matches!(c.class, "extent" | "possible_indirect" | "data")
             }) {
+                if scan.stopped() {
+                    break;
+                }
                 scan.orphan(c.fs_block, &c.bytes, Some(tx.seq))?;
             }
         }
-        scan.sweep(true)?;
-        scan.sweep(false)
+        scan.sweep(true, SWEEP_BYTES)?;
+        scan.sweep(false, SWEEP_BYTES)?;
+        Ok(scan
+            .warnings
+            .into_iter()
+            .map(|reason| format!("Inference incomplete: {reason}"))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{fs_ext::superblock::Superblock, safety::reader::BlockReader};
+    use std::process::Command;
+
+    #[test]
+    fn sweep_range_and_deadline_stop_before_later_free_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("source.img");
+        assert!(
+            Command::new("zstd")
+                .args(["-qd", "tests/fixtures/stage5/S3/deleted.img.zst", "-o"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut reader = BlockReader::open(&path, &path.metadata().unwrap()).unwrap();
+        let fs = Superblock::read(&mut reader).unwrap();
+        let mut recovery = Recovery::for_dump(&mut reader, &fs).unwrap();
+        let mut rows = Vec::new();
+        let mut scan = Discovery {
+            recovery: &mut recovery,
+            rows: &mut rows,
+            used: Claimed::default(),
+            remaining: OUTPUT_BYTES,
+            slots: MAX_CANDIDATES,
+            probe_bytes: OUTPUT_BYTES,
+            deadline: Instant::now() + Duration::from_secs(180),
+            warnings: BTreeSet::new(),
+        };
+        scan.sweep(false, u64::from(fs.block_size)).unwrap();
+        assert!(scan.rows.is_empty());
+        assert!(scan.warnings.contains("free-space scan range limit"));
+        scan.deadline = Instant::now();
+        scan.sweep(false, SWEEP_BYTES).unwrap();
+        assert!(scan.rows.is_empty());
+        assert!(scan.warnings.contains("time limit"));
     }
 }

@@ -264,3 +264,21 @@ S7: journal inode, isolated journal leaf and free leaf match 5 fragments
 ext3: direct prefix and surviving indirect map match original hash
 scripts/test_unit_devices.sh: test result: ok. 39 passed; 0 failed; 0 ignored
 ```
+
+### Stage 5 cross-review fixes
+
+On a detached 64 MiB S2 image, two sparse maps each claimed 40 MiB. The scan kept the journal file and later scripts, catalogued the skipped candidate warning and dumped three different files sharing their first block. A second fixture with 4,100 short scripts stopped at 4,096 inferred candidates. Both source digests stayed unchanged. MAT tests covered short reads, damaged checksums and a good variable preceding a damaged tag.
+
+The two inference sweeps each inspect the first 16 GiB of block addresses. The scanner checks a 180-second deadline between blocks and candidates. Inferred output is limited to the smaller of the filesystem size and 1 GiB, with a separate 1 GiB format-read budget and a 65,536-group metadata limit. MAT v5 inference examines up to 64 MiB per file and expands up to 32 MiB of compressed data. Journal recovery and source hashing are outside these inference limits. Catalog revision 6 recomputes inference from the matching image for older catalogs.
+
+Final gates used regular image files. The Cargo harness reported 64 passed, zero failed and zero ignored across all targets. An initial library-only test invocation found no library target. An intermediate unit build found overlapping mutable borrows (E0499), corrected before the final gates.
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --all-targets --locked -- -D warnings (exit 0)
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.84s
+cargo test --locked --no-fail-fast (exit 0)
+test inference_limits_preserve_catalog_and_dump ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.45s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s
+```

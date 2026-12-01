@@ -76,7 +76,8 @@ impl Evidence {
             .into_iter()
             .map(|e| r.stream(e, &mut io::sink()))
             .collect::<Result<Vec<_>>>()?;
-        r.discover(&h.journal, &mut rows)?;
+        let warnings = r.discover(&h.journal, &mut rows)?;
+        h.journal.warnings.extend(warnings);
         if self.digest()? != digest {
             return Err(Error::Invalid("source changed during scan".into()));
         }
@@ -192,9 +193,13 @@ fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Res
         } else {
             suffix.push(".inferred");
         }
-        p.set_file_name(suffix);
-        if !used.insert(p.clone()) {
-            return Err(Error::Invalid("recovered output name collision".into()));
+        p.set_file_name(&suffix);
+        let mut number = 2;
+        while !used.insert(p.clone()) {
+            let mut numbered = suffix.clone();
+            numbered.push(format!("-{number}"));
+            p.set_file_name(numbered);
+            number += 1;
         }
     }
     Ok(p)

@@ -22,3 +22,14 @@ fn uninitialized_group_keeps_backup_metadata_out_of_carves() {
             .success()
     );
 }
+
+#[test]
+fn inference_limits_preserve_catalog_and_dump() {
+    assert!(
+        std::process::Command::new("python3")
+            .args(["tests/stage5_limits.py", env!("CARGO_BIN_EXE_necrofs")])
+            .status()
+            .expect("run inference limit and collision gate")
+            .success()
+    );
+}

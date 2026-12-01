@@ -51,6 +51,10 @@ def main(binary):
             image[at + 8 : at + 12] = bytes([2, 8, 8, 0])
             struct.pack_into("<QQQ", image, at + 12, at, (1 << 64) - 1, len(image))
             write(hdf * bs, image)
+            printable = hdf + 8
+            with_script = bytearray(image)
+            with_script[:len(code)] = code
+            write(printable * bs, with_script)
         rows = dump(binary, img, work / "out")
         by_start = {r["runs"][0]["physical"]: r for r in rows if r["runs"]}
         assert head not in by_start
@@ -64,6 +68,9 @@ def main(binary):
             ".h5"
         )
         assert (work / "out/dump" / by_start[hdf]["output"]).read_bytes() == image
+        row = by_start[printable]
+        assert row["name"].endswith(".h5")
+        assert (work / "out/dump" / row["output"]).read_bytes() == with_script
         assert all(not r["ok"] for r in rows)
         print(
             "BLOCK_UNINIT: surviving code and +2048 HDF5 carved; backup superblock excluded"

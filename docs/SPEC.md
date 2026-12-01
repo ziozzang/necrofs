@@ -32,7 +32,7 @@ Flags are ESCAPE 1, SAME_UUID 2, DELETED 4 and LAST_TAG 8 (kernel documentation)
 
 - MAT v5 bytes 126..128 are IM for little endian and MI for big endian. Little-endian bytes at 124..128 are 00 01 49 4D (experiment).
 - A nonzero upper half of the first u32 denotes a small element. Its lower half is the type, upper half is the byte count, and the next four bytes hold data (recalled).
-- miCOMPRESSED (15) contains its variable name inside zlib. Add flate2, inflate only the first 4 KiB of output to inspect the inner miMATRIX name, and sum compressed nbytes for file length. The experiment gave 128+8+1358=1494.
+- miCOMPRESSED (15) contains its variable name inside zlib. Stream through the zlib checksum, retaining the first 4 KiB of output to inspect the inner miMATRIX name. Sum compressed nbytes for file length. The experiment gave 128+8+1358=1494.
 - A MATLAB 7.3 MAT-file header plus an HDF5 signature at +512 identifies v7.3. Search offsets 0, 512, 1024 and 2048 for standalone HDF5 (documented, needs fixture).
 - For eight-byte offsets, the HDF5 EOF field starts at v0 0x28, v1 0x2C and v2/v3 0x1C. The stored value is the absolute end of HDF5 data and already includes any user block. See D27 and the stage 5 format tests.
 - Object dtype O and structured list descriptors in NumPy have size_known=false. Classify exact recovery only with journal extents.
