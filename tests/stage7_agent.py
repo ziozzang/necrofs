@@ -47,6 +47,23 @@ def main(binary, validate_schemas=False):
         assert call("inspect", "--source", "absent", "--agent", flag, code=22)[
             "needs_human"
         ]
+    for override in (
+        ["--no-verify-hash"],
+        ["--i-understand-this-erases", "dest"],
+        ["--i-understand-this-erases=dest"],
+        [b"--i-understand-this-erases=dest-\xff"],
+    ):
+        blocked = call(
+            "--agent",
+            "dump",
+            "--source",
+            "absent",
+            "--target",
+            "dest",
+            *override,
+            code=22,
+        )
+        assert blocked["needs_human"] and blocked["error"]["code"] == "HUMAN_REQUIRED"
     call("--agent", "unknown", code=2)
     call("--agent", "ui", code=2)
     call("--agent", "--help")
@@ -79,6 +96,15 @@ def main(binary, validate_schemas=False):
                 validators["inspect"].validate(summary)
             if validators and step["id"] == "dump":
                 validators["manifest"].validate(summary)
+                sample = summary["files"][0]
+                for status in ("PARTIAL", "UNVERIFIED", "TRIMMED_SUSPECT"):
+                    invalid = dict(sample, status=status, ok=True)
+                    assert not validators["manifest"].is_valid(
+                        dict(summary, files=[invalid])
+                    )
+                validators["manifest"].validate(
+                    dict(summary, files=[dict(sample, ok=False)])
+                )
         rows = json.loads((target / "manifest.json").read_text())["files"]
         oracle = json.loads((FIX / "F1/expected.json").read_text())["files"]
         assert {r["path"]: sha(target / r["output"]) for r in rows} == {
@@ -160,6 +186,14 @@ def main(binary, validate_schemas=False):
         empty.mkdir()
         linked.symlink_to(empty)
         call("plan", "--agent", "--source", src, "--target", linked, code=20)
+        for bad in (src, linked, target, root / "missing" / "out"):
+            call("doctor", "--agent", "--source", src, "--target", bad, code=20)
+        unrelated = root / "existing.img"
+        unrelated.touch()
+        call("doctor", "--agent", "--target", unrelated, code=20)
+        assert call("doctor", "--agent", "--target", empty)["summary"][
+            "target_writable"
+        ]
         assert not list(empty.iterdir())
         call("doctor", "--agent", "--target", bytes(root) + b"/non-utf8-\xff", code=1)
         assert before == sha(src)

@@ -44,15 +44,27 @@ def check(binary, variant, scenario, folder, temp):
     try:
         scan = json.loads(run(binary, "scan", *args, "--json"))
         assert scan["source_sha256"] == before
-        run(binary, "dump", *args, "--target", out)
+        events = run(binary, "--agent", "dump", *args, "--target", out).splitlines()
+        result = json.loads(events[-1])
         manifest = json.loads((out / "manifest.json").read_text())
+        assert result["event"] == "result" and result["exit_code"] == 0 and result["ok"]
+        assert result["summary"] == manifest
         rows = manifest["files"]
         actual = {r["output"]: sha(out / r["output"]) for r in rows}
+        assert len(actual) == len(rows), "multiple candidates share one output"
         for r in rows:
             assert actual[r["output"]] == r["content_sha256"]
         good = [r for r in rows if r["ok"]]
         false = [
-            r["path"] for r in good if actual[r["output"]] != expected.get(r["path"])
+            r["output"]
+            for r in rows
+            if (r["ok"] or r["status"] == "VERIFIED")
+            and (
+                r["ok"] != (r["status"] == "VERIFIED")
+                or r["engine"] != "journal"
+                or r["kind"] != "DELETED"
+                or actual[r["output"]] != expected.get(r["path"])
+            )
         ]
         metrics = {
             "variant": variant,
@@ -62,8 +74,11 @@ def check(binary, variant, scenario, folder, temp):
             "false_ok": false,
         }
         assert not false, metrics
-        by_path = {r["path"]: r for r in rows}
+        by_path = collections.defaultdict(list)
+        for row in rows:
+            by_path[row["path"]].append(row)
         if scenario in {"S1", "S4", "S6", "S8"}:
+            assert len(good) == len(expected)
             assert {r["path"]: actual[r["output"]] for r in good} == expected
         if scenario == "S4":
             assert scan["needs_recovery"] and scan["replayed_blocks"] > 0
@@ -74,7 +89,7 @@ def check(binary, variant, scenario, folder, temp):
                 for r in rows
             )
         if scenario == "S2":
-            row = by_path[gold["path"]]
+            (row,) = by_path[gold["path"]]
             assert (
                 row["status"] == "PARTIAL"
                 and row["damaged_ranges"] == gold["damaged_ranges"]
@@ -82,16 +97,32 @@ def check(binary, variant, scenario, folder, temp):
             )
             metrics["damage"] = row["damaged_ranges"]
         if scenario == "S7":
-            row = by_path[gold["path"]]
+            (row,) = by_path[gold["path"]]
             assert actual[row["output"]] == gold["sha256"] and len(row["runs"]) >= 5
             metrics["runs"] = len(row["runs"])
         if scenario == "S5":
-            row = by_path["/study/analyze.py"]
-            assert (
-                row["kind"] == "PREV_VERSION"
-                and actual[row["output"]] == expected[row["path"]]
+            assert rows and all(
+                r["kind"] == "PREV_VERSION" and not r["ok"] for r in rows
             )
+            assert any(
+                r["path"] == "/study/analyze.py"
+                and actual[r["output"]] == expected[r["path"]]
+                for r in rows
+            )
+            for r in rows:
+                if r["path"] == "/study/analyze.py":
+                    assert r["status"] == "UNVERIFIED" and not r["damaged_ranges"]
+                else:
+                    assert r["status"] == "PARTIAL" and r["damaged_ranges"] == [
+                        [0, r["size"]]
+                    ]
         if scenario == "S3":
+            assert rows and all(
+                r["engine"] in {"carve", "orphan"}
+                and r["status"] == "UNVERIFIED"
+                and not r["ok"]
+                for r in rows
+            )
             by_hash = collections.defaultdict(set)
             for r in rows:
                 by_hash[actual[r["output"]]].add(r["name"])

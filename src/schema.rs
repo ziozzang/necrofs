@@ -98,6 +98,9 @@ pub(crate) fn get(name: &str) -> Result<Value> {
         "candidate" => candidate(),
         "manifest" => {
             let mut entry = candidate();
+            // Human directory exports can skip readback, leaving even VERIFIED rows ok=false.
+            entry["if"] = json!({"properties":{"ok":{"const":true}}});
+            entry["then"] = json!({"properties":{"status":{"const":"VERIFIED"}}});
             if let Some(required) = entry["required"].as_array_mut() {
                 required.extend([json!("output"), json!("ok")]);
             }

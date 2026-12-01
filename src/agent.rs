@@ -63,12 +63,7 @@ impl Output {
 
     pub(crate) fn warning(self, message: &str) -> Result<()> {
         if self.agent {
-            let first = message.split_whitespace().next().unwrap_or("");
-            let code = if explanation(first).is_some() {
-                first
-            } else {
-                "SCAN_WARNING"
-            };
+            let code = warning_code(message);
             crate::json(
                 &json!({"event":"warning","code":code,"message":message,"explain":format!("necrofs explain {code}")}),
             )?;
@@ -160,9 +155,21 @@ pub(crate) fn guide(topic: Option<&str>, all: bool, ko: bool) -> Result<String> 
     Ok(index + &sections.join("\n\n"))
 }
 
+const WARNINGS: &str = include_str!("../docs/agent/warnings.tsv");
+
+fn warning_code(message: &str) -> &str {
+    let first = message.split_whitespace().next().unwrap_or("");
+    WARNINGS
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(code, _)| *code == first)
+        .map_or("SCAN_WARNING", |(code, _)| code)
+}
+
 pub(crate) fn explanation(key: &str) -> Option<&'static str> {
     include_str!("../docs/agent/glossary.tsv")
         .lines()
+        .chain(WARNINGS.lines())
         .filter_map(|s| s.split_once('\t'))
         .find_map(|(keys, text)| {
             keys.split('|')
@@ -292,20 +299,33 @@ fn access(path: &Path, mode: i32) -> Result<bool> {
 }
 
 pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Value> {
+    let explicit = target.is_some();
     let target = std::path::absolute(target.unwrap_or(Path::new(".")))?;
+    let parent = if explicit {
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::Output("missing recovery parent".into()))?;
+        if !parent.is_dir() {
+            return Err(Error::Output(
+                "recovery parent must be an existing directory".into(),
+            ));
+        }
+        parent
+    } else {
+        target.as_path()
+    };
     let source_report = if let Some(path) = source {
         let src = Source::resolve(path)?;
         src.assert_not_on_source(&target)?;
+        src.guard_staging_parent(parent)?;
         json!({"path":path_text(path)?,"kind":src.kind,"mounted_rw":src.mounted_rw,
             "readable":access(&src.path,libc::R_OK)?})
     } else {
         Value::Null
     };
-    let parent = if target.is_dir() {
-        target.as_path()
-    } else {
-        target.parent().unwrap_or(&target)
-    };
+    if explicit {
+        export::check_file_destination(&target, crate::cli::TargetKind::Directory)?;
+    }
     let mut tools = serde_json::Map::new();
     for name in ["mke2fs", "debugfs"] {
         let path = Path::new("/usr/sbin").join(name);
@@ -350,6 +370,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn prose_and_field_names_are_not_warning_codes() {
+        for message in ["A block was skipped", "Size unknown", "ok", "0 files"] {
+            assert_eq!(warning_code(message), "SCAN_WARNING");
+        }
+        assert_eq!(
+            warning_code("EXTENT_TREE_INCOMPLETE 42"),
+            "EXTENT_TREE_INCOMPLETE"
+        );
     }
 
     #[test]

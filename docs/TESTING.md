@@ -114,3 +114,7 @@ Run `cargo test --locked --test stage6 -- --nocapture`. S3 compares output bytes
 ## Stage 7
 
 Run `cargo build --release --locked`, then `python3 tests/stage7_acceptance.py target/release/necrofs` for the 17-image S1–S8 matrix. The oracle hashes exported files independently and checks every file marked ok by original path. Run `python3 tests/stage7_performance.py target/release/necrofs` separately. It creates a 10 GiB sparse ext4 file, creates and deletes a probe script with debugfs, scans into a new catalog and verifies that the probe survived. The 300-second budget covers the scan command, including source hashing and catalog publication. Image preparation and independent before/after hashes are outside the timed interval. Both gates use unmounted regular files.
+
+The Stage 7 cargo integration tests now run the 17-image matrix and use strace to observe the directory readback. They check the block-write confirmation with regular image paths before device access. Add `--dense` to the performance command to fill the image before formatting. Both performance scans enforce a 512 MiB address-space limit.
+
+To exercise the block writer without mounting anything, run `scripts/test_export_loop.sh "$PWD/target/release/necrofs" --unmounted-only`. This includes missing, mismatched and agent confirmations, source/backing overlap, too-small loop capacity and a successful human-confirmed export followed by readback.

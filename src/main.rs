@@ -264,10 +264,15 @@ fn main() -> ExitCode {
     }
     let result = output.start().and_then(|()| {
         if agent
-            && options().filter_map(|a| a.to_str()).any(|a| {
+            && options().any(|a| {
                 matches!(
-                    a.split('=').next(),
-                    Some("--force-live" | "--allow-same-device")
+                    a.as_encoded_bytes().split(|&b| b == b'=').next(),
+                    Some(
+                        b"--force-live"
+                            | b"--allow-same-device"
+                            | b"--no-verify-hash"
+                            | b"--i-understand-this-erases"
+                    )
                 )
             })
         {

@@ -379,3 +379,18 @@ Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
 cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
 ```
+
+## Stage 7 cross-review
+
+The acceptance suite now runs from cargo test and checks all 141 outputs from 17 fixed images, including the complete but unverified previous script and all carved rows. A trial assertion that every previous version was UNVERIFIED failed on four wholly damaged versions. The final fixture assertions check the complete script separately and require PARTIAL with the exact whole-file damage interval for the other rows. The CRLF cache migration regression also failed against the pre-migration binary. Catalog version 10 rescans older source-bound records.
+
+The 118 successful rows matched original paths and independent hashes. The 23 other rows had no success flag. Dedicated regular-file and private unmounted loop tests exercised source alias and capacity refusal, exact block confirmation, staged output readback, and digest mismatch before publication. All seven report schemas passed validation. Both 10 GiB layouts passed with a 512 MiB address-space limit. See RESULT.md for timings.
+
+```text
+cargo fmt --check  (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 08s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+81 passed, 0 failed, 0 ignored (all test binaries combined)
+```

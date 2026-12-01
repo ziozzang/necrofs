@@ -225,7 +225,7 @@ pub(crate) struct Dump {
     /// Repeatable mke2fs setting: label=NAME, block-size=1024|2048|4096, reserved-percent=0..10.
     #[arg(long, hide_short_help = true)]
     pub mkfs_option: Vec<String>,
-    /// Authorize block writes by repeating the exact spelling of --target.
+    /// Human mode only: authorize block writes by repeating the exact spelling of --target.
     #[arg(long, value_name = "DEVICE", hide_short_help = true)]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Directory, new filesystem image or existing block-device path.
@@ -234,7 +234,7 @@ pub(crate) struct Dump {
     /// Flatten the original directory hierarchy.
     #[arg(long, hide_short_help = true)]
     pub no_preserve_tree: bool,
-    /// Skip rereading output files for hash verification (directory output only).
+    /// Human mode only: skip rereading directory output files for hash verification.
     #[arg(long, hide_short_help = true)]
     pub no_verify_hash: bool,
 }

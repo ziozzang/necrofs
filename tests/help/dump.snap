@@ -56,7 +56,7 @@ Options:
           Repeatable mke2fs setting: label=NAME, block-size=1024|2048|4096, reserved-percent=0..10
 
       --i-understand-this-erases <DEVICE>
-          Authorize block writes by repeating the exact spelling of --target
+          Human mode only: authorize block writes by repeating the exact spelling of --target
 
       --target <TARGET>
           Directory, new filesystem image or existing block-device path
@@ -65,7 +65,7 @@ Options:
           Flatten the original directory hierarchy
 
       --no-verify-hash
-          Skip rereading output files for hash verification (directory output only)
+          Human mode only: skip rereading directory output files for hash verification
 
   -h, --help
           Print help (see a summary with '-h')

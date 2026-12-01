@@ -2,7 +2,7 @@
 
 Stop writes, acquire an unmounted copy and record its SHA-256. Use separate recovery storage. Check access and free space with doctor, inspect the filesystem, then review the commands returned by plan. Run scan, timeline, filter and dump. Compare recovered files with independent pre-deletion hashes and recheck the source hash.
 
-In agent mode read one JSON event per stdout line and check the final result, including its exit_code. File-level ok is recorded independently in the manifest. Plan creates no files. Review steps and pass each argv directly to a process without a shell. Safety overrides --force-live and --allow-same-device return exit 22 and needs_human.
+In agent mode read one JSON event per stdout line and check the final result, including its exit_code. File-level ok is recorded independently in the manifest. Plan creates no files. Review steps and pass each argv directly to a process without a shell. Safety overrides --force-live, --allow-same-device, --no-verify-hash and --i-understand-this-erases return exit 22 and needs_human.
 
 ```sh
 necrofs doctor --source copy.img --target restored

@@ -188,6 +188,7 @@ impl Clues {
                 if self.copy_count == MAX_CLUES {
                     break;
                 }
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
                 let Some((digest, field)) = line.split_at_checked(64) else {
                     continue;
                 };

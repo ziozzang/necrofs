@@ -1,0 +1,20 @@
+LIVE_SOURCE	The source filesystem is writable through a mount. Obtain an unmounted copy.
+SCAN_WARNING	Inspect the full diagnostic. Some metadata or candidate evidence may be incomplete.
+NEEDS_RECOVERY	Journal replay is pending. Scan uses a committed metadata overlay in memory.
+DISCARD_SUPPORTED	The underlying device advertises discard. Consult discard history if data blocks read as zero.
+FAST_COMMIT	The journal uses fast-commit records. Their contents cannot be reconstructed here.
+INLINE_DATA	File data may reside inside an inode. Recovery of inline contents is limited.
+BIGALLOC	Allocation is measured in clusters. Block-level recovery requires a supported allocation layout.
+META_BG	Descriptor placement differs from the supported conventional block-group layout.
+EXTERNAL_JOURNAL	The journal lives outside this filesystem. The supplied source lacks those journal blocks.
+ENCRYPT	The filesystem supports encryption. Encrypted names and contents require the appropriate keys.
+BAD_RANGES	Sector reads failed. The reader recorded byte ranges and returned zeros for unavailable bytes.
+JOURNAL_BACKUP	The journal was located using its superblock backup mapping.
+JOURNAL_LOCATION_INFERRED	The journal location was inferred from signatures. Treat its evidence conservatively.
+UNSUPPORTED_JOURNAL_COMPAT	The journal has unsupported features. Review the journal report before relying on an event.
+INVALID_TRANSACTION	A journal transaction failed structural validation. Its copies cannot establish reliable history.
+NO_JOURNAL	The source has no usable internal journal. Review free-space candidates.
+UNREADABLE_NAME_TRACE	The name evidence could not be read. Review remaining name hypotheses and their sources.
+UNSUPPORTED_INODE	The historical inode uses unsupported features. Its file mapping may be unavailable.
+EXTENT_TREE_INCOMPLETE	Only part of the extent map survived. Check the damaged ranges before using the output.
+OLDER_INODE_COPY	An older inode version supplied the available mapping. It can describe earlier bytes.

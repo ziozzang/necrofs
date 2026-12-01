@@ -319,3 +319,18 @@ Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.14s
 cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
 ```
+
+## 7단계 교차 리뷰 재검증
+
+고정 이미지 17개에서 출력 141개를 검사했다. 성공으로 표시한 118개는 모두 원래 경로와 독립적으로 계산한 해시가 맞았고 나머지 23개에는 성공 표시가 없었다. 초기 시험에서 모든 이전 판에 미검증 상태를 요구했더니 전체가 손상된 4개에서 실패했다. 최종 시험은 온전히 남은 이전 스크립트와 전체가 손상된 이전 판의 상태·손상 구간을 따로 확인한다. Windows 줄바꿈 이름 단서는 카탈로그 형식 변경 전의 실행 파일에서 기존 기록 재검사가 실패했고, 10판에서는 이전 기록을 다시 스캔한다.
+
+임시 이미지와 마운트하지 않은 전용 loop로 원본 겹침, 부족한 용량, 덮어쓰기 승인, 기록 후 재읽기와 해시 불일치 거부를 확인했다. 보고서 규격 7종을 확인했고 10 GiB 성능 시험 두 종류 모두 가상 메모리 512 MiB 제한에서 통과했다. 측정값은 RESULT.md에 적었다.
+
+```text
+cargo fmt --check  (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 08s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+81 passed, 0 failed, 0 ignored (all test binaries combined)
+```

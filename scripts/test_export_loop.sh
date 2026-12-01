@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 bin=${1:-"$ROOT/target/debug/necrofs"}
+[[ $# -le 1 || ( $# == 2 && $2 == --unmounted-only ) ]] || exit 2
 [[ $(id -u) != 0 && -f $bin && -x $bin ]]
 source "$ROOT/scripts/private_loop.sh"
 zstd -qd "$ROOT/tests/fixtures/images/F1/deleted.img.zst" -o "$work/source"
@@ -47,7 +48,16 @@ with_readonly_loop "$image" shared_refusal
 before=$(sha256sum "$image")
 refuse dump
 refuse dump --agent
-refuse dump --agent --i-understand-this-erases "$loop/"
+refuse dump --i-understand-this-erases "$loop/"
+agent_code=0
+dump --agent "${confirm[@]}" > "$work/agent-result" || agent_code=$?
+[[ $agent_code == 22 ]]
+python3 - "$work/agent-result" <<'PYTEST'
+import json, sys
+from pathlib import Path
+last = json.loads(Path(sys.argv[1]).read_text().splitlines()[-1])
+assert last["needs_human"] and last["error"]["code"] == "HUMAN_REQUIRED"
+PYTEST
 refuse dump --size 64MiB "${confirm[@]}"
 our_loop
 refuse sudo -n "$bin" dump --source "$image" --catalog "$work/unused" --target-kind block --target "$loop" "${confirm[@]}"
@@ -59,7 +69,7 @@ our_loop
 touch "$work/cache.trace"
 sudo -n strace -y -e trace=fsync,ioctl,openat -o "$work/cache.trace" "$bin" dump \
     --source "$work/source" --catalog "$work/catalog" --target-kind block --target "$loop" \
-    --agent "${confirm[@]}" > "$work/report.json"
+    --json "${confirm[@]}" > "$work/report.json"
 python3 - "$work/cache.trace" "$loop" <<'PYTEST'
 import sys
 from pathlib import Path
@@ -70,6 +80,20 @@ flush = next((i for i, line in enumerate(lines) if i > sync and fd in line and "
 assert flush is not None, "no successful BLKFLSBUF after fsync on the output loop"
 assert any('"' + sys.argv[2] + '"' in line and "O_RDONLY" in line for line in lines[flush+1:])
 PYTEST
+if [[ ${2:-} == --unmounted-only ]]; then
+    detach_image
+    debugfs -R 'cat /manifest.json' "$image" > "$work/on-disk.json"
+    python3 - "$work/report.json" "$work/on-disk.json" <<'PYTEST'
+import json, sys
+from pathlib import Path
+report, on_disk = (json.loads(Path(p).read_text()) for p in sys.argv[1:])
+assert report == on_disk and len(report["files"]) == 9
+assert all(row["ok"] for row in report["files"])
+PYTEST
+    [[ $(sha256sum "$work/source") == "$source_hash" ]]
+    echo "PASS: confirmation, capacity, overlap and cache-flushed readback on private unmounted loops."
+    exit 0
+fi
 mount_image ro,noload
 our_mount
 sudo -n /usr/bin/python3 -I - "$mnt" <<'PY'

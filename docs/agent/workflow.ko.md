@@ -2,7 +2,7 @@
 
 원본의 쓰기를 멈추고 언마운트한 사본의 SHA-256을 기록한다. 별도 저장소에 복구한다. doctor로 권한과 공간을 점검하고 inspect로 원본을 확인한다. plan으로 명령을 검토하고 scan, timeline, filter, dump 순서로 진행한다. 출력 해시를 삭제 전 자료와 비교하고 원본 해시를 다시 확인한다.
 
-에이전트 모드에서는 표준 출력의 JSON을 한 줄씩 읽고 마지막 result의 ok와 exit_code를 확인한다. 각 파일의 ok는 manifest에서 별도로 확인한다. plan은 파일을 만들지 않는다. 검토한 steps의 argv를 셸 없이 그대로 전달할 수 있다. --force-live와 --allow-same-device는 종료 22와 needs_human으로 거절한다.
+에이전트 모드에서는 표준 출력의 JSON을 한 줄씩 읽고 마지막 result의 ok와 exit_code를 확인한다. 각 파일의 ok는 manifest에서 별도로 확인한다. plan은 파일을 만들지 않는다. 검토한 steps의 argv를 셸 없이 그대로 전달할 수 있다. --force-live, --allow-same-device, --no-verify-hash, --i-understand-this-erases는 종료 22와 needs_human으로 거절한다.
 
 ```sh
 necrofs doctor --source copy.img --target restored

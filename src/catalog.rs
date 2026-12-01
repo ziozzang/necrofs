@@ -76,7 +76,7 @@ pub(crate) fn save(
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     tx.execute(
-        "INSERT INTO source VALUES(9,?,?,?,?)",
+        "INSERT INTO source VALUES(10,?,?,?,?)",
         params![
             digest,
             dirty,
@@ -203,8 +203,8 @@ pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Option<Snapshot>> {
         ));
     }
     match version {
-        1..=8 => return Ok(None), // Recompute confidence from the digest-matched source.
-        9 => (),
+        1..=9 => return Ok(None), // Recompute confidence from the digest-matched source.
+        10 => (),
         _ => return Err(Error::Invalid("unsupported catalog version".into())),
     }
     let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation,path")?;
