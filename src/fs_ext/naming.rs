@@ -63,7 +63,14 @@ fn ext(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, ext)| ext)
 }
 
+fn checksum_list(name: &str) -> bool {
+    name == "SHA256SUMS" || name.ends_with(".sha256")
+}
+
 pub(super) fn interesting(name: &str) -> bool {
+    if checksum_list(name) {
+        return true;
+    }
     matches!(ext(name), "py" | "sh" | "m" | "R" | "pyc" | "asv") || name.ends_with("history")
 }
 
@@ -101,7 +108,7 @@ fn pyc_header(bytes: &[u8]) -> bool {
 
 impl Clues {
     pub(super) fn reserve_trace(&mut self, name: &str, size: u64) -> bool {
-        let saturated = if name.ends_with(".asv") {
+        let saturated = if name.ends_with(".asv") || checksum_list(name) {
             self.copy_count >= MAX_CLUES
         } else {
             self.references.len() >= MAX_REFERENCES
@@ -172,6 +179,38 @@ impl Clues {
             return;
         }
         let file = path.rsplit('/').next().unwrap_or(path);
+        if checksum_list(file) {
+            // Accept only complete GNU sha256sum records from a bounded trace.
+            if bytes.len() as u64 != size {
+                return;
+            }
+            for line in bytes.split(|&b| b == b'\n').take(MAX_CLUES) {
+                if self.copy_count == MAX_CLUES {
+                    break;
+                }
+                let Some((digest, field)) = line.split_at_checked(64) else {
+                    continue;
+                };
+                let Some(name) = field
+                    .strip_prefix(b"  ")
+                    .or_else(|| field.strip_prefix(b" *"))
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .and_then(basename)
+                else {
+                    continue;
+                };
+                if digest.iter().all(u8::is_ascii_hexdigit)
+                    && let Ok(hash) = std::str::from_utf8(digest)
+                {
+                    self.copies
+                        .entry(hash.to_ascii_lowercase())
+                        .or_default()
+                        .push(Hypothesis::new(name, 4, 0.92, path));
+                    self.copy_count += 1;
+                }
+            }
+            return;
+        }
         if let Some(stem) = file.strip_suffix(".asv") {
             if self.copy_count < MAX_CLUES
                 && bytes.len() as u64 == size
