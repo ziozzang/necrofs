@@ -16,6 +16,7 @@ pub(super) fn blob(mut next: impl FnMut() -> Result<Vec<u8>>) -> Result<Option<B
     let mut scratch = [0; 8192];
     let mut input = Vec::new();
     let mut pos = 0;
+    let mut expected = None;
     loop {
         if pos == input.len() {
             input = next()?;
@@ -23,7 +24,11 @@ pub(super) fn blob(mut next: impl FnMut() -> Result<Vec<u8>>) -> Result<Option<B
         }
         let start = decoder.total_in();
         let end = decoder.total_out();
-        let Ok(status) = decoder.decompress(&input[pos..], &mut scratch, FlushDecompress::None)
+        // Request only the header first, then at most one byte past the declared EOF.
+        let allowance = expected.map_or(32, |(_, total)| total + 1) - output.len();
+        let chunk = allowance.min(scratch.len());
+        let Ok(status) =
+            decoder.decompress(&input[pos..], &mut scratch[..chunk], FlushDecompress::None)
         else {
             return Ok(None);
         };
@@ -36,6 +41,24 @@ pub(super) fn blob(mut next: impl FnMut() -> Result<Vec<u8>>) -> Result<Option<B
         if output.len() >= 5 && !output.starts_with(b"blob ") {
             return Ok(None);
         }
+        if expected.is_none() {
+            if let Some(split) = output.iter().position(|&b| b == 0) {
+                let length = output.get(5..split).and_then(|digits| {
+                    let text = std::str::from_utf8(digits).ok()?;
+                    let n = text.parse::<usize>().ok()?;
+                    (n <= MAX_OBJECT && n.to_string() == text).then_some(n)
+                });
+                let Some(total) = length.map(|n| n + split + 1).filter(|n| *n <= MAX_OBJECT) else {
+                    return Ok(None);
+                };
+                expected = Some((split + 1, total));
+            } else if output.len() == 32 {
+                return Ok(None);
+            }
+        }
+        if expected.is_some_and(|(_, total)| output.len() > total) {
+            return Ok(None);
+        }
         pos += consumed;
         if status == Status::StreamEnd {
             break;
@@ -44,17 +67,45 @@ pub(super) fn blob(mut next: impl FnMut() -> Result<Vec<u8>>) -> Result<Option<B
             return Ok(None);
         }
     }
-    let Some(split) = output.iter().take(32).position(|&b| b == 0) else {
+    let Some((header, _)) = expected.filter(|(_, total)| *total == output.len()) else {
         return Ok(None);
     };
-    let len = output.len() - split - 1;
-    if output[..split] != *format!("blob {len}").as_bytes() {
-        return Ok(None);
-    }
     let oid = format!("{:x}", Sha1::digest(&output));
     Ok(Some(Blob {
-        payload: output.split_off(split + 1),
+        payload: output.split_off(header),
         compressed: decoder.total_in(),
         oid,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    #[test]
+    fn invalid_header_or_extra_payload_stops_before_reading_the_tail() {
+        for header in [
+            b"blob 999999999999999999999999999999".as_slice(),
+            b"blob 1\0xx",
+            b"blob 01\0",
+            b"blob 16777217\0",
+        ] {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+            encoder.write_all(header).unwrap();
+            encoder.write_all(&[b'x'; 8192]).unwrap();
+            let compressed = encoder.finish().unwrap();
+            let mut reads = 0;
+            assert!(
+                blob(|| {
+                    reads += 1;
+                    assert_eq!(reads, 1);
+                    Ok(compressed[..128].to_vec())
+                })
+                .unwrap()
+                .is_none()
+            );
+        }
+    }
 }

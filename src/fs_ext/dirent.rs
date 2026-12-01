@@ -98,7 +98,10 @@ pub(super) fn slack(mut bytes: &[u8], typed: bool, max_ino: u32) -> Vec<(u32, St
             {
                 break;
             }
-            out.push((ino, escaped(name)));
+            let label = escaped(name);
+            if label.len() <= 255 {
+                out.push((ino, label));
+            }
             tail = &tail[span..];
         }
         bytes = &bytes[length..];
@@ -114,7 +117,7 @@ fn shape(bytes: &[u8], typed: bool) -> Option<(u32, usize, usize)> {
     } else {
         usize::from(le16(bytes, DE_NAME_LEN).ok()?)
     };
-    (length >= DE_NAME + n && length.is_multiple_of(4) && length <= bytes.len())
+    (n <= 255 && length >= DE_NAME + n && length.is_multiple_of(4) && length <= bytes.len())
         .then_some((ino, length, n))
 }
 
@@ -124,5 +127,17 @@ mod tests {
     #[test]
     fn zero_record_cannot_loop() {
         assert!(entries(&[0; 32], 4096, true, 16).is_err());
+    }
+    #[test]
+    fn untyped_slack_rejects_oversize_raw_and_escaped_names() {
+        for (size, byte, valid) in [(256usize, b'x', false), (90, 255, false), (255, b'a', true)] {
+            let mut block = vec![0; 512];
+            block[4..6].copy_from_slice(&512u16.to_le_bytes());
+            block[8..12].copy_from_slice(&2u32.to_le_bytes());
+            block[12..14].copy_from_slice(&504u16.to_le_bytes());
+            block[14..16].copy_from_slice(&(size as u16).to_le_bytes());
+            block[16..16 + size].fill(byte);
+            assert_eq!(slack(&block, false, 16).len(), usize::from(valid));
+        }
     }
 }

@@ -116,6 +116,7 @@ impl Event {
     /// Require a trusted journal identity and deletion interval before checking file bytes.
     pub(crate) fn has_verified_provenance(&self) -> bool {
         self.evidence.engine == Engine::Journal
+            && !self.name_evidence.is_empty()
             && self.trusted
             && self.ino.is_some()
             && self.generation.is_some()
@@ -163,11 +164,11 @@ fn current_dirs(
             for n in r.physical..r.physical + r.length {
                 owners.insert(n, ino);
                 let bytes = vol.block(n)?;
-                if scan_names {
+                if scan_names && !clues.slack_full() {
                     for (child, name) in
                         dirent::slack(&bytes, vol.fs.incompat & 2 != 0, vol.fs.inodes)
                     {
-                        clues.slack.entry(child).or_default().insert(name);
+                        clues.add_slack(child, name);
                     }
                 }
                 for (child, name, _) in dirent::typed_entries(
@@ -181,17 +182,18 @@ fn current_dirs(
                     if scan_names && mode == 0x8000 && super::naming::interesting(&name) {
                         let flags = le32(&record, I_FLAGS)?;
                         let size = size(&record)?;
-                        if flags & (0x10000000 | 0x800 | 4) == 0 && size <= 65536 && size > 0 {
-                            let runs = match mapping::runs(vol, &record, size, flags) {
-                                Ok(runs) => runs,
-                                Err(crate::error::Error::Invalid(_)) => {
-                                    warnings.push(format!("UNREADABLE_NAME_TRACE {child}"));
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
-                            };
-                            let bytes = super::naming::sample(vol, &runs, size, true)?;
-                            clues.trace(&format!("{path}/{name}"), &bytes, size);
+                        if flags & (0x10000000 | 0x800 | 4) == 0
+                            && size <= 65536
+                            && size > 0
+                            && clues.reserve_trace(&name, size)
+                        {
+                            let trace = mapping::runs(vol, &record, size, flags)
+                                .and_then(|runs| super::naming::sample(vol, &runs, size, true));
+                            if let Some(bytes) = super::naming::optional_trace(trace, || {
+                                warnings.push(format!("UNREADABLE_NAME_TRACE {child}"));
+                            })? {
+                                clues.trace(&format!("{path}/{name}"), &bytes, size);
+                            }
                         }
                     }
                     if mode == 0x4000 {
@@ -736,6 +738,36 @@ thread_local! { static PATH_VISITS: std::cell::Cell<usize> = const { std::cell::
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn damaged_live_trace_bitmap_preserves_directory_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("volume.img");
+        assert!(
+            std::process::Command::new("zstd")
+                .args(["-qd", "tests/fixtures/images/F1/before.img.zst", "-o"])
+                .arg(&image)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut reader = BlockReader::open(&image, &image.metadata().unwrap()).unwrap();
+        let fs = Superblock::read(&mut reader).unwrap();
+        let mut vol = Volume::bootstrap(&mut reader, &fs).unwrap();
+        let descriptor = u64::from(fs.first_data_block) + 1;
+        let mut bytes = vol.block(descriptor).unwrap();
+        bytes[BG_BLOCK_BITMAP..BG_BLOCK_BITMAP + 4].fill(0xff);
+        vol.install(BTreeMap::from([(descriptor, bytes)]));
+        let mut warnings = Vec::new();
+        let (paths, _) =
+            current_dirs(&mut vol, &mut Default::default(), true, &mut warnings).unwrap();
+        assert!(paths.values().any(|p| p == "/study"));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("UNREADABLE_NAME_TRACE "))
+        );
+    }
+
     #[test]
     fn bad_journal_sector_invalidates_history() {
         use crate::safety::reader::BadRange;

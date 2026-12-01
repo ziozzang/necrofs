@@ -101,8 +101,9 @@ impl<'a> Recovery<'a> {
             });
         }
         let mut hash = Sha256::new();
-        let mut content = (event.evidence.engine == Engine::Journal)
-            .then(|| super::content::ContentCheck::new(&event.name));
+        let mut content = (event.evidence.engine == Engine::Journal
+            && !event.name_evidence.is_empty())
+        .then(|| super::content::ContentCheck::new(&event.name));
         let mut initialized = 0u64;
         let mut nonzero = false;
         let mut free = 0u64;
