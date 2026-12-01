@@ -110,3 +110,7 @@ The one-time producer `scripts/make_stage5_fixtures.sh` requires an ordinary use
 ### Stage 6
 
 Run `cargo test --locked --test stage6 -- --nocapture`. S3 compares output bytes with the original F1 digests before counting exact basenames. The denominator includes all nine original files. S5 compares the surviving replacement with its known text and the recovered previous version with the original F1 path and digest. The checked-in compressed overwrite image permits rootless replay. To create a fresh S5 fixture in a checkout without `tests/fixtures/stage6`, use `scripts/make_stage6_fixture.sh` with private loop access. The independent E test uses debugfs on a new regular file and Python's zlib and hashlib as the Git oracle.
+
+## Stage 7
+
+Run `cargo build --release --locked`, then `python3 tests/stage7_acceptance.py target/release/necrofs` for the 17-image S1–S8 matrix. The oracle hashes exported files independently and checks every file marked ok by original path. Run `python3 tests/stage7_performance.py target/release/necrofs` separately. It creates a 10 GiB sparse ext4 file, creates and deletes a probe script with debugfs, scans into a new catalog and verifies that the probe survived. The 300-second budget covers the scan command, including source hashing and catalog publication. Image preparation and independent before/after hashes are outside the timed interval. Both gates use unmounted regular files.

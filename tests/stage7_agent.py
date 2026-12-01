@@ -97,8 +97,52 @@ def main(binary, validate_schemas=False):
             "/study/analyze",
         )["summary"]
         assert [c["path"] for c in result["files"]] == ["/study/analyze.py"]
+        candidate = result["files"][0]
+        catalog = next(
+            step["writes"][0] for step in plan["steps"] if step["id"] == "scan"
+        )
+        source_args = ["--source", src, "--catalog", catalog]
+        boundary = candidate["deleted_at"]
+        selection = [
+            "--filter",
+            f"deleted>={boundary}",
+            "--filter",
+            f"uid:{candidate['uid']}",
+            "--filter",
+            f"path-prefix:{candidate['path']}",
+            "--filter",
+            "engine:journal",
+            "--filter",
+            "status:VERIFIED",
+        ]
+        cached = call("--agent", "filter", *source_args, *selection)["summary"]["files"]
+        assert cached == [candidate]
+        assert not call(
+            "--agent",
+            "filter",
+            *source_args,
+            *selection,
+            "--filter",
+            f"deleted<{boundary}",
+        )["summary"]["files"]
+        assert (
+            call("--agent", "scan", *source_args, *selection)["summary"]["candidates"]
+            == 1
+        )
+        assert (
+            call(
+                "--agent",
+                "dump",
+                *source_args,
+                *selection,
+                "--dry-run",
+                "--target",
+                root / "subset",
+            )["summary"]["files"]
+            == 1
+        )
+        assert not (root / "subset").exists()
         if validators:
-            candidate = result["files"][0]
             validators["candidate"].validate(candidate)
             validators["plugin-request"].validate({"schema": 1, "candidate": candidate})
             validators["plugin-response"].validate(

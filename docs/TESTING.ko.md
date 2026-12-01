@@ -146,3 +146,7 @@ F1~F4에 각각 before.img.zst, deleted.img.zst와 expected.json이 있다. 정�
 ### 단계 6
 
 `cargo test --locked --test stage6 -- --nocapture`로 시험한다. S3는 원래 9개 파일과 복구 파일의 해시를 먼저 대조한 뒤 이름 정확도를 측정한다. S5는 살아 있는 파일의 새 내용과 복구한 이전 판의 원래 경로·해시를 각각 대조한다. 저장된 이미지를 쓰는 시험은 루트 권한이 필요 없다. 새 S5 이미지는 해당 픽스처 디렉터리가 없는 작업 사본에서 `scripts/make_stage6_fixture.sh`로 만든다. 보조 흔적 시험은 별도의 일반 파일 이미지에서 파이썬으로 계산한 정답과 비교한다.
+
+## 7단계
+
+`cargo build --release --locked` 후 `python3 tests/stage7_acceptance.py target/release/necrofs`로 S1~S8 이미지 17개를 시험한다. 출력 파일을 다시 읽어 성공 표시가 있는 모든 파일의 원래 경로와 해시를 대조한다. `python3 tests/stage7_performance.py target/release/necrofs`는 10 GiB 스파스 ext4 이미지를 만들고 시험 코드를 생성·삭제한 뒤 새 카탈로그로 스캔한다. 300초 측정 구간은 스캔 자체의 원본 해시 계산과 카탈로그 저장을 포함한다. 이미지 준비와 별도 전후 해시 계산은 구간 밖이다. 두 시험 모두 언마운트한 일반 파일을 사용한다.
