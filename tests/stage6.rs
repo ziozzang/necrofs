@@ -33,3 +33,14 @@ fn git_carving_after_stage5_limits() {
             .success()
     );
 }
+
+#[test]
+fn disk_image_preserves_mixed_auxiliary_and_journal_candidates() {
+    assert!(
+        std::process::Command::new("python3")
+            .args(["tests/stage6_disk.py", env!("CARGO_BIN_EXE_necrofs")])
+            .status()
+            .expect("run mixed disk image test")
+            .success()
+    );
+}
