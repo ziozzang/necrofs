@@ -121,7 +121,16 @@ impl<'a> Recovery<'a> {
             if let Some(r) = runs.peek().filter(|r| r.logical <= logical) {
                 let block = r.physical + (logical - r.logical);
                 mapped += 1;
-                let allocated = vol.block_allocated(block)?;
+                let allocated = match vol.block_allocated(block) {
+                    Ok(value) => value,
+                    // An unreadable allocation map cannot confirm historical bytes.
+                    Err(crate::error::Error::Invalid(_))
+                        if event.evidence.engine == Engine::Journal =>
+                    {
+                        true
+                    }
+                    Err(e) => return Err(e),
+                };
                 if !allocated {
                     free += 1;
                 }

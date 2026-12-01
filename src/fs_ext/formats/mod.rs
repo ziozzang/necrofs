@@ -226,8 +226,13 @@ fn matlab(first: &[u8], limit: u64, read: &mut ReadAt<'_>) -> Result<Option<Anal
             break;
         }
         let Some(kind @ (14 | 15)) = u32_at(&tag, le) else {
-            if !tag.is_empty() && tag.len() < 8 && tag.iter().any(|b| *b != 0) {
-                structural = false;
+            structural &= tag.iter().all(|b| *b == 0);
+            // Zero padding is plausible only through the rest of this block.
+            let bs = first.len() as u64;
+            let tail = (end.next_multiple_of(bs) - end).min(limit - end) as usize;
+            if structural && tail > tag.len() {
+                let padding = read(end + tag.len() as u64, tail - tag.len())?;
+                structural &= padding.len() == tail - tag.len() && padding.iter().all(|b| *b == 0);
             }
             break;
         };

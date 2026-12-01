@@ -59,6 +59,28 @@ def budgets_and_names(binary, folder):
         warnings = json.loads(db.execute("SELECT warnings FROM source").fetchone()[0])
     assert "Inference incomplete: inferred output size limit" in warnings
 
+    # Force a three-way flat collision on a 255-byte UTF-8 basename.
+    name = "한" * 85
+    with sqlite3.connect(out / "catalog") as db:
+        # Model three catalog paths referring to the same physical content.
+        shared = collisions[0]
+        for rowid, record in db.execute("SELECT rowid,record_json FROM candidates").fetchall():
+            row = json.loads(record)
+            if row["name"] == "block-16030.bin":
+                row = dict(shared)
+                row["name"] = name
+                row["path"] = f"/{rowid}/{name}"
+                db.execute("UPDATE candidates SET record_json=? WHERE rowid=?",
+                           (json.dumps(row), rowid))
+    flat = folder / "flat"
+    rows = json.loads(run(binary, "dump", "--source", image, "--catalog", out / "catalog",
+                          "--target", flat, "--no-preserve-tree", "--json"))["files"]
+    names = {Path(r["output"]).name for r in rows if r["path"].endswith("/" + name)}
+    suffix = f'.block-{shared["runs"][0]["physical"]}'
+    suffixes = ["", suffix, suffix + "-2"]
+    assert names == {"한" * ((255 - len(s)) // 3) + s for s in suffixes}, names
+    assert all((flat / "files_partial" / n).is_file() for n in names)
+
 
 def candidate_count(binary, folder):
     image = unpack(FIX / "F2/deleted.img.zst", folder)
@@ -89,7 +111,27 @@ def candidate_count(binary, folder):
     assert sha(image) == digest
 
 
+def damaged_group(binary, folder):
+    for variant, descriptor, affected in [("F2", 2048 + 7 * 64, False), ("F1", 4096, True)]:
+        case = folder / variant
+        case.mkdir()
+        image = unpack(FIX / variant / "deleted.img.zst", case)
+        # Corrupt either an unused group's bitmap pointer or the group that
+        # contains the recovered files. Only the latter loses allocation evidence.
+        with image.open("r+b") as disk:
+            disk.seek(descriptor)
+            disk.write(b"\xff" * 4)
+        rows = dump(binary, image, case / "result")
+        oracle = json.loads((FIX / variant / "expected.json").read_text())["files"]
+        expected = {f["path"]: f["sha256"] for f in oracle}
+        assert {r["path"]: r["content_sha256"] for r in rows if r["engine"] == "journal"} == expected
+        assert all(r["ok"] != affected for r in rows)
+        with sqlite3.connect(case / "result/catalog") as db:
+            warnings = json.loads(db.execute("SELECT warnings FROM source").fetchone()[0])
+        assert "Inference incomplete: block pointer outside filesystem" in warnings
+
+
 if __name__ == "__main__":
-    for case in (budgets_and_names, candidate_count):
+    for case in (budgets_and_names, candidate_count, damaged_group):
         with tempfile.TemporaryDirectory(dir=ROOT, prefix=".gate-") as tmp:
             case(sys.argv[1], Path(tmp))

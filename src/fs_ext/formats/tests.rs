@@ -223,6 +223,8 @@ fn mat_keeps_only_verified_frames_before_damaged_tags() {
     bytes.truncate(end);
     for tag in [
         &[14, 0, 0, 0][..],
+        &[42, 0, 0, 0, 8, 0, 0, 0],
+        &[0, 0, 0, 0, 0, 0, 0, 0, 0, 9],
         &[15, 0, 0, 0, 5, 0, 0, 0],
         &[14, 0, 0, 0, 255, 255, 255, 255],
     ] {

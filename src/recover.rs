@@ -76,7 +76,13 @@ impl Evidence {
             .into_iter()
             .map(|e| r.stream(e, &mut io::sink()))
             .collect::<Result<Vec<_>>>()?;
-        let warnings = r.discover(&h.journal, &mut rows, &mut h.clues)?;
+        // A damaged descriptor can point across groups (flex_bg). Stop inference
+        // when we cannot exclude all metadata, retaining already collected evidence.
+        let warnings = match r.discover(&h.journal, &mut rows, &mut h.clues) {
+            Ok(warnings) => warnings,
+            Err(Error::Invalid(reason)) => vec![format!("Inference incomplete: {reason}")],
+            Err(e) => return Err(e),
+        };
         h.journal.warnings.extend(warnings);
         r.infer_names(&mut h.clues, &mut rows)?;
         if self.digest()? != digest {
@@ -188,21 +194,37 @@ fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Res
     })
     .join(if flat { Path::new(name) } else { &decoded });
     if !used.insert(p.clone()) {
-        let mut suffix = name.to_owned();
-        if let (Some(ino), Some(generation)) = (c.event.ino, c.event.generation) {
-            suffix.push(format!(".inode-{ino}-{generation}"));
+        let suffix = if let (Some(ino), Some(generation)) = (c.event.ino, c.event.generation) {
+            format!(".inode-{ino}-{generation}")
         } else if let Some(run) = c.event.runs.first() {
-            suffix.push(format!(".block-{}", run.physical));
+            format!(".block-{}", run.physical)
         } else {
-            suffix.push(".inferred");
-        }
-        p.set_file_name(&suffix);
-        let mut number = 2;
-        while !used.insert(p.clone()) {
-            let mut numbered = suffix.clone();
-            numbered.push(format!("-{number}"));
-            p.set_file_name(numbered);
-            number += 1;
+            ".inferred".into()
+        };
+        let mut ending = suffix.clone();
+        for number in 2u64.. {
+            let bytes = name.as_bytes();
+            let limit = bytes.len().min(255 - ending.len());
+            // Preserve arbitrary Ext filename bytes and avoid splitting a UTF-8 character.
+            let mut keep = 0;
+            for chunk in bytes.utf8_chunks() {
+                let text = chunk.valid();
+                if limit - keep <= text.len() {
+                    keep += text.floor_char_boundary(limit - keep);
+                    break;
+                }
+                keep += text.len() + chunk.invalid().len().min(limit - keep - text.len());
+                if keep == limit {
+                    break;
+                }
+            }
+            let mut component = OsString::from_vec(bytes[..keep].to_vec());
+            component.push(&ending);
+            p.set_file_name(component);
+            if used.insert(p.clone()) {
+                break;
+            }
+            ending = format!("{suffix}-{number}");
         }
     }
     Ok(p)
