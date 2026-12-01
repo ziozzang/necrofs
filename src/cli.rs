@@ -12,6 +12,10 @@ pub(crate) struct Cli {
 pub(crate) enum Cmd {
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
+    /// Inspect historical transactions, metadata block copies and checksums.
+    Journal(JournalArgs),
+    /// List historical file versions and deletion evidence.
+    Timeline(Timeline),
 }
 
 #[derive(clap::Args)]
@@ -40,4 +44,22 @@ pub(crate) struct Inspect {
     /// Check a proposed plugin working directory.
     #[arg(long)]
     pub plugin_work_dir: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct JournalArgs {
+    /// Read an unmounted Ext filesystem image or block device.
+    #[arg(long)]
+    pub source: PathBuf,
+    /// Emit the complete machine-readable report.
+    #[arg(long)]
+    pub json: bool,
+}
+#[derive(clap::Args)]
+pub(crate) struct Timeline {
+    #[command(flatten)]
+    pub input: JournalArgs,
+    /// Print deletion events as CSV with a header.
+    #[arg(long, conflicts_with = "json")]
+    pub csv: bool,
 }

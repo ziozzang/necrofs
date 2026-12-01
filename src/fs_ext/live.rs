@@ -31,7 +31,7 @@ pub(crate) struct Entry {
     pub sha256: Option<String>,
 }
 
-fn timestamp(inode: &[u8], seconds: usize, extra: usize) -> Result<i64> {
+pub(super) fn timestamp(inode: &[u8], seconds: usize, extra: usize) -> Result<i64> {
     let base = i64::from(le32(inode, seconds)? as i32);
     let available = if inode.len() > I_EXTRA_SIZE {
         usize::from(le16(inode, I_EXTRA_SIZE)?)

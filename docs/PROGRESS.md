@@ -77,3 +77,26 @@ L3 PASS: block node, backing image and mount path; output guards 20; live refusa
 F1 (ETB0) sparse and large file hashes match
 F4 (DIND) sparse and large file hashes match
 ```
+
+## Stage 3 plan
+
+Recover all pre-deletion maps, sizes and names from S1 F1–F4 (SPEC §§6.2–6.3).
+Compare every checked copy and exercise tag formats, wrap, escape, missing commits and corrupt copies.
+Run the CLI gates before implementation, index the full journal, then reconstruct inode and directory history.
+Run formatting, Clippy and all rootless tests before publishing.
+
+Stage 3 passed. All 36 paths, sizes and pre-deletion mappings matched the frozen oracle. Every one of the 40 V3 data checksums matched. All 15 synthetic rings passed. D07–D08 document format and trust decisions.
+
+```text
+cargo test --test journal (red): error: unrecognized subcommand 'journal'
+cargo fmt --check: exit 0 (no output)
+cargo clippy --all-targets -- -D warnings:
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.91s
+cargo test:
+F1: 9 historical files, 18 journal copies checked.
+F2: 9 historical files, 22 journal copies checked.
+F3: 9 historical files, 16 journal copies checked.
+F4: 9 historical files, 16 journal copies checked.
+Synthetic rings: five tag layouts, wrap, escape, missing commit and checksum mismatch.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.98s
+```

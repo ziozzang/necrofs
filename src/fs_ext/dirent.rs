@@ -3,11 +3,24 @@ use crate::error::Result;
 
 /// Decode a single directory block, skipping index records and checksum tails.
 pub(super) fn entries(
-    mut bytes: &[u8],
+    bytes: &[u8],
     block_size: u32,
     typed: bool,
     max_ino: u32,
 ) -> Result<Vec<(u32, String)>> {
+    Ok(typed_entries(bytes, block_size, typed, max_ino)?
+        .into_iter()
+        .map(|(i, n, _)| (i, n))
+        .collect())
+}
+
+/// Read valid directory entries together with their stored type.
+pub(super) fn typed_entries(
+    mut bytes: &[u8],
+    block_size: u32,
+    typed: bool,
+    max_ino: u32,
+) -> Result<Vec<(u32, String, u8)>> {
     let mut result = Vec::new();
     while !bytes.is_empty() {
         let ino = le32(bytes, DE_INODE)?;
@@ -54,7 +67,7 @@ pub(super) fn entries(
                 label.push_str(&format!("%{byte:02X}"));
             }
         }
-        result.push((ino, label));
+        result.push((ino, label, if typed { entry[7] } else { 0 }));
     }
     Ok(result)
 }

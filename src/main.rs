@@ -106,9 +106,84 @@ fn inspect(opts: Inspect) -> Result<()> {
     Ok(())
 }
 
+fn history(path: &std::path::Path) -> Result<fs_ext::history::History> {
+    let src = Source::resolve(path)?;
+    if src.mounted_rw {
+        return Err(Error::Live);
+    }
+    let mut reader = BlockReader::open(&src.path, &src.metadata)?;
+    let fs = Superblock::read(&mut reader)?;
+    fs_ext::history::read(&mut reader, &fs)
+}
+fn json(value: &impl Serialize) -> Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, value).map_err(io::Error::other)?;
+    writeln!(out)?;
+    Ok(())
+}
+fn journal(opts: cli::JournalArgs) -> Result<()> {
+    let h = history(&opts.source)?;
+    if opts.json {
+        return json(&h.journal);
+    }
+    let mut out = io::stdout().lock();
+    for w in &h.journal.warnings {
+        writeln!(out, "Warning: {w}")?
+    }
+    for t in h.journal.transactions {
+        writeln!(
+            out,
+            "Sequence {} committed={} time={:?}",
+            t.seq, t.committed, t.commit_time
+        )?;
+        for c in t.copies {
+            writeln!(
+                out,
+                "  journal {} -> block {} {} checksum={:?}",
+                c.jblk, c.fs_block, c.class, c.csum_ok
+            )?
+        }
+    }
+    writeln!(
+        out,
+        "{} inode versions, {} directory entries",
+        h.versions.len(),
+        h.names.len()
+    )?;
+    Ok(())
+}
+fn timeline(opts: cli::Timeline) -> Result<()> {
+    let h = history(&opts.input.source)?;
+    for w in &h.journal.warnings {
+        eprintln!("Warning: {w}")
+    }
+    if !opts.csv {
+        return json(&h.events);
+    }
+    let mut out = io::stdout().lock();
+    writeln!(out, "commit_time,seq,inode,name,path,uid,size,status")?;
+    for e in h.events {
+        writeln!(
+            out,
+            "{},{},{},\"{}\",\"{}\",{},{},{}",
+            e.commit_time.map(|n| n.to_string()).unwrap_or_default(),
+            e.deleted_seq.map(|n| n.to_string()).unwrap_or_default(),
+            e.ino,
+            e.name.replace('"', "\"\""),
+            e.path.replace('"', "\"\""),
+            e.uid,
+            e.size,
+            e.status
+        )?;
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Cmd::Inspect(opts) => inspect(opts),
+        Cmd::Journal(o) => journal(o),
+        Cmd::Timeline(o) => timeline(o),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -77,3 +77,25 @@ L3 PASS: block node, backing image and mount path; output guards 20; live refusa
 F1 (ETB0) sparse and large file hashes match
 F4 (DIND) sparse and large file hashes match
 ```
+
+## 3단계 계획
+
+S1 F1~F4 삭제 전 블록 지도·크기·이름을 전부 대조한다(명세 6.2~6.3).
+체크섬과 합성 태그·끝 접힘·이스케이프·커밋 누락·손상 사본을 시험한다.
+구현 전 명령 실패를 확인하고 저널 전체와 inode·디렉터리 이력을 읽은 뒤 전체 검사를 실행한다.
+
+3단계 통과. 36개 파일의 경로·크기·삭제 전 블록 지도가 정답과 일치했고 V3 태그 체크섬 40개가 전부 맞았다. 합성 링 15개를 통과했다. 형식과 신뢰 기준은 D07~D08에 기록했다.
+
+```text
+cargo test --test journal (red): error: unrecognized subcommand 'journal'
+cargo fmt --check: exit 0 (no output)
+cargo clippy --all-targets -- -D warnings:
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.91s
+cargo test:
+F1: 9 historical files, 18 journal copies checked.
+F2: 9 historical files, 22 journal copies checked.
+F3: 9 historical files, 16 journal copies checked.
+F4: 9 historical files, 16 journal copies checked.
+Synthetic rings: five tag layouts, wrap, escape, missing commit and checksum mismatch.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.98s
+```

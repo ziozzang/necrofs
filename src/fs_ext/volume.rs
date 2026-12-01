@@ -9,11 +9,11 @@ pub(super) fn invalid(message: &str) -> Error {
 }
 
 #[derive(Clone, Copy)]
-struct Group {
-    number: u64,
-    inode_table: u64,
-    inode_bitmap: u64,
-    block_bitmap: u64,
+pub(super) struct Group {
+    pub number: u64,
+    pub inode_table: u64,
+    pub inode_bitmap: u64,
+    pub block_bitmap: u64,
     flags: u16,
 }
 
@@ -84,7 +84,7 @@ impl<'a> Volume<'a> {
         }
         self.reader.read(at, out)
     }
-    fn group(&mut self, number: u64) -> Result<Group> {
+    pub(super) fn group(&mut self, number: u64) -> Result<Group> {
         if let Some(g) = self.group
             && g.number == number
         {
@@ -148,10 +148,18 @@ impl<'a> Volume<'a> {
         if ino == 0 || ino > self.fs.inodes {
             return Err(invalid("inode out of range"));
         }
+        self.inode_record(ino, true)
+    }
+
+    /// Read a current inode slot, optionally requiring its allocation bit.
+    pub(super) fn inode_record(&mut self, ino: u32, allocated: bool) -> Result<Vec<u8>> {
+        if ino == 0 || ino > self.fs.inodes {
+            return Err(invalid("inode outside filesystem"));
+        }
         let index = ino - 1;
         let local = index % self.fs.inodes_per_group;
         let g = self.group(u64::from(index / self.fs.inodes_per_group))?;
-        if g.flags & 1 != 0 || !self.bit(g.inode_bitmap, local.into())? {
+        if allocated && (g.flags & 1 != 0 || !self.bit(g.inode_bitmap, local.into())?) {
             return Err(invalid("live directory references an unallocated inode"));
         }
         let at = self

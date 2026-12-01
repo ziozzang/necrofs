@@ -77,3 +77,28 @@ pub(crate) const DE_INODE: usize = 0;
 pub(crate) const DE_RECORD: usize = 4;
 pub(crate) const DE_NAME_LEN: usize = 6;
 pub(crate) const DE_NAME: usize = 8;
+
+pub(crate) const JOURNAL_INO: usize = 0xe0;
+pub(crate) const JOURNAL_BACKUP: usize = 0x10c;
+pub(crate) const J_MAGIC: u32 = 0xc03b3998;
+pub(crate) const J_KIND: usize = 4;
+pub(crate) const J_SEQ: usize = 8;
+pub(crate) const J_BLOCK_SIZE: usize = 12;
+pub(crate) const J_MAXLEN: usize = 16;
+pub(crate) const J_FIRST: usize = 20;
+pub(crate) const J_SEQUENCE: usize = 24;
+pub(crate) const J_START: usize = 28;
+pub(crate) const J_FEATURES: usize = 40;
+pub(crate) const J_UUID: usize = 48;
+pub(crate) const J_COMMIT_TIME: usize = 48;
+pub(crate) const J_FC_BLOCKS: usize = 84;
+pub(crate) const J_HEADER: usize = 12;
+pub(crate) const J_REVOKE_COUNT: usize = 12;
+pub(crate) const J_COMMIT_CSUM: usize = 16;
+pub(crate) const J_SUPER_CSUM: usize = 252;
+pub(crate) fn be32(b: &[u8], off: usize) -> Result<u32> {
+    Ok(u32::from_be_bytes(field(b, off)?))
+}
+pub(crate) fn be16(b: &[u8], off: usize) -> Result<u16> {
+    Ok(u16::from_be_bytes(field(b, off)?))
+}

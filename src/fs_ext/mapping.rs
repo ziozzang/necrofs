@@ -6,7 +6,7 @@ use crate::error::Result;
 use serde::Serialize;
 use std::collections::HashSet;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(crate) struct Run {
     pub logical: u64,
     pub physical: u64,
@@ -14,18 +14,28 @@ pub(crate) struct Run {
     pub unwritten: bool,
 }
 
-struct Map<'a, 'b> {
+type Lookup<'a> = dyn Fn(u64) -> Option<&'a [u8]> + 'a;
+
+struct Map<'a, 'b, 'c> {
+    history: Option<&'c Lookup<'c>>,
     vol: &'a mut Volume<'b>,
     seen: HashSet<u64>,
     runs: Vec<Run>,
 }
 
-impl Map<'_, '_> {
+impl Map<'_, '_, '_> {
     fn indirect_block(&mut self, address: u64) -> Result<Vec<u8>> {
         if !self.seen.insert(address) {
             return Err(invalid("cycle or duplicate in block mapping tree"));
         }
-        if !self.vol.block_allocated(address)? {
+        if let Some(lookup) = self.history {
+            if let Some(bytes) = lookup(address) {
+                return Ok(bytes.to_vec());
+            }
+            if self.vol.block_allocated(address)? {
+                return Err(invalid("historical map block has a current owner"));
+            }
+        } else if !self.vol.block_allocated(address)? {
             return Err(invalid("unallocated live mapping block"));
         }
         self.vol.block(address)
@@ -135,6 +145,17 @@ impl Map<'_, '_> {
 
 /// Read ordered logical-to-physical runs from an extent tree or an indirect block map.
 pub(super) fn runs(vol: &mut Volume<'_>, inode: &[u8], size: u64, flags: u32) -> Result<Vec<Run>> {
+    mapped(vol, inode, size, flags, None)
+}
+
+/// Resolve historical mapping nodes at the inode version's transaction.
+pub(super) fn mapped<'a>(
+    vol: &mut Volume<'_>,
+    inode: &[u8],
+    size: u64,
+    flags: u32,
+    history: Option<&'a Lookup<'a>>,
+) -> Result<Vec<Run>> {
     let root = field::<60>(inode, I_BLOCK)?;
     let count = size.div_ceil(u64::from(vol.fs.block_size));
     if count > 1u64 << 32 {
@@ -142,6 +163,7 @@ pub(super) fn runs(vol: &mut Volume<'_>, inode: &[u8], size: u64, flags: u32) ->
     }
     let mut map = Map {
         vol,
+        history,
         seen: HashSet::new(),
         runs: Vec::new(),
     };

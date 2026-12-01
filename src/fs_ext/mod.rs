@@ -1,4 +1,6 @@
 mod dirent;
+pub(crate) mod history;
+pub(crate) mod jbd2;
 pub(crate) mod layout;
 pub(crate) mod live;
 mod mapping;

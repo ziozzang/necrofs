@@ -30,3 +30,5 @@ For each deleted image, debugfs bmap <8> 0 identified the journal superblock. It
 | F4 | 1037 | 0x01 |
 
 The earlier review observed 0x13 on default ext4. The current fixtures still exercise the 16-byte V3 tag format.
+
+Stage 3 checked all 18 F1 and 22 F2 V3 copies. F1 physical block 16 at +0x0c names home block 25, +0x18 contains tag CRC 0x13d0d5af, and +0x1c holds 16 zero UUID bytes. F3/F4 exercised 16 copies each without tag checksums. Synthetic rings cover both legacy widths, both padded V2 widths, V3, escaped payloads and wraparound.

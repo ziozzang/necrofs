@@ -1,0 +1,411 @@
+//! Join journal inode versions to directory evidence at the same point in time.
+use super::{
+    dirent,
+    jbd2::{self, Journal},
+    layout::*,
+    live::timestamp,
+    mapping::{self, Run},
+    superblock::Superblock,
+    volume::{Volume, invalid},
+};
+use crate::{error::Result, safety::reader::BlockReader};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Serialize)]
+pub(crate) struct Version {
+    pub ino: u32,
+    pub seq: u32,
+    pub jblk: u32,
+    pub generation: u32,
+    pub mode: u16,
+    pub uid: u32,
+    pub size: u64,
+    pub mtime: i64,
+    pub ctime: i64,
+    pub dtime: u32,
+    pub links: u16,
+    pub flags: u32,
+    pub runs: Vec<Run>,
+    pub csum_ok: Option<bool>,
+    pub trusted: bool,
+    #[serde(skip)]
+    order: usize,
+}
+#[derive(Serialize)]
+pub(crate) struct Name {
+    pub dir_fs_block: u64,
+    pub dir_ino: u32,
+    pub seq: u32,
+    pub ino: u32,
+    pub name: String,
+    pub file_type: u8,
+    pub csum_ok: Option<bool>,
+    #[serde(skip)]
+    order: usize,
+    #[serde(skip)]
+    trusted: bool,
+}
+#[derive(Serialize, Clone)]
+pub(crate) struct Event {
+    pub ino: u32,
+    pub generation: u32,
+    pub size: u64,
+    pub mtime: i64,
+    pub uid: u32,
+    pub deleted_at: Option<u32>,
+    pub deleted_seq: Option<u32>,
+    pub commit_time: Option<u64>,
+    pub name: String,
+    pub path: String,
+    pub name_evidence: Vec<String>,
+    pub runs: Vec<Run>,
+    pub kind: &'static str,
+    pub status: &'static str,
+    pub trusted: bool,
+}
+pub(crate) struct History {
+    pub journal: Journal,
+    pub versions: Vec<Version>,
+    pub names: Vec<Name>,
+    pub events: Vec<Event>,
+}
+fn size(b: &[u8]) -> Result<u64> {
+    Ok((u64::from(le32(b, I_SIZE_HI)?) << 32) | u64::from(le32(b, I_SIZE_LO)?))
+}
+
+fn current_dirs(vol: &mut Volume<'_>) -> Result<(BTreeMap<u32, String>, BTreeMap<u64, u32>)> {
+    let mut paths = BTreeMap::new();
+    let mut owners = BTreeMap::new();
+    let mut queue = VecDeque::from([(2u32, String::new())]);
+    while let Some((ino, path)) = queue.pop_front() {
+        if paths.insert(ino, path.clone()).is_some() {
+            return Err(invalid("cycle in current directory tree"));
+        }
+        let b = vol.inode(ino)?;
+        for r in mapping::runs(vol, &b, size(&b)?, le32(&b, I_FLAGS)?)? {
+            if r.unwritten {
+                continue;
+            }
+            for n in r.physical..r.physical + r.length {
+                owners.insert(n, ino);
+                let bytes = vol.block(n)?;
+                for (child, name, _) in dirent::typed_entries(
+                    &bytes,
+                    vol.fs.block_size,
+                    vol.fs.incompat & 2 != 0,
+                    vol.fs.inodes,
+                )? {
+                    if le16(&vol.inode(child)?, I_MODE)? & 0xf000 == 0x4000 {
+                        queue.push_back((child, format!("{path}/{name}")))
+                    }
+                }
+            }
+        }
+    }
+    Ok((paths, owners))
+}
+fn paths_at(
+    ino: u32,
+    order: usize,
+    names: &[Name],
+    current: &BTreeMap<u32, String>,
+    seen: &mut BTreeSet<u32>,
+) -> Option<String> {
+    if ino == 2 {
+        return Some(String::new());
+    }
+    if seen.len() >= 128 || !seen.insert(ino) {
+        return None;
+    }
+    let path = names
+        .iter()
+        .rev()
+        .filter(|n| n.ino == ino && n.order <= order && n.trusted)
+        .find_map(|n| {
+            paths_at(n.dir_ino, n.order, names, current, seen).map(|p| format!("{p}/{}", n.name))
+        })
+        .or_else(|| current.get(&ino).cloned());
+    seen.remove(&ino);
+    path
+}
+
+type Copies<'a> = BTreeMap<u64, Vec<(usize, &'a [u8])>>;
+
+fn versions(
+    vol: &mut Volume<'_>,
+    j: &Journal,
+    tables: &BTreeMap<u64, u32>,
+    copies: &Copies<'_>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Version>> {
+    let mut out = Vec::new();
+    let per = vol.fs.block_size / u32::from(vol.fs.inode_size);
+    for (order, tx) in j.transactions.iter().enumerate() {
+        for copy in &tx.copies {
+            let Some((&base, &first_ino)) = tables.range(..=copy.fs_block).next_back() else {
+                continue;
+            };
+            let local = (copy.fs_block - base) * u64::from(per);
+            if local >= u64::from(vol.fs.inodes_per_group) {
+                continue;
+            }
+            for (slot, b) in copy
+                .bytes
+                .chunks_exact(usize::from(vol.fs.inode_size))
+                .enumerate()
+            {
+                let ino = u64::from(first_ino) + local + slot as u64;
+                if ino > u64::from(vol.fs.inodes) {
+                    break;
+                }
+                let mode = le16(b, I_MODE)?;
+                if !matches!(mode & 0xf000, 0x4000 | 0x8000) {
+                    continue;
+                }
+                let size = size(b)?;
+                let flags = le32(b, I_FLAGS)?;
+                let mut trusted = tx.committed && copy.csum_ok != Some(false);
+                let mut runs = Vec::new();
+                if flags & (0x10000000 | 0x800 | 4) != 0 {
+                    trusted = false;
+                    warnings.push(format!("UNSUPPORTED_INODE {ino}"));
+                } else if size > 0 && (ino == 2 || ino >= 11) {
+                    let lookup = |n| {
+                        copies
+                            .get(&n)
+                            .and_then(|v| v.iter().rev().find(|(idx, _)| *idx <= order))
+                            .map(|(_, b)| *b)
+                    };
+                    match mapping::mapped(vol, b, size, flags, Some(&lookup)) {
+                        Ok(map) => runs = map,
+                        Err(crate::error::Error::Invalid(s)) => {
+                            trusted = false;
+                            warnings.push(format!("EXTENT_TREE_INCOMPLETE {ino}: {s}"));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                out.push(Version {
+                    ino: ino as u32,
+                    seq: tx.seq,
+                    jblk: copy.jblk,
+                    generation: le32(b, I_GENERATION)?,
+                    mode,
+                    uid: u32::from(le16(b, I_UID)?) | (u32::from(le16(b, I_UID_HI)?) << 16),
+                    size,
+                    mtime: timestamp(b, I_MTIME, I_MTIME_EXTRA)?,
+                    ctime: timestamp(b, I_CTIME, I_CTIME_EXTRA)?,
+                    dtime: le32(b, I_DTIME)?,
+                    links: le16(b, I_LINKS)?,
+                    flags,
+                    runs,
+                    csum_ok: copy.csum_ok,
+                    trusted,
+                    order,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn events(
+    vol: &mut Volume<'_>,
+    j: &Journal,
+    versions: &[Version],
+    names: &[Name],
+    current: &BTreeMap<u32, String>,
+) -> Result<Vec<Event>> {
+    let mut groups: BTreeMap<(u32, u32), Vec<&Version>> = BTreeMap::new();
+    for v in versions
+        .iter()
+        .filter(|v| v.mode & 0xf000 == 0x8000 && v.ino >= 11)
+    {
+        groups.entry((v.ino, v.generation)).or_default().push(v)
+    }
+    let mut out = Vec::new();
+    for ((ino, generation), vs) in groups {
+        let b = vol.inode_record(ino, false)?;
+        let live = le32(&b, I_GENERATION)? == generation
+            && le16(&b, I_LINKS)? > 0
+            && le16(&b, I_MODE)? & 0xf000 == 0x8000;
+        let live_map = if live {
+            mapping::runs(vol, &b, size(&b)?, le32(&b, I_FLAGS)?)?
+        } else {
+            Vec::new()
+        };
+        let Some(v) = vs
+            .iter()
+            .rev()
+            .copied()
+            .filter(|v| {
+                v.links != 0 && v.size > 0 && !v.runs.is_empty() && (!live || v.runs != live_map)
+            })
+            .max_by_key(|v| (v.trusted, v.order))
+        else {
+            continue;
+        };
+        let death = vs
+            .iter()
+            .copied()
+            .find(|n| n.order >= v.order && n.links == 0 && n.dtime != 0 && n.trusted);
+        let end = death.map_or(v.order, |n| n.order);
+        let birth = versions
+            .iter()
+            .filter(|n| n.ino == ino && n.generation != generation && n.order < v.order)
+            .map(|n| n.order + 1)
+            .max()
+            .unwrap_or(0);
+        let mut paths = Vec::new();
+        for n in names
+            .iter()
+            .rev()
+            .filter(|n| n.ino == ino && n.trusted && n.order >= birth && n.order <= end)
+        {
+            if let Some(parent) = paths_at(n.dir_ino, n.order, names, current, &mut BTreeSet::new())
+            {
+                let path = format!("{parent}/{}", n.name);
+                if !paths.contains(&path) {
+                    paths.push(path)
+                }
+            }
+        }
+        let path = paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("/inode-{ino}-{generation}"));
+        let name = path.rsplit('/').next().unwrap_or("").to_string();
+        let trusted = v.trusted
+            && !paths.is_empty()
+            && !j.warnings.iter().any(|w| w == "JOURNAL_LOCATION_INFERRED");
+        out.push(Event {
+            ino,
+            generation,
+            uid: v.uid,
+            size: v.size,
+            mtime: v.mtime,
+            deleted_at: death.map(|n| n.dtime),
+            deleted_seq: death.map(|n| n.seq),
+            commit_time: death.and_then(|n| j.transactions.get(n.order)?.commit_time),
+            runs: v.runs.clone(),
+            kind: if live { "PREV_VERSION" } else { "DELETED" },
+            status: "UNVERIFIED",
+            trusted,
+            name,
+            path,
+            name_evidence: paths,
+        });
+    }
+    Ok(out)
+}
+
+/// Read historical metadata and resolve candidates without modifying source blocks.
+pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History> {
+    let mut vol = Volume::new(reader, fs)?;
+    let mut journal = jbd2::scan(&mut vol)?;
+    let mut tables = BTreeMap::new();
+    let mut bitmaps = BTreeMap::new();
+    for number in 0..fs.groups {
+        let g = vol.group(number)?;
+        let first = number * u64::from(fs.inodes_per_group) + 1;
+        if first <= u64::from(fs.inodes) {
+            tables.insert(g.inode_table, first as u32);
+        }
+        bitmaps.insert(g.block_bitmap, "block_bitmap");
+        bitmaps.insert(g.inode_bitmap, "inode_bitmap");
+    }
+    let (current, owners) = current_dirs(&mut vol)?;
+    let mut copies = Copies::new();
+    for (order, tx) in journal
+        .transactions
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.committed)
+    {
+        for c in &tx.copies {
+            if c.csum_ok != Some(false) {
+                copies
+                    .entry(c.fs_block)
+                    .or_default()
+                    .push((order, &c.bytes));
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    let versions = versions(&mut vol, &journal, &tables, &copies, &mut warnings)?;
+    let mut names = Vec::new();
+    let itable_len = (u64::from(fs.inodes_per_group) * u64::from(fs.inode_size))
+        .div_ceil(u64::from(fs.block_size));
+    for (order, tx) in journal.transactions.iter_mut().enumerate() {
+        for c in &mut tx.copies {
+            let b = &c.bytes;
+            if let Some(&kind) = bitmaps.get(&c.fs_block) {
+                c.class = kind
+            } else if tables
+                .range(..=c.fs_block)
+                .next_back()
+                .is_some_and(|(&base, _)| c.fs_block - base < itable_len)
+            {
+                c.class = "inode_table"
+            } else if let Ok(entries) =
+                dirent::typed_entries(b, fs.block_size, fs.incompat & 2 != 0, fs.inodes)
+            {
+                c.class = "directory";
+                let owner = versions
+                    .iter()
+                    .rev()
+                    .filter(|v| v.order <= order && v.mode & 0xf000 == 0x4000 && v.trusted)
+                    .find(|v| {
+                        v.runs
+                            .iter()
+                            .any(|r| c.fs_block >= r.physical && c.fs_block - r.physical < r.length)
+                    })
+                    .map(|v| v.ino)
+                    .or_else(|| {
+                        (b.get(8..9) == Some(b".") && b.get(6) == Some(&1))
+                            .then(|| le32(b, 0).ok())
+                            .flatten()
+                    })
+                    .or_else(|| owners.get(&c.fs_block).copied());
+                if let Some(dir_ino) = owner {
+                    for (ino, name, file_type) in entries {
+                        names.push(Name {
+                            dir_fs_block: c.fs_block,
+                            dir_ino,
+                            seq: tx.seq,
+                            ino,
+                            name,
+                            file_type,
+                            csum_ok: c.csum_ok,
+                            order,
+                            trusted: tx.committed && c.csum_ok != Some(false),
+                        })
+                    }
+                }
+            } else if le16(b, 0)? == 0xf30a && usize::from(le16(b, 4)?) == (b.len() - 12) / 12 {
+                c.class = "extent"
+            } else if b
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u32::from_le_bytes(*p))
+                .filter(|n| *n != 0)
+                .try_fold((0u32, 0usize), |(last, count), n| {
+                    (u64::from(n) < fs.block_count && n >= last).then_some((n, count + 1))
+                })
+                .is_some_and(|(_, count)| count >= 2)
+            {
+                c.class = "possible_indirect"
+            }
+        }
+    }
+    journal.warnings.extend(warnings);
+    let events = events(&mut vol, &journal, &versions, &names, &current)?;
+    Ok(History {
+        journal,
+        versions,
+        names,
+        events,
+    })
+}
