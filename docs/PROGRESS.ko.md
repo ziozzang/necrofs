@@ -389,3 +389,18 @@ PASS: confirmation, capacity, overlap and cache-flushed readback on private unmo
 tests/stage6_block.sh "$PWD/target/debug/necrofs"
 11 candidates written to /dev/loop0
 ```
+
+## 단계 10 — 시각·시간 간격 배열
+
+빈 블록에 배치한 정상 배열 3개 모두 출력 바이트가 일치했다. 잘못된 헤더 4개는 NumPy 후보에 포함되지 않았다. 13판 카탈로그의 누락 후보도 같은 이미지에서 다시 찾았다.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.91s
+cargo test --locked --test stage10
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.49s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.56s
+89 passed, 0 failed, 0 ignored (all test binaries combined)
+```

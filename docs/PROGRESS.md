@@ -423,3 +423,18 @@ cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
 87 passed, 0 failed, 0 ignored (all test binaries combined)
 ```
+
+## Stage 10 — NPY timestamps and durations
+
+Three time arrays carved from a private image matched their original bytes. Four malformed descriptors yielded no NPY candidates. Reopening a version 13 catalog recovered the missing rows from the digest-matched image.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.91s
+cargo test --locked --test stage10
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.49s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.56s
+89 passed, 0 failed, 0 ignored (all test binaries combined)
+```
