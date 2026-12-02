@@ -64,6 +64,8 @@ pub(crate) enum Engine {
 #[derive(Clone, Serialize, serde::Deserialize)]
 pub(crate) struct OrphanMap {
     pub map_block: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumed_prefix_blocks: Option<u32>,
     pub journal_seq: Option<u32>,
     pub logical_start: u64,
 }

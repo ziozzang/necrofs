@@ -363,3 +363,29 @@ cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
 87 passed, 0 failed, 0 ignored (all test binaries combined)
 ```
+
+## 단계 9 짧은 간접 블록 목록 복구
+
+엔진 C는 ext3 파일의 간접 목록에 주소가 하나만 있어도 파일 구조의 길이와 미할당 블록 13개를 대조한다. 목록에서 읽은 주소와 별도로, 앞의 12개 위치를 추정했다는 표시를 카탈로그와 덤프 명세에 남긴다. 엔진 C의 기존 ext4 리프 복구와 엔진 E의 Git·Vim 추출은 기존 시험으로 재검증했다. 6.8의 블록 그룹별 중단·재개는 후속 범위다.
+
+| 시험 | 실측 |
+|---|---|
+| F4 희소 사본의 단일 주소 조건 | NPY 1개, 49,280바이트의 출력 SHA-256이 원본 배열과 일치했다. 위치 추정 표시와 블록 번호 임시 이름이 남았다. 길이가 맞지 않는 대조군 3개에서 해당 목록을 근거로 한 후보는 0개였다. |
+| 커널 삭제 고정 이미지 | 17개에서 후보 141개, 성공 표시 118개, 경로·해시가 틀린 성공 0개. 이미지 17개 모두 검사 전후 SHA-256이 일치했다. |
+| 기존 엔진 C | F4의 직접·간접 블록으로 복구한 large.npy의 해시가 원본과 일치했다. S7에서는 5조각 파일의 저널 리프와 미할당 리프로 원본 해시를 각각 재현했다. |
+| 마운트하지 않은 전용 루프 | 출력 9개의 기록 후 재읽기, 용량·확인·원본 겹침 검사 통과. 별도 시험에서 저널 파일과 Git·Vim을 섞은 출력 11개 검증 통과. |
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.24s
+cargo test --locked --test stage9
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.72s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.42s
+88 passed, 0 failed, 0 ignored (all test binaries combined)
+scripts/test_export_loop.sh "$PWD/target/debug/necrofs" --unmounted-only
+PASS: confirmation, capacity, overlap and cache-flushed readback on private unmounted loops.
+tests/stage6_block.sh "$PWD/target/debug/necrofs"
+11 candidates written to /dev/loop0
+```
