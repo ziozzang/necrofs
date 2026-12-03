@@ -1,6 +1,7 @@
+use super::super::device_id;
 use crate::{
     error::{Error, Result},
-    safety::reader::{BlockReader, LoopBacking},
+    safety::platform::linux::{LoopBacking, loop_identity},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -12,16 +13,6 @@ use std::{
     },
     path::{Path, PathBuf},
 };
-
-/// Decode a kernel major:minor pair or report an invalid field.
-pub(super) fn device_id(s: &str) -> Result<u64> {
-    let invalid = || Error::Invalid("invalid kernel major:minor device number".into());
-    let (major, minor) = s.trim().split_once(':').ok_or_else(invalid)?;
-    Ok(libc::makedev(
-        major.parse().map_err(|_| invalid())?,
-        minor.parse().map_err(|_| invalid())?,
-    ))
-}
 
 /// Return the sysfs lookup path for a Linux device number.
 pub(super) fn sys_device(root: &Path, dev: u64) -> PathBuf {
@@ -49,7 +40,7 @@ fn loop_status(sys: &Path, dev_root: &Path) -> Result<Option<LoopBacking>> {
         sys.file_name()
             .ok_or_else(|| Error::Invalid("missing loop name".into()))?,
     );
-    BlockReader::loop_identity(&node, dev)
+    loop_identity(&node, dev)
 }
 
 fn backing_identity(sys: &Path, dev_root: &Path, strict: bool) -> Result<Option<LoopBacking>> {

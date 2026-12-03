@@ -6,6 +6,7 @@ Inspect and recover Ext3/Ext4 files from read-only evidence
 Usage: necrofs [OPTIONS] <COMMAND>
 
 Commands:
+  devices      List Linux block inputs and partitions as JSON for selection with --source
   inspect      Inspect geometry, features and risks without creating output files
   journal      Inspect historical transactions, metadata block copies and checksums
   timeline     List historical file versions and deletion evidence

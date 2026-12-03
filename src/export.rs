@@ -219,7 +219,8 @@ impl Destination {
             )));
         }
         if let Some(t) = &self.block {
-            let capacity = BlockReader::exclusive_capacity(&t.path, &t.metadata)?;
+            let capacity =
+                crate::safety::platform::linux::exclusive_capacity(&t.path, &t.metadata)?;
             if capacity < size {
                 return Err(Error::Output(format!(
                     "target has {capacity} bytes, need {size}"

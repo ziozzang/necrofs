@@ -1,4 +1,4 @@
-use super::devices::device_id;
+use super::super::device_id;
 use crate::error::{Error, Result};
 use std::{collections::HashSet, ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
 

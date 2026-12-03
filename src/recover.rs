@@ -452,6 +452,18 @@ fn write_directory_file(
         UNIX_EPOCH.checked_add(seconds)
     }
     .ok_or_else(|| Error::Invalid("mtime out of range".into()))?;
+    // Ext stores the fractional part after the signed whole second, even before 1970.
+    let nanos = c
+        .event
+        .attributes
+        .as_ref()
+        .map_or(0, |a| a.mtime.extra >> 2);
+    if nanos >= 1_000_000_000 {
+        return Err(Error::Invalid("invalid inode mtime nanoseconds".into()));
+    }
+    let mtime = mtime
+        .checked_add(Duration::from_nanos(u64::from(nanos)))
+        .ok_or_else(|| Error::Invalid("mtime out of range".into()))?;
     file.set_times(FileTimes::new().set_modified(mtime))?;
     Ok(computed)
 }

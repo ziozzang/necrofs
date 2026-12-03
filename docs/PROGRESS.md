@@ -438,3 +438,22 @@ cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.56s
 89 passed, 0 failed, 0 ignored (all test binaries combined)
 ```
+
+## Stage 11 — read-only device selection and directory timestamps
+
+Linux users can select a USB disk or partition by passing a path from `devices --usb` to `--source`. Discovery uses sysfs and device-node metadata. The Linux input implementation rechecks identity at open and exposes only positional reads. macOS and Windows compile a placeholder that returns an unsupported error. Neither platform has native device discovery or recovery yet.
+
+For SPEC §6.9, directory recovery applies the inode's fractional modification time. The recovery gate compared 117 files in 13 images with independent pre-deletion debugfs timestamps and SHA-256 values, including short inodes without fractional seconds.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.21s
+cargo test --locked
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.10s
+91 passed, 0 failed, 0 ignored across all test binaries
+scripts/test_device_input.sh
+PASS: listed read-only loop selected and inspected; detached; backing SHA-256 unchanged.
+cargo check --locked --bin necrofs --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.12s
+```

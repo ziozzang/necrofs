@@ -1,11 +1,7 @@
+use super::platform::{Input, ReadOnlyInput, is_media_error};
 use crate::error::{Error, Result};
 use serde::Serialize;
-use std::{
-    fs::{File, Metadata, OpenOptions},
-    io::{self, Seek, SeekFrom},
-    os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
-    path::Path,
-};
+use std::{io, path::Path};
 
 const CHUNK: usize = 1024 * 1024;
 const SECTOR: usize = 512;
@@ -16,86 +12,16 @@ pub(crate) struct BadRange {
     pub length: u64,
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(crate) enum LoopBacking {
-    Image(u64, u64),
-    Device(u64),
-}
-
 pub(crate) struct BlockReader {
-    file: File,
+    file: Input,
     pub(crate) length: u64,
     pub(crate) bad_ranges: Vec<BadRange>,
 }
 
 impl BlockReader {
-    fn open_checked(path: &Path, expected: &Metadata, flags: i32) -> Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | flags)
-            .open(path)?;
-        let actual = file.metadata()?;
-        if (
-            actual.dev(),
-            actual.ino(),
-            actual.rdev(),
-            actual.file_type(),
-        ) != (
-            expected.dev(),
-            expected.ino(),
-            expected.rdev(),
-            expected.file_type(),
-        ) {
-            return Err(Error::Invalid("source changed during resolution".into()));
-        }
-        Ok(file)
-    }
-
-    /// Query the backing inode of a verified loop node. A detached loop has no inode.
-    pub(crate) fn loop_identity(path: &Path, dev: u64) -> Result<Option<LoopBacking>> {
-        use linux_raw_sys::loop_device::{LOOP_GET_STATUS64, loop_info64};
-        use std::os::fd::AsRawFd;
-        let meta = std::fs::symlink_metadata(path)?;
-        if !meta.file_type().is_block_device() || meta.rdev() != dev || libc::major(dev) != 7 {
-            return Err(Error::Invalid("expected the identified loop device".into()));
-        }
-        let file = Self::open_checked(path, &meta, 0)?;
-        let mut info = std::mem::MaybeUninit::<loop_info64>::zeroed();
-        // SAFETY: the read-only ioctl writes one UAPI loop_info64 into aligned storage.
-        let rc = unsafe {
-            libc::ioctl(
-                file.as_raw_fd(),
-                LOOP_GET_STATUS64.into(),
-                info.as_mut_ptr(),
-            )
-        };
-        if rc < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ENXIO) {
-                return Ok(None);
-            }
-            return Err(error.into());
-        }
-        // SAFETY: the buffer was zeroed and the successful ioctl filled integer fields.
-        let info = unsafe { info.assume_init() };
-        Ok(Some(if info.lo_rdevice != 0 {
-            LoopBacking::Device(info.lo_rdevice)
-        } else {
-            LoopBacking::Image(info.lo_device, info.lo_inode)
-        }))
-    }
-
-    /// Claim a block device read-only for preflight, including mounts in other namespaces.
-    pub(crate) fn exclusive_capacity(path: &Path, expected: &Metadata) -> Result<u64> {
-        let mut file = Self::open_checked(path, expected, libc::O_EXCL)
-            .map_err(|e| Error::Output(format!("cannot claim block target for preflight: {e}")))?;
-        Ok(file.seek(SeekFrom::End(0))?)
-    }
-
     /// Open the previously identified evidence read-only and reject a changed identity.
-    pub(crate) fn open(path: &Path, expected: &Metadata) -> Result<Self> {
-        let mut file = Self::open_checked(path, expected, 0)?;
-        let length = file.seek(SeekFrom::End(0))?;
+    pub(crate) fn open(path: &Path, expected: &<Input as ReadOnlyInput>::Identity) -> Result<Self> {
+        let (file, length) = Input::open(path, expected)?;
         Ok(Self {
             file,
             length,
@@ -132,14 +58,14 @@ fn read_with_fallback(
     bad: &mut Vec<BadRange>,
 ) -> io::Result<()> {
     match read(buf, offset) {
-        Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+        Err(e) if is_media_error(&e) => {
             let mut pos = offset;
             let mut rest = buf;
             while !rest.is_empty() {
                 let count = rest.len().min(SECTOR - (pos % SECTOR as u64) as usize);
                 let (sector, next) = rest.split_at_mut(count);
                 match read(sector, pos) {
-                    Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                    Err(e) if is_media_error(&e) => {
                         sector.fill(0);
                         bad.push(BadRange {
                             offset: pos,
@@ -157,7 +83,7 @@ fn read_with_fallback(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     #[test]
