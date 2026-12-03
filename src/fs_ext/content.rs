@@ -201,6 +201,25 @@ fn skip_list(input: &str) -> Option<&str> {
     None
 }
 
+// NumPy stores both timestamps and durations as eight-byte integers. The unit
+// and optional positive multiplier describe the value, not its storage width.
+fn npy_time_width(descriptor: &str) -> Option<u64> {
+    if descriptor == "8" {
+        return Some(8);
+    }
+    let metadata = descriptor.strip_prefix("8[")?.strip_suffix(']')?;
+    let unit = metadata.trim_start_matches(|c: char| c.is_ascii_digit());
+    let multiplier = metadata.strip_suffix(unit)?;
+    if !multiplier.is_empty() && multiplier.parse::<i32>().ok()? <= 0 {
+        return None;
+    }
+    matches!(
+        unit,
+        "Y" | "M" | "W" | "D" | "h" | "m" | "s" | "ms" | "us" | "ns" | "ps" | "fs" | "as"
+    )
+    .then_some(8)
+}
+
 /// A valid supported header yields a known byte length or an unknown-size dtype.
 pub(super) fn npy_layout(b: &[u8]) -> Option<Option<u64>> {
     let (start, end) = npy_header(b)?;
@@ -225,6 +244,8 @@ pub(super) fn npy_layout(b: &[u8]) -> Option<Option<u64>> {
                 let (kind, size) = dtype.split_at_checked(1)?;
                 if kind == "O" && (size.is_empty() || size.parse::<u64>().is_ok()) {
                     opaque = true;
+                } else if matches!(kind, "M" | "m") {
+                    width = Some(npy_time_width(size)?);
                 } else {
                     let size = size.parse::<u64>().ok()?;
                     width = Some(match (kind, size) {
