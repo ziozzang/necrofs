@@ -165,7 +165,7 @@ fn indirect(bytes: &[u8], home: u64, limit: u64) -> Option<Vec<Run>> {
         count += 1;
         append(&mut runs, 12 + i as u64, n, 1);
     }
-    (count >= 2 && ascending * 2 > count).then_some(runs)
+    (ascending * 2 > count).then_some(runs)
 }
 
 // Budgets apply to inference only. Journal-backed rows have already been collected.
@@ -316,6 +316,26 @@ impl Discovery<'_, '_> {
         } else {
             bs
         });
+        if infer_direct {
+            // A file ending within its direct blocks cannot corroborate an indirect map.
+            if size <= 12 * bs {
+                return Ok(false);
+            }
+            // A lone pointer is weak evidence. Require an independent format length
+            // and a complete, unclaimed prefix before reserving any of the blocks.
+            if capacity == 13 * bs {
+                if !a.complete || !matches!(a.ext, "npy" | "mat" | "h5") {
+                    return Ok(false);
+                }
+                for r in &map {
+                    for block in r.physical..r.physical + r.length {
+                        if !self.used.available(vol, block)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+        }
         if (size == 0 && blob.is_none())
             || blob.as_ref().map_or(size, |b| b.compressed) > capacity
             || size > vol.fs.block_count * bs
@@ -414,7 +434,7 @@ impl Discovery<'_, '_> {
         {
             return Ok(());
         }
-        let extent = bytes.starts_with(&[0x0a, 0xf3]);
+        let extent = vol.fs.incompat & 64 != 0 && bytes.starts_with(&[0x0a, 0xf3]);
         let map = if extent {
             mapping::orphan_leaf(vol, bytes)
         } else if vol.fs.incompat & 64 == 0 {
@@ -438,6 +458,7 @@ impl Discovery<'_, '_> {
             }
             let source = OrphanMap {
                 map_block: home,
+                assumed_prefix_blocks: (!extent).then_some(12),
                 journal_seq,
                 logical_start,
             };
