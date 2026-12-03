@@ -58,6 +58,7 @@ impl fmt::Display for Error {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
         Self::Invalid(format!("catalog: {e}"))

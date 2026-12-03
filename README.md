@@ -1,5 +1,7 @@
 # necrofs
 
+On Linux, list USB disks and partitions with `necrofs devices --usb`, then pass the unmounted Ext partition’s `source` path to `inspect --source`. macOS and Windows block access is planned.
+
 A Linux tool under development for recovering deleted Ext3/Ext4 files with their names from the JBD2 journal. [한국어](README.ko.md)
 
 Run `cargo test` with Rust, SQLite development headers, pkg-config, Python 3.11+, zstd and e2fsprogs installed. Ordinary tests decompress copies of the committed images and read them without root. [Stage evidence](docs/PROGRESS.md) · [Specification](docs/SPEC.md) · [Testing](docs/TESTING.md) · [Original review in translation](docs/design/necrofs-v0.2-review.md)

@@ -1,0 +1,29 @@
+---
+source: tests/export.rs
+---
+List Linux block inputs and partitions as JSON for selection with --source
+
+Usage: necrofs devices [OPTIONS]
+
+Options:
+      --agent
+          Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
+
+      --usb
+          List only devices connected through USB, including their partitions
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Lists kernel device metadata without opening disks. Pass a listed source path to inspect or scan. Choose the Ext partition on a partitioned USB disk.
+
+Examples
+  necrofs devices
+  necrofs devices --usb
+  necrofs devices --usb --agent
+
+Exit codes
+  0 Completed   1 I/O, format or verification error   2 Usage
+  20 Unsafe output or capacity   22 Writable source or safety override
+
+See necrofs agent-guide workflow.

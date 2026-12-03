@@ -40,6 +40,12 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
+    /// List Linux block inputs and partitions as JSON for selection with --source.
+    Devices {
+        /// List only devices connected through USB, including their partitions.
+        #[arg(long)]
+        usb: bool,
+    },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
     /// Inspect historical transactions, metadata block copies and checksums.
@@ -301,6 +307,14 @@ macro_rules! entry {
     };
 }
 const HELP: &[ManualEntry] = &[
+    entry!(
+        "devices",
+        "Lists kernel device metadata without opening disks. Pass a listed source path to inspect or scan. Choose the Ext partition on a partitioned USB disk.",
+        "workflow",
+        "",
+        "--usb",
+        "--usb --agent"
+    ),
     entry!(
         "inspect",
         "Reads the source superblock. --live-tree also reads file contents. Proposed output paths are checked without creating files.",

@@ -17,6 +17,7 @@ fn help_matches_the_cli_manual() {
     let _settings = settings.bind_to_scope();
     for name in [
         "root",
+        "devices",
         "inspect",
         "journal",
         "timeline",

@@ -1,5 +1,7 @@
 # 이미지 작업 절차
 
+Linux에서는 `necrofs devices --usb`로 USB 디스크와 파티션을, `necrofs devices`로 접근 가능한 블록 장치 목록을 봅니다. 목록은 커널이 제공하는 정보로 작성합니다. Ext 파일시스템이 들어 있는 마운트 해제된 파티션의 `source` 값을 골라 `necrofs inspect --source /dev/sdX1 --json`의 예시 경로를 바꾸세요. Ext가 디스크의 첫 바이트에서 시작하면 디스크 전체를 고릅니다. 다시 연결한 뒤에는 장치 이름이 달라지거나 재사용될 수 있으므로 목록을 새로 확인하세요. 원본은 읽기 전용으로 엽니다. macOS와 Windows에는 읽기 전용 블록 접근을 위한 자리만 마련했습니다. 현재 장치 목록과 복구 명령은 Linux에서 동작합니다.
+
 원본의 쓰기를 멈추고 언마운트한 사본의 SHA-256을 기록한다. 별도 저장소에 복구한다. doctor로 권한과 공간을 점검하고 inspect로 원본을 확인한다. plan으로 명령을 검토하고 scan, timeline, filter, dump 순서로 진행한다. 출력 해시를 삭제 전 자료와 비교하고 원본 해시를 다시 확인한다.
 
 에이전트 모드에서는 표준 출력의 JSON을 한 줄씩 읽고 마지막 result의 ok와 exit_code를 확인한다. 각 파일의 ok는 manifest에서 별도로 확인한다. plan은 파일을 만들지 않는다. 검토한 steps의 argv를 셸 없이 그대로 전달할 수 있다. --force-live, --allow-same-device, --no-verify-hash, --i-understand-this-erases는 종료 22와 needs_human으로 거절한다.

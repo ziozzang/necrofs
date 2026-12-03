@@ -34,8 +34,15 @@ def gate(binary, folder, tmp, scenario):
             r = by_path[f["path"]]
             path = target / "files" / f["path"].lstrip("/")
             stat = next(g["debugfs_stat"] for g in before["files"] if g["inode"]==f["inode"])
-            epoch = int(re.search(r"mtime:\s+0x([0-9a-f]+)", stat)[1],16)
             assert r["status"]=="VERIFIED" and r["ok"] and r["damaged_ranges"]==[]
+            # debugfs prints seconds and the encoded fractional/epoch word.
+            # The short inodes in F2 have no extra word.
+            stamp = re.search(r"mtime:\s+0x([0-9a-f]+)(?::([0-9a-f]+))?", stat)
+            low = int(stamp[1], 16)
+            extra = int(stamp[2] or "0", 16)
+            signed_low = low if low < 2**31 else low - 2**32
+            epoch = signed_low + ((extra & 3) << 32)
+            assert path.stat().st_mtime_ns == epoch * 10**9 + (extra >> 2)
             assert sha(path) == r["content_sha256"] == f["sha256"]
             assert path.stat().st_size == f["size"] and int(path.stat().st_mtime)==epoch
         with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:

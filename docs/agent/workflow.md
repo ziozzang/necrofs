@@ -1,5 +1,7 @@
 # Working with an image
 
+On Linux, run `necrofs devices --usb` to list USB disks and their partitions, or `necrofs devices` for all visible block inputs. Listing reads kernel metadata. Select the `source` path of the unmounted Ext partition (or the whole disk if Ext starts at byte zero) and pass it to `necrofs inspect --source /dev/sdX1 --json`. Replace the example path with the listed one. List again after reconnecting a disk because Linux can reuse device names. All source reads use a read-only handle. macOS and Windows have a placeholder for native read-only block access. Device listing and recovery are currently available on Linux only.
+
 Stop writes, acquire an unmounted copy and record its SHA-256. Use separate recovery storage. Check access and free space with doctor, inspect the filesystem, then review the commands returned by plan. Run scan, timeline, filter and dump. Compare recovered files with independent pre-deletion hashes and recheck the source hash.
 
 In agent mode read one JSON event per stdout line and check the final result, including its exit_code. File-level ok is recorded independently in the manifest. Plan creates no files. Review steps and pass each argv directly to a process without a shell. Safety overrides --force-live, --allow-same-device, --no-verify-hash and --i-understand-this-erases return exit 22 and needs_human.
