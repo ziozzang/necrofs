@@ -31,7 +31,13 @@ def main(binary):
         assert "marked in use" in run("debugfs","-R",f"testb {first}",image)
         digest=sha(image)
         try:
+            args = ["--source", image, "--catalog", tmp/"catalog", "--json"]
+            estimate = json.loads(run(binary, "scan", "--quick", *args))
+            assert estimate["metadata_view"] == "before_replay" and estimate["replayed_blocks"] == 0
+            assert estimate["suspected_damage_count"] == len(gold["files"])
+            assert not (tmp/"catalog").exists()
             report=json.loads(run(binary,"scan","--source",image,"--catalog",tmp/"catalog","--json"))
+            assert report["metadata_view"] == "after_replay"
             assert report["replayed_blocks"] and report["verified"]==len(gold["files"])
             print("Dirty home bitmap marks a deleted block in use; committed overlay verifies all nine files.")
         finally:

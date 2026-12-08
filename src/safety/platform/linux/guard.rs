@@ -81,6 +81,19 @@ impl Source {
         })
     }
 
+    /// A read-only mount can replay the journal before userspace opens the device.
+    pub(crate) fn mounted(&self) -> bool {
+        self.kind == "MountedPath" || !self.mount_points.is_empty()
+    }
+
+    pub(crate) fn require_unmounted(&self) -> Result<()> {
+        if self.mounted() {
+            Err(Error::Live)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Check the existing output or its nearest existing ancestor, without creating anything.
     pub(crate) fn assert_not_on_source(&self, output: &Path) -> Result<()> {
         self.check_output(output, true)
@@ -209,6 +222,23 @@ mod tests {
             mount_points: Vec::new(),
             mounted_rw: false,
             discard: None,
+        }
+    }
+
+    #[test]
+    fn refuses_mounted_evidence_including_read_only() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut source = fixture_image(file.path());
+        let devices = std::collections::HashSet::from([libc::makedev(7, 1)]);
+        assert!(source.require_unmounted().is_ok());
+        for mode in ["ro", "rw"] {
+            let info = format!("7 1 7:1 / /fixture {mode} - ext4 loop1 {mode}\n");
+            (source.mounted_rw, source.mount_points) =
+                source_mounts(&devices, info.as_bytes()).unwrap();
+            assert_eq!(source.mounted_rw, mode == "rw");
+            let error = source.require_unmounted().unwrap_err();
+            assert_eq!(error.code(), 22);
+            assert!(error.to_string().contains("read-only mount"));
         }
     }
 

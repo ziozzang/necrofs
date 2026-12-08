@@ -1,10 +1,11 @@
+use crate::progress::Progress;
 use crate::{
     catalog::{self, Snapshot},
     cli::{Dump, Scan, TargetKind},
     error::{Error, Result},
     export::{self, Destination, ExpectedFile},
     fs_ext::{
-        history,
+        MetadataView, history,
         recovery::{Candidate, Recovery},
         superblock::Superblock,
     },
@@ -32,39 +33,67 @@ struct Evidence {
 }
 impl Evidence {
     fn open(source: Source) -> Result<Self> {
-        if source.mounted_rw {
-            return Err(Error::Live);
-        }
+        source.require_unmounted()?;
         let mut reader = BlockReader::open(&source.path, &source.metadata)?;
         let fs = Superblock::read(&mut reader)?;
         Ok(Self { source, reader, fs })
     }
-    fn digest(&mut self) -> Result<String> {
+    fn digest(&mut self, progress: &Progress) -> Result<String> {
         let mut scratch = vec![0; 1024 * 1024];
         let mut hash = Sha256::new();
+        let mut phase = progress.phase(
+            "source_hash_bytes",
+            "Hashing source bytes",
+            self.reader.length,
+        )?;
         let mut pos = 0;
         while pos < self.reader.length {
             let n = (self.reader.length - pos).min(scratch.len() as u64) as usize;
             self.reader.read(pos, &mut scratch[..n])?;
             hash.update(&scratch[..n]);
             pos += n as u64;
+            phase.set(pos)?;
         }
         Ok(format!("{:x}", hash.finalize()))
     }
+    fn journal_candidates(
+        &mut self,
+        view: MetadataView,
+        progress: &Progress,
+    ) -> Result<(history::History, Recovery<'_>, Vec<Candidate>)> {
+        let mut h = history::read_with_names(
+            &mut self.reader,
+            &self.fs,
+            view == MetadataView::AfterReplay,
+            view,
+            progress,
+        )?;
+        let mut recovery = Recovery::new(&mut self.reader, &self.fs, &h.journal, view)?;
+        let mut phase = progress.phase(
+            "journal_candidates",
+            "Checking journal candidates",
+            h.events.len() as u64,
+        )?;
+        let mut rows = Vec::with_capacity(h.events.len());
+        for event in std::mem::take(&mut h.events) {
+            rows.push(recovery.stream(event, &mut io::sink())?);
+            phase.advance()?;
+        }
+        Ok((h, recovery, rows))
+    }
+
     fn inventory<T>(
         &mut self,
         opts: &Scan,
         dry_run: bool,
-        output: crate::agent::Output,
+        progress: &Progress,
         prepare: impl Fn(
             &mut dyn Iterator<Item = &Candidate>,
             &[String],
             Option<(&history::History, &[Candidate])>,
         ) -> Result<T>,
     ) -> Result<(String, Snapshot, T)> {
-        output.progress("source_hash_bytes", 0, self.reader.length)?;
-        let digest = self.digest()?;
-        output.progress("source_hash_bytes", self.reader.length, self.reader.length)?;
+        let digest = self.digest(progress)?;
         let existing = opts.catalog.try_exists()?;
         if existing
             && self.reader.bad_ranges.is_empty()
@@ -73,30 +102,21 @@ impl Evidence {
             let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
             return Ok((digest, view, plan));
         }
-        let mut h = history::read_with_names(&mut self.reader, &self.fs, true)?;
-        let mut r = Recovery::new(&mut self.reader, &self.fs, &h.journal)?;
-        let mut rows = std::mem::take(&mut h.events)
-            .into_iter()
-            .map(|e| r.stream(e, &mut io::sink()))
-            .collect::<Result<Vec<_>>>()?;
+        let (mut h, mut r, mut rows) =
+            self.journal_candidates(MetadataView::AfterReplay, progress)?;
         // A damaged descriptor can point across groups (flex_bg). Stop inference
         // when we cannot exclude all metadata, retaining already collected evidence.
-        let warnings = match r.discover(&h.journal, &mut rows, &mut h.clues) {
+        let warnings = match r.discover(&h.journal, &mut rows, &mut h.clues, progress) {
             Ok(warnings) => warnings,
             Err(Error::Invalid(reason)) => vec![format!("Inference incomplete: {reason}")],
             Err(e) => return Err(e),
         };
         h.journal.warnings.extend(warnings);
         r.infer_names(&mut h.clues, &mut rows)?;
-        if self.digest()? != digest {
+        if self.digest(progress)? != digest {
             return Err(Error::Invalid("source changed during scan".into()));
         }
-        if !self.reader.bad_ranges.is_empty() {
-            h.journal.note_read_error();
-            for row in &mut rows {
-                row.event.mark_read_error();
-            }
-        }
+        mark_read_errors(&self.reader, &mut h, &mut rows);
         let plan = prepare(
             &mut rows.iter().filter(|c| catalog::selected(opts, c)),
             &h.journal.warnings,
@@ -126,12 +146,114 @@ impl Evidence {
     }
 }
 
+fn mark_read_errors(reader: &BlockReader, h: &mut history::History, rows: &mut [Candidate]) {
+    if !reader.bad_ranges.is_empty() {
+        h.journal.note_read_error();
+        for row in rows {
+            row.event.mark_read_error();
+        }
+    }
+}
+
+/// Estimate recovery from journal events and their mapped bytes, without accessing a catalog.
+pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()> {
+    let mut input = Evidence::open(Source::resolve(&opts.source)?)?;
+    let (mut history, _, mut rows) =
+        input.journal_candidates(MetadataView::BeforeReplay, &Progress::new(output.agent))?;
+    mark_read_errors(&input.reader, &mut history, &mut rows);
+    rows.retain(|c| catalog::selected(&opts, c));
+    rows.sort_by(|a, b| {
+        b.event
+            .size
+            .cmp(&a.event.size)
+            .then_with(|| a.event.path.cmp(&b.event.path))
+    });
+    let count = rows.len();
+    let named = rows
+        .iter()
+        .filter(|c| !c.event.name_evidence.is_empty())
+        .count();
+    let total = rows
+        .iter()
+        .try_fold(0u64, |total, c| total.checked_add(c.event.size))
+        .ok_or_else(|| Error::Invalid("sum of candidate sizes exceeds u64".into()))?;
+    let latest = rows
+        .iter()
+        .filter(|c| c.event.kind == "DELETED")
+        .filter_map(|c| c.event.deleted_at.map(u64::from).or(c.event.commit_time))
+        .max();
+    let suspect = rows
+        .iter()
+        .filter(|c| {
+            matches!(c.event.status.as_str(), "PARTIAL" | "TRIMMED_SUSPECT")
+                || !c.damaged_ranges.is_empty()
+        })
+        .count();
+    let skipped = ["source_hash", "orphan_map", "free_block_sweep"];
+    if opts.json || output.agent {
+        let largest: Vec<_> = rows
+        .iter()
+        .take(5)
+        .map(|c| json!({"path":c.event.path, "size_bytes":c.event.size, "status":c.event.status}))
+        .collect();
+        return output.report(&json!({
+            "estimate":true, "skipped":skipped, "metadata_view":"before_replay",
+            "needs_recovery":input.fs.needs_recovery, "replayed_blocks":history.replayed_blocks,
+            "candidates":count, "named":named, "total_bytes":total, "latest_deleted_at":latest,
+            "largest_files":largest, "suspected_damage_count":suspect,
+            "suspected_damage_ratio":(count > 0).then(|| suspect as f64 / count as f64),
+            "warnings":history.journal.warnings
+        }));
+    }
+    for w in history.journal.warnings {
+        output.warning(&w)?;
+    }
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Journal estimate (before replay). A full scan can also find files outside the journal."
+    )?;
+    writeln!(
+        out,
+        "estimate: true\nskipped: {}",
+        serde_json::to_string(&skipped)?
+    )?;
+    writeln!(
+        out,
+        "{count} candidates, {named} with recorded names, {total} bytes total"
+    )?;
+    writeln!(
+        out,
+        "Latest deletion (Unix seconds): {}",
+        latest.map_or_else(|| "unknown".into(), |t| t.to_string())
+    )?;
+    let ratio = if count == 0 {
+        "n/a".into()
+    } else {
+        format!("{:.1}%", 100.0 * suspect as f64 / count as f64)
+    };
+    writeln!(out, "Suspected damage: {suspect}/{count} files ({ratio})")?;
+    if !rows.is_empty() {
+        writeln!(out, "Largest candidates (up to five):")?;
+    }
+    for c in rows.iter().take(5) {
+        writeln!(
+            out,
+            "{} bytes  {}  {}",
+            c.event.size, c.event.status, c.event.path
+        )?;
+    }
+    Ok(())
+}
+
 /// Build or reopen a source-bound catalog and summarize the selected candidates.
 pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Result<()> {
     let source = Source::resolve(&opts.source)?;
     source.guard_catalog(&opts.catalog)?;
     let mut input = Evidence::open(source)?;
-    let (digest, mut view, ()) = input.inventory(&opts, list, output, |_, _, _| Ok(()))?;
+    let (digest, mut view, ()) =
+        input.inventory(&opts, list, &Progress::new(output.agent), |_, _, _| Ok(()))?;
+    let metadata_view = if view.dirty { "after_replay" } else { "clean" };
     let verified = view
         .rows
         .iter()
@@ -153,19 +275,24 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
                 ))
         });
         return output
-            .report(&json!({"files":view.rows,"warnings":view.warnings,"source_sha256":digest}));
+            .report(&json!({"metadata_view":metadata_view,"files":view.rows,"warnings":view.warnings,"source_sha256":digest}));
     }
     if opts.json || output.agent {
         output.report(
-            &json!({"source_sha256":digest,"candidates":view.rows.len(),"verified":verified,"partial":view.rows.iter().filter(|c| c.event.status == "PARTIAL").count(),"needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings}),
+            &json!({"metadata_view":metadata_view,"source_sha256":digest,"candidates":view.rows.len(),"verified":verified,"partial":view.rows.iter().filter(|c| c.event.status == "PARTIAL").count(),"needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings}),
         )
     } else {
         for w in view.warnings {
             eprintln!("Warning: {w}")
         }
+        let view_label = if view.dirty {
+            "after journal replay in memory"
+        } else {
+            "clean filesystem"
+        };
         writeln!(
             io::stdout().lock(),
-            "{} candidates, {} verified in {}",
+            "Full scan ({view_label}): {} candidates, {} verified in {}",
             view.rows.len(),
             verified,
             opts.catalog.display()
@@ -253,6 +380,7 @@ fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Res
 
 /// Stage a complete dump privately and publish only after checking all output and source bytes.
 pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
+    let progress = Progress::new(output.agent);
     let disk = opts.target_kind != TargetKind::Directory;
     let source = Source::resolve(&opts.scan.source)?;
     source.guard_catalog(&opts.scan.catalog)?;
@@ -261,7 +389,7 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     let (digest, mut view, plan) = input.inventory(
         &opts.scan,
         opts.dry_run,
-        output,
+        &progress,
         |rows, warnings, pending| {
             let catalog_bytes = pending
                 .map(|(h, all)| catalog::estimated_bytes(h, all))
@@ -299,7 +427,7 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
             .iter()
             .any(|c| c.event.ino.is_some() && c.event.attributes.is_none())
         {
-            let history = history::read(&mut input.reader, &input.fs)?;
+            let history = history::read(&mut input.reader, &input.fs, &progress)?;
             let mut attrs: std::collections::BTreeMap<_, _> = history
                 .events
                 .into_iter()
@@ -322,18 +450,25 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     let mut formatter = disk
         .then(|| export::Formatter::start(&destination, &opts, staging.path(), plan.size_bytes))
         .transpose()?;
-    let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs)?;
+    let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, &progress)?;
     let mut manifest = Vec::new();
     let mut used = BTreeSet::new();
+    let file_count = view.rows.len() as u64;
+    let mut written = progress.phase("dump_files", "Writing recovered files", file_count)?;
+    let mut checked = (!disk && !opts.no_verify_hash)
+        .then(|| progress.phase("verify_files", "Verifying recovered files", file_count))
+        .transpose()?;
     for c in view.rows {
         let relative = relative_path(&c, opts.no_preserve_tree, &mut used)?;
         let path = staging.path().join(&relative);
         let computed = if let Some(formatter) = &mut formatter {
-            formatter.file(&relative, c.event.size, |out| {
+            let computed = formatter.file(&relative, c.event.size, |out| {
                 recovery.stream(c.event.clone(), out)
-            })?
+            })?;
+            written.advance()?;
+            computed
         } else {
-            write_directory_file(&mut recovery, &c, &path, !opts.no_verify_hash)?
+            write_directory_file(&mut recovery, &c, &path, &mut written, checked.as_mut())?
         };
         if computed.content_sha256 != c.content_sha256
             || computed.event.status != c.event.status
@@ -368,7 +503,7 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     let mut file = File::create_new(staging.path().join("manifest.json"))?;
     serde_json::to_writer_pretty(&mut file, &result)?;
     writeln!(file)?;
-    if input.digest()? != digest {
+    if input.digest(&progress)? != digest {
         return Err(Error::Invalid("source changed during dump".into()));
     }
     if !input.reader.bad_ranges.is_empty() && manifest.iter().any(|row| row["ok"] == true) {
@@ -403,7 +538,7 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
             },
         );
         let image = formatter.finish(staging.path())?;
-        destination.publish(&input.source, image, &expected)?;
+        destination.publish(&input.source, image, &expected, &progress)?;
     } else {
         input.source.assert_not_on_source(target)?;
         fs::rename(staging.path(), target)?;
@@ -426,7 +561,8 @@ fn write_directory_file(
     recovery: &mut Recovery<'_>,
     c: &Candidate,
     path: &Path,
-    verify: bool,
+    written: &mut crate::progress::Phase<'_>,
+    verify: Option<&mut crate::progress::Phase<'_>>,
 ) -> Result<Candidate> {
     let directory = path
         .parent()
@@ -435,12 +571,14 @@ fn write_directory_file(
     let mut file = File::create_new(path)?;
     let computed = recovery.stream(c.event.clone(), &mut file)?;
     file.flush()?;
-    if verify {
+    written.advance()?;
+    if let Some(phase) = verify {
         let mut hash = Sha256::new();
         io::copy(&mut File::open(path)?, &mut hash)?;
         if format!("{:x}", hash.finalize()) != c.content_sha256 {
             return Err(Error::Invalid("recovered output hash mismatch".into()));
         }
+        phase.advance()?;
     }
     let Some(mtime) = c.event.mtime else {
         return Ok(computed);

@@ -35,18 +35,21 @@ Options:
       --filter <EXPR>
           Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell.
 
+      --quick
+          Estimate candidates from the journal before replay. Skip full-source hashing and free-space searches. No catalog is read or saved
+
   -h, --help
           Print help (see a summary with '-h')
 
-Reads an unmounted source. Builds a new source-bound SQLite catalog or reads the matching one. Selection applies to the report. Use an existing parent on recovery storage.
+Reads an unmounted source. A full scan builds or opens a matching SQLite catalog. A quick estimate uses journal evidence before replay and leaves the catalog untouched. Selection applies to the report. Use an existing parent on recovery storage.
 
 Examples
   necrofs scan --source copy.img --catalog case.sqlite
-  necrofs scan --source copy.img --filter engine:journal
+  necrofs scan --quick --source copy.img --json
   necrofs scan --source copy.img --filter status:verified --json
 
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage
-  20 Unsafe output or capacity   22 Writable source or safety override
+  20 Unsafe output or capacity   22 Mounted source or safety override
 
 See necrofs agent-guide filters.

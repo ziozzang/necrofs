@@ -4,6 +4,10 @@ Linux에서는 `necrofs devices --usb`로 USB 디스크와 파티션을, `necrof
 
 원본의 쓰기를 멈추고 언마운트한 사본의 SHA-256을 기록한다. 별도 저장소에 복구한다. doctor로 권한과 공간을 점검하고 inspect로 원본을 확인한다. plan으로 명령을 검토하고 scan, timeline, filter, dump 순서로 진행한다. 출력 해시를 삭제 전 자료와 비교하고 원본 해시를 다시 확인한다.
 
+먼저 복구 규모를 보려면 `necrofs scan --quick --source copy.img --json`을 실행한다. 저널을 재생하기 전 상태에서 저널 사건과 이름에 필요한 메타데이터, 후보가 가리키는 내용을 읽는다. 카탈로그를 열거나 만들지 않는다. 전수 스캔은 빈 블록에서도 파일을 찾는다. 재생 전후의 이름·할당 기록이 달라 빠른 결과가 전수 결과보다 많을 수도 있다.
+
+추정치에는 선택한 후보 수, 기록된 이름이 남은 수, 합계 바이트, 최근 삭제 시각(유닉스 초), 용량 상위 5개가 나온다. 손상 의심 비율은 할당 충돌이나 0으로 비워진 흔적이 있는 후보의 비율이다. 후보가 없으면 비율과 삭제 시각은 `null`이다. 일반 실행의 진행률은 표준 오류에, `--agent`의 진행 사건은 표준 출력에 기록된다.
+
 에이전트 모드에서는 표준 출력의 JSON을 한 줄씩 읽고 마지막 result의 ok와 exit_code를 확인한다. 각 파일의 ok는 manifest에서 별도로 확인한다. plan은 파일을 만들지 않는다. 검토한 steps의 argv를 셸 없이 그대로 전달할 수 있다. --force-live, --allow-same-device, --no-verify-hash, --i-understand-this-erases는 종료 22와 needs_human으로 거절한다.
 
 ```sh
@@ -12,7 +16,7 @@ necrofs --agent plan --source copy.img --target restored
 necrofs filter --source copy.img --catalog case.sqlite --filter status:partial
 ```
 
-`necrofs inspect --source copy.img --json`으로 구조와 위험 신호를 읽는다. inspect는 표준 출력과 오류 출력만 사용한다. --target, --catalog, --log, --plugin-work-dir로 예정된 경로를 검사한다. SQLite 부속 파일도 검사한다. 종료 20이면 저장 위치를 바꾼다. 종료 22는 원본이 쓰기 가능하게 마운트된 상태다. 언마운트 사본을 우선 사용한다. 사람이 --force-live를 지정하면 LIVE_SOURCE 경고와 함께 읽는다. 일반 이미지에는 원래 하드웨어 정보가 없으므로 discard 지원 여부는 알 수 없음으로 표시한다.
+`necrofs inspect --source copy.img --json`으로 구조와 위험 신호를 읽는다. inspect는 표준 출력과 오류 출력만 사용한다. --target, --catalog, --log, --plugin-work-dir로 예정된 경로를 검사한다. SQLite 부속 파일도 검사한다. 종료 20이면 저장 위치를 바꾼다. 마운트된 원본은 종료 코드 22로 거부한다. 읽기 전용으로 마운트해도 커널이 저널을 재생할 수 있으므로 마운트하지 않은 사본을 사용한다. 일반 이미지에는 원래 하드웨어 정보가 없으므로 discard 지원 여부는 알 수 없음으로 표시한다.
 
 현재 트리와 외부 목록을 대조하려면 `necrofs inspect --source before.img --live-tree --json`을 사용한다. inode 크기까지 내용을 읽어 해시하고 빈 구간과 미기록 extent는 0으로 처리한다. 경로의 비ASCII·제어·퍼센트 바이트는 %HH로 표현한다. 시각은 유닉스 초다. 읽기 오류가 있으면 해시가 없을 수 있다. 대형 이미지에서 구조 정보만 보려면 --live-tree를 생략한다.
 

@@ -469,18 +469,31 @@ impl Discovery<'_, '_> {
         Ok(())
     }
 
-    fn sweep(&mut self, orphan: bool, byte_limit: u64) -> Result<()> {
+    fn sweep(
+        &mut self,
+        orphan: bool,
+        byte_limit: u64,
+        progress: &crate::progress::Progress,
+    ) -> Result<()> {
         let fs = self.recovery.0.fs;
         let bs = fs.block_size as usize;
         let mut n = u64::from(fs.first_data_block).max(1);
         let mut buf = vec![0; 1 << 20];
         let end = fs.block_count.min(n + byte_limit / bs as u64);
+        let first = n;
+        let (phase, label) = if orphan {
+            ("orphan_map_blocks", "Searching for orphan maps")
+        } else {
+            ("free_block_sweep", "Searching free blocks")
+        };
+        let mut counter = progress.phase(phase, label, end.saturating_sub(first))?;
         if end < fs.block_count {
             self.warnings.insert("free-space scan range limit");
         }
         while n < end && !self.stopped() {
             if !self.used.available(&mut self.recovery.0, n)? {
                 n += 1;
+                counter.set(n - first)?;
                 continue;
             }
             let start = n;
@@ -549,6 +562,7 @@ impl Discovery<'_, '_> {
                     }
                 }
             }
+            counter.set(n - first)?;
         }
         Ok(())
     }
@@ -570,6 +584,7 @@ impl Recovery<'_> {
         j: &Journal,
         rows: &mut Vec<Candidate>,
         clues: &mut super::naming::Clues,
+        progress: &crate::progress::Progress,
     ) -> Result<Vec<String>> {
         if self.0.fs.groups > 65536 {
             return Ok(vec!["Inference incomplete: metadata group limit".into()]);
@@ -605,8 +620,8 @@ impl Recovery<'_> {
                 scan.orphan(c.fs_block, &c.bytes, Some(tx.seq))?;
             }
         }
-        scan.sweep(true, SWEEP_BYTES)?;
-        scan.sweep(false, SWEEP_BYTES)?;
+        scan.sweep(true, SWEEP_BYTES, progress)?;
+        scan.sweep(false, SWEEP_BYTES, progress)?;
         Ok(scan
             .warnings
             .into_iter()
@@ -635,7 +650,8 @@ mod tests {
         );
         let mut reader = BlockReader::open(&path, &path.metadata().unwrap()).unwrap();
         let fs = Superblock::read(&mut reader).unwrap();
-        let mut recovery = Recovery::for_dump(&mut reader, &fs).unwrap();
+        let mut recovery =
+            Recovery::for_dump(&mut reader, &fs, &crate::progress::Progress::new(false)).unwrap();
         let mut rows = Vec::new();
         let mut scan = Discovery {
             recovery: &mut recovery,
@@ -649,11 +665,17 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(180),
             warnings: BTreeSet::new(),
         };
-        scan.sweep(false, u64::from(fs.block_size)).unwrap();
+        scan.sweep(
+            false,
+            u64::from(fs.block_size),
+            &crate::progress::Progress::new(false),
+        )
+        .unwrap();
         assert!(scan.rows.is_empty());
         assert!(scan.warnings.contains("free-space scan range limit"));
         scan.deadline = Instant::now();
-        scan.sweep(false, SWEEP_BYTES).unwrap();
+        scan.sweep(false, SWEEP_BYTES, &crate::progress::Progress::new(false))
+            .unwrap();
         assert!(scan.rows.is_empty());
         assert!(scan.warnings.contains("time limit"));
     }

@@ -248,7 +248,11 @@ impl Ring {
     }
 }
 
-fn locate(vol: &mut Volume<'_>, warnings: &mut Vec<String>) -> Result<Vec<mapping::Run>> {
+fn locate(
+    vol: &mut Volume<'_>,
+    warnings: &mut Vec<String>,
+    view: super::MetadataView,
+) -> Result<Vec<mapping::Run>> {
     let mut sb = [0; SUPER_SIZE];
     vol.read_at(SUPER_OFFSET, &mut sb)?;
     let map_inode = |vol: &mut Volume<'_>, ino: &[u8]| {
@@ -283,6 +287,11 @@ fn locate(vol: &mut Volume<'_>, warnings: &mut Vec<String>) -> Result<Vec<mappin
         warnings.push("JOURNAL_BACKUP".into());
         return Ok(map);
     }
+    if view == super::MetadataView::BeforeReplay {
+        return Err(invalid(
+            "quick scan could not locate the journal from its inode or backup. Use a full scan to search for it.",
+        ));
+    }
     for n in 1..vol.fs.block_count {
         let b = vol.block(n)?;
         if be32(&b, 0)? == J_MAGIC
@@ -305,12 +314,16 @@ fn locate(vol: &mut Volume<'_>, warnings: &mut Vec<String>) -> Result<Vec<mappin
 }
 
 /// Scan all journal slots, retaining checksum failures as untrusted evidence.
-pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
+pub(super) fn scan(
+    vol: &mut Volume<'_>,
+    view: super::MetadataView,
+    progress: &crate::progress::Progress,
+) -> Result<Journal> {
     if vol.fs.compat & 4 == 0 {
         return Err(invalid("filesystem has no journal"));
     }
     let mut warnings = Vec::new();
-    let map = locate(vol, &mut warnings)?;
+    let map = locate(vol, &mut warnings, view)?;
     let sb = vol.block(physical(&map, 0)?)?;
     if be32(&sb, 0)? != J_MAGIC
         || !matches!(be32(&sb, J_KIND)?, 3 | 4)
@@ -353,6 +366,11 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
     let start = be32(&sb, J_START)?;
     let mut heads = BTreeMap::new();
     let mut orphans = BTreeMap::new();
+    let mut slots = progress.phase(
+        "journal_blocks",
+        "Reading journal blocks",
+        u64::from(end - first),
+    )?;
     for pos in first..end {
         let b = ring.block(vol, pos)?;
         if be32(&b, 0)? == J_MAGIC && matches!(be32(&b, J_KIND)?, 1 | 2 | 5) {
@@ -372,6 +390,7 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
         }) {
             orphans.insert(pos, "possible_inode_table");
         }
+        slots.advance()?;
     }
     let mut claimed = BTreeSet::new();
     let mut transactions = Vec::new();
@@ -399,8 +418,14 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
             .unwrap_or(first)
     };
     let mut remaining = MAX_EVIDENCE_BYTES;
+    let mut headers = progress.phase(
+        "journal_transaction_headers",
+        "Checking journal transaction headers",
+        heads.len() as u64,
+    )?;
     for (&pos, &(seq, _)) in heads.range(boundary..).chain(heads.range(..boundary)) {
         if claimed.contains(&pos) {
+            headers.advance()?;
             continue;
         }
         match ring.transaction(vol, pos, seq, &mut claimed, &mut remaining) {
@@ -411,6 +436,7 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
             }
             Err(e) => return Err(e),
         }
+        headers.advance()?;
     }
     transactions.sort_by_key(|t| t.seq.wrapping_sub(sequence) as i32);
     if vol.has_read_errors() {

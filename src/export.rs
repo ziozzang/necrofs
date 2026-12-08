@@ -241,9 +241,15 @@ impl Destination {
     }
 
     /// Format only a private file. An exclusive device handle is acquired only after the image passes verification.
-    pub fn publish(&self, src: &Source, mut image: NamedTempFile, files: &Expected) -> Result<()> {
+    pub fn publish(
+        &self,
+        src: &Source,
+        mut image: NamedTempFile,
+        files: &Expected,
+        progress: &crate::progress::Progress,
+    ) -> Result<()> {
         let size = image.as_file().metadata()?.len();
-        let entries = read_tree(image.path(), &image.as_file().metadata()?, false)?;
+        let entries = read_tree(image.path(), &image.as_file().metadata()?, false, None)?;
         let mut script = tempfile::tempfile_in(&self.parent)?;
         for e in entries {
             if let Some(ExpectedFile {
@@ -283,9 +289,10 @@ impl Destination {
             )));
         }
         image.as_file().sync_all()?;
-        verify(image.path(), &image.as_file().metadata()?, files)?;
+        verify(image.path(), &image.as_file().metadata()?, files, progress)?;
         let fresh = Source::resolve(&src.path)?;
-        if fresh.mounted_rw || !src.same_storage(&fresh) {
+        fresh.require_unmounted()?;
+        if !src.same_storage(&fresh) {
             return Err(Error::Output(
                 "source identity or mount state changed during dump".into(),
             ));
@@ -334,7 +341,7 @@ impl Destination {
                     io::Error::last_os_error()
                 )));
             }
-            verify(&current.path, &meta, files)?;
+            verify(&current.path, &meta, files, progress)?;
         } else {
             src.assert_not_on_source(&self.path)?;
             src.guard_image_parent(&self.parent)?;
@@ -406,19 +413,34 @@ pub(crate) fn manifest_files(rows: &[serde_json::Value]) -> Result<Expected> {
     Ok(files)
 }
 
-fn read_tree(path: &Path, meta: &fs::Metadata, hashes: bool) -> Result<Vec<live::Entry>> {
+fn read_tree(
+    path: &Path,
+    meta: &fs::Metadata,
+    hashes: bool,
+    phase: Option<&mut crate::progress::Phase<'_>>,
+) -> Result<Vec<live::Entry>> {
     let mut reader = BlockReader::open(path, meta)?;
     let fs = Superblock::read(&mut reader)?;
-    let entries = live::walk_entries(&mut reader, &fs, hashes)?;
+    let entries = live::walk_entries(&mut reader, &fs, hashes, phase)?;
     if !reader.bad_ranges.is_empty() {
         return Err(Error::Invalid("read errors on new filesystem".into()));
     }
     Ok(entries)
 }
 
-fn verify(path: &Path, meta: &fs::Metadata, files: &Expected) -> Result<()> {
+fn verify(
+    path: &Path,
+    meta: &fs::Metadata,
+    files: &Expected,
+    progress: &crate::progress::Progress,
+) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
-    for entry in read_tree(path, meta, true)? {
+    let mut phase = progress.phase(
+        "verify_files",
+        "Verifying exported files",
+        files.len() as u64,
+    )?;
+    for entry in read_tree(path, meta, true, Some(&mut phase))? {
         if entry.kind == "directory" {
             continue;
         }
@@ -594,7 +616,13 @@ mod tests {
                 },
             );
         }
-        verify(&image, &meta, &expected).unwrap();
+        verify(
+            &image,
+            &meta,
+            &expected,
+            &crate::progress::Progress::new(false),
+        )
+        .unwrap();
         let row = &oracle["files"][0];
         let offset = row["runs"][0]["physical"].as_u64().unwrap() * 4096;
         let file = OpenOptions::new()
@@ -606,7 +634,13 @@ mod tests {
         file.read_exact_at(&mut byte, offset).unwrap();
         file.write_all_at(&[byte[0] ^ 1], offset).unwrap();
         file.sync_all().unwrap();
-        let error = verify(&image, &meta, &expected).unwrap_err();
+        let error = verify(
+            &image,
+            &meta,
+            &expected,
+            &crate::progress::Progress::new(false),
+        )
+        .unwrap_err();
         assert_eq!(error.code(), 1);
         assert!(error.to_string().contains(row["path"].as_str().unwrap()));
     }

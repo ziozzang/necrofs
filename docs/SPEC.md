@@ -9,7 +9,7 @@ These corrections take precedence. Experimental observations, documented values 
 - A block node's st_dev identifies devtmpfs. Compare its st_rdev with the output's st_dev (recalled, requires L3).
 - Treat a regular file with ext magic 0xEF53 at 0x438 as ImageFile. Scanning its host disk would select the wrong source.
 - Apply the target guard to catalog, WAL, logs and plugin workspace. A violation exits 20. The default relative necrofs_catalog.sqlite could otherwise write to the source.
-- Refuse rw-mounted sources with exit 22 by default. Only explicit --force-live permits a human to proceed. Label the output LIVE_SOURCE.
+- Refuse mounted evidence with exit 22, including read-only mounts. Ext can replay its journal during a read-only mount.
 - On EIO, zero-fill the affected range, record it in bad_ranges and continue.
 
 ### 4.2 Ext structures
