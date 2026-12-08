@@ -20,21 +20,26 @@ pub(crate) struct Candidate {
 }
 pub(crate) struct Recovery<'a>(pub(super) Volume<'a>);
 impl<'a> Recovery<'a> {
-    /// Apply the active metadata overlay before checking any allocation or reading output bytes.
+    /// Check allocations and content against the same metadata view used to identify candidates.
     pub(crate) fn new(
         reader: &'a mut BlockReader,
         fs: &'a Superblock,
         j: &Journal,
+        view: super::MetadataView,
     ) -> Result<Self> {
         let mut vol = Volume::bootstrap(reader, fs)?;
-        vol.install(j.overlay(fs.needs_recovery)?);
+        view.install(&mut vol, j)?;
         Ok(Self(vol))
     }
     /// Read only the active replay metadata needed when dumping an existing catalog.
-    pub(crate) fn for_dump(reader: &'a mut BlockReader, fs: &'a Superblock) -> Result<Self> {
+    pub(crate) fn for_dump(
+        reader: &'a mut BlockReader,
+        fs: &'a Superblock,
+        progress: &crate::progress::Progress,
+    ) -> Result<Self> {
         let mut vol = Volume::bootstrap(reader, fs)?;
         if fs.needs_recovery {
-            let j = super::jbd2::scan(&mut vol)?;
+            let j = super::jbd2::scan(&mut vol, super::MetadataView::AfterReplay, progress)?;
             vol.install(j.overlay(true)?);
         }
         Ok(Self(vol))

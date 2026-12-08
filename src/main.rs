@@ -18,6 +18,8 @@ mod fs_ext;
 #[cfg(target_os = "linux")]
 mod linux_app;
 #[cfg(target_os = "linux")]
+mod progress;
+#[cfg(target_os = "linux")]
 mod recover;
 #[cfg(target_os = "linux")]
 mod schema;

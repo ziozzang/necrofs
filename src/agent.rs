@@ -35,7 +35,7 @@ const MANUAL: &[(&str, &str, &str)] = manual!(
 
 const PROHIBITIONS: [&str; 2] = [
     "Do not write to the source volume.",
-    "Do not mount the source read-write.",
+    "Keep the source unmounted, including read-only mounts.",
 ];
 #[derive(Clone, Copy)]
 pub(crate) struct Output {
@@ -49,14 +49,6 @@ impl Output {
             crate::json(
                 &json!({"event":"start","command":self.command,"schema":1,"version":env!("CARGO_PKG_VERSION")}),
             )?;
-        }
-        Ok(())
-    }
-
-    /// Report a completed work unit using an exact counter from this run.
-    pub(crate) fn progress(self, phase: &str, done: u64, total: u64) -> Result<()> {
-        if self.agent {
-            crate::json(&json!({"event":"progress","phase":phase,"done":done,"total":total}))?;
         }
         Ok(())
     }
@@ -207,9 +199,7 @@ fn path_text(p: &Path) -> Result<&str> {
 
 pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     let src = Source::resolve(source)?;
-    if src.mounted_rw {
-        return Err(Error::Live);
-    }
+    src.require_unmounted()?;
     let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
     let target = std::path::absolute(target.unwrap_or(Path::new("recovered")))?;
@@ -318,7 +308,7 @@ pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Val
         let src = Source::resolve(path)?;
         src.assert_not_on_source(&target)?;
         src.guard_staging_parent(parent)?;
-        json!({"path":path_text(path)?,"kind":src.kind,"mounted_rw":src.mounted_rw,
+        json!({"path":path_text(path)?,"kind":src.kind,"mounted":src.mounted(),"mounted_rw":src.mounted_rw,
             "readable":access(&src.path,libc::R_OK)?})
     } else {
         Value::Null
@@ -332,7 +322,7 @@ pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Val
         let found = path.is_file() && access(&path, libc::X_OK)?;
         tools.insert(name.into(), json!(found));
     }
-    let warnings = if source_report["mounted_rw"] == true {
+    let warnings = if source_report["mounted"] == true {
         vec!["LIVE_SOURCE"]
     } else {
         Vec::new()

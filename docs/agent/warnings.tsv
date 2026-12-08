@@ -1,4 +1,4 @@
-LIVE_SOURCE	The source filesystem is writable through a mount. Obtain an unmounted copy.
+LIVE_SOURCE	The source is mounted. Even a read-only mount can replay the Ext journal. Obtain an unmounted copy.
 SCAN_WARNING	Inspect the full diagnostic. Some metadata or candidate evidence may be incomplete.
 NEEDS_RECOVERY	Journal replay is pending. Scan uses a committed metadata overlay in memory.
 DISCARD_SUPPORTED	The underlying device advertises discard. Consult discard history if data blocks read as zero.

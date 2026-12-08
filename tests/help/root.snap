@@ -47,6 +47,6 @@ Safety
 
 Exit codes
   0 Completed   1 Read, format or verification error   2 Usage
-  20 Unsafe destination or capacity   22 Writable source or agent safety override
+  20 Unsafe destination or capacity   22 Mounted source or agent safety override
 
 AI agents should start with necrofs agent-guide.

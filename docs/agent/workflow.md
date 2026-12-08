@@ -4,6 +4,10 @@ On Linux, run `necrofs devices --usb` to list USB disks and their partitions, or
 
 Stop writes, acquire an unmounted copy and record its SHA-256. Use separate recovery storage. Check access and free space with doctor, inspect the filesystem, then review the commands returned by plan. Run scan, timeline, filter and dump. Compare recovered files with independent pre-deletion hashes and recheck the source hash.
 
+For an initial estimate run `necrofs scan --quick --source copy.img --json`. This reads journal evidence, supporting metadata and mapped candidate contents before replay. It never accesses the catalog. A full scan also searches free space. The pre-replay view can expose names that replay hides, so counts can differ in either direction.
+
+The estimate includes selected candidates, recorded names, total logical bytes, latest deletion in Unix seconds and the five largest candidates. The suspected damage ratio counts partial and suspected trimmed files among selected candidates. An empty selection has a null ratio and deletion time. Human progress goes to stderr. Agent progress events go to stdout.
+
 In agent mode read one JSON event per stdout line and check the final result, including its exit_code. File-level ok is recorded independently in the manifest. Plan creates no files. Review steps and pass each argv directly to a process without a shell. Safety overrides --force-live, --allow-same-device, --no-verify-hash and --i-understand-this-erases return exit 22 and needs_human.
 
 ```sh
@@ -12,7 +16,7 @@ necrofs --agent plan --source copy.img --target restored
 necrofs filter --source copy.img --catalog case.sqlite --filter status:partial
 ```
 
-Run `necrofs inspect --source copy.img --json` to read geometry and risk signals. Inspect writes only to stdout/stderr. Pass --target, --catalog, --log or --plugin-work-dir to check a proposed output. SQLite sidecars are checked as well. Exit 20 requires another destination. Exit 22 means the source is mounted read-write. Prefer an unmounted image. A human can request --force-live to inspect an unstable source, which adds LIVE_SOURCE. An image file has unknown discard capability because it does not preserve the hardware queue.
+Run `necrofs inspect --source copy.img --json` to read geometry and risk signals. Inspect writes only to stdout/stderr. Pass --target, --catalog, --log or --plugin-work-dir to check a proposed output. SQLite sidecars are checked as well. Exit 20 requires another destination. Mounted sources are refused with exit 22, including read-only mounts, because the kernel can replay the Ext journal. Use an unmounted image. An image file has unknown discard capability because it does not preserve the hardware queue.
 
 To compare an intact tree with an external inventory, run `necrofs inspect --source before.img --live-tree --json`. This reads reachable files and hashes their bytes up to inode size. Holes and unwritten extents contribute zeros. Paths use reversible %HH escapes for non-ASCII, control and percent bytes. Times are Unix seconds. An absent hash can indicate read errors. For a large image, omit --live-tree when only geometry is needed.
 

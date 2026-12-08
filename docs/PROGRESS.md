@@ -457,3 +457,27 @@ PASS: listed read-only loop selected and inspected; detached; backing SHA-256 un
 cargo check --locked --bin necrofs --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.12s
 ```
+
+## 마운트하지 않은 원본의 빠른 복구 추정
+
+64 MiB 시험 이미지에서 빠른 스캔이 이름이 남은 파일 9개(2,129,330바이트)를 0.077초에 찾았다. 새 전수 카탈로그를 만드는 실행은 3.086초였다. 재생 전후의 할당 기록이 다른 이미지에서는 빠른 스캔에서 9개 모두 손상 의심으로 나왔고 전수 스캔에서 9개 모두 검증됐다. 저널 흔적이 사라진 별도 이미지에서는 빠른 스캔 0개, 전수 스캔 9개였다. 시험에 실제 장치를 사용하지 않았다.
+
+| 검사 | 결과 |
+|---|---|
+| 수정 전 전체 시험 | 90개 통과, 1개 실패, 306.84초 |
+| 수정 후 전체 시험 | 92개 통과, 1개 실패, 320.63초 |
+| 마운트 기록, 저널 재생 전후 비교, 카탈로그 격리, 해시 두 번과 진행 출력 | 통과 |
+| 형식 검사와 Clippy 경고 검사 | 통과 |
+
+전후 모두 동일한 기존 시험에서 실행 환경이 시스템 호출 추적을 거부했다. 별도 시험에서는 잘못된 해시를 주자 되읽기 불일치가 검출되고 최종 출력 디렉터리가 생성되지 않았다.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.00s
+cargo test --workspace --no-fail-fast (exit 101)
+strace: test_ptrace_get_syscall_info: PTRACE_TRACEME: Operation not permitted
+test dump_rejects_unsafe_targets_and_checks_written_bytes ... FAILED
+error: 1 target failed:
+    `--test stage7`
+```

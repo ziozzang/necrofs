@@ -19,7 +19,7 @@ Options:
           Emit machine-readable JSON
 
       --force-live
-          Permit reading a live rw mount and mark results LIVE_SOURCE
+          Legacy option. Mounted evidence is always refused, including read-only mounts
 
       --target <TARGET>
           Check a proposed recovery directory without creating it
@@ -45,6 +45,6 @@ Examples
 
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage
-  20 Unsafe output or capacity   22 Writable source or safety override
+  20 Unsafe output or capacity   22 Mounted source or safety override
 
 See necrofs agent-guide safety.

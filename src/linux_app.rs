@@ -14,6 +14,7 @@ use std::{
 #[derive(Serialize)]
 struct Report<'a> {
     source_kind: &'a str,
+    mounted: bool,
     mounted_rw: bool,
     discard_supported: Option<bool>,
     #[serde(flatten)]
@@ -35,9 +36,7 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if let Some(path) = &opts.catalog {
         src.guard_catalog(path)?;
     }
-    if src.mounted_rw && !opts.force_live {
-        return Err(Error::Live);
-    }
+    src.require_unmounted()?;
     let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -45,9 +44,6 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         .then(|| fs_ext::live::walk(&mut reader, &fs))
         .transpose()?;
     let mut warnings = fs.warnings();
-    if src.mounted_rw {
-        warnings.push("LIVE_SOURCE");
-    }
     if src.discard == Some(true) {
         warnings.push("DISCARD_SUPPORTED");
     }
@@ -56,6 +52,7 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     }
     let report = Report {
         source_kind: src.kind,
+        mounted: src.mounted(),
         mounted_rw: src.mounted_rw,
         discard_supported: src.discard,
         filesystem: &fs,
@@ -76,8 +73,8 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         writeln!(out, "Features: {}", fs.features.join(" "))?;
         writeln!(
             out,
-            "Read-write mount: {}. Discard support: {}.",
-            src.mounted_rw,
+            "Mounted: {}. Discard support: {}.",
+            src.mounted(),
             match src.discard {
                 Some(true) => "yes",
                 Some(false) => "no",
@@ -103,16 +100,23 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     Ok(())
 }
 
-fn history(path: &std::path::Path, check_survival: bool) -> Result<fs_ext::history::History> {
+fn history(
+    path: &std::path::Path,
+    check_survival: bool,
+    progress: &crate::progress::Progress,
+) -> Result<fs_ext::history::History> {
     let src = Source::resolve(path)?;
-    if src.mounted_rw {
-        return Err(Error::Live);
-    }
+    src.require_unmounted()?;
     let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
-    let mut history = fs_ext::history::read(&mut reader, &fs)?;
+    let mut history = fs_ext::history::read(&mut reader, &fs, progress)?;
     if check_survival {
-        let mut recovery = fs_ext::recovery::Recovery::new(&mut reader, &fs, &history.journal)?;
+        let mut recovery = fs_ext::recovery::Recovery::new(
+            &mut reader,
+            &fs,
+            &history.journal,
+            crate::fs_ext::MetadataView::AfterReplay,
+        )?;
         for event in &mut history.events {
             event.status = recovery
                 .stream(event.clone(), &mut io::sink())?
@@ -135,7 +139,11 @@ pub(crate) fn json(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
-    let h = history(&opts.source, false)?;
+    let h = history(
+        &opts.source,
+        false,
+        &crate::progress::Progress::new(output.agent),
+    )?;
     if opts.json || output.agent {
         return output.report(&h.journal);
     }
@@ -166,7 +174,11 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     Ok(())
 }
 fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
-    let mut h = history(&opts.input.source, true)?;
+    let mut h = history(
+        &opts.input.source,
+        true,
+        &crate::progress::Progress::new(output.agent),
+    )?;
     h.events
         .retain(|e| e.deleted_seq.is_some() && e.kind == "DELETED");
     let order: std::collections::HashMap<_, _> = h
@@ -220,7 +232,14 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Inspect(o) => inspect(o, output),
         Cmd::Journal(o) => journal(o, output),
         Cmd::Timeline(o) => timeline(o, output),
-        Cmd::Scan(o) => recover::scan(o, output, false),
+        Cmd::Scan {
+            options,
+            quick: true,
+        } => recover::quick_scan(options, output),
+        Cmd::Scan {
+            options,
+            quick: false,
+        } => recover::scan(options, output, false),
         Cmd::Filter(o) => recover::scan(o, output, true),
         Cmd::Dump(o) => recover::dump(o, output),
         Cmd::Plan { source, target } => output.report(&agent::plan(&source, target.as_deref())?),

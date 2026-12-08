@@ -22,7 +22,7 @@ Safety
 
 Exit codes
   0 Completed   1 Read, format or verification error   2 Usage
-  20 Unsafe destination or capacity   22 Writable source or agent safety override
+  20 Unsafe destination or capacity   22 Mounted source or agent safety override
 
 AI agents should start with necrofs agent-guide."
 )]
@@ -53,7 +53,13 @@ pub(crate) enum Cmd {
     /// List historical file versions and deletion evidence.
     Timeline(Timeline),
     /// Catalog journal evidence, orphan maps and files inferred from free blocks.
-    Scan(Scan),
+    Scan {
+        #[command(flatten)]
+        options: Scan,
+        /// Estimate candidates from the journal before replay. Skip full-source hashing and free-space searches. No catalog is read or saved.
+        #[arg(long)]
+        quick: bool,
+    },
     /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),
     /// List matching candidates without writing a catalog or recovering files.
@@ -102,7 +108,7 @@ pub(crate) struct Inspect {
     /// Emit machine-readable JSON.
     #[arg(long)]
     pub json: bool,
-    /// Permit reading a live rw mount and mark results LIVE_SOURCE.
+    /// Legacy option. Mounted evidence is always refused, including read-only mounts.
     #[arg(long)]
     pub force_live: bool,
     /// Check a proposed recovery directory without creating it.
@@ -152,6 +158,7 @@ fn instant(s: &str) -> Result<i64, String> {
 }
 
 #[derive(clap::Args)]
+#[group(id = "ScanOptions")]
 pub(crate) struct Scan {
     /// Unmounted filesystem evidence. Opened read-only.
     #[arg(long)]
@@ -341,10 +348,10 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "scan",
-        "Reads an unmounted source. Builds a new source-bound SQLite catalog or reads the matching one. Selection applies to the report. Use an existing parent on recovery storage.",
+        "Reads an unmounted source. A full scan builds or opens a matching SQLite catalog. A quick estimate uses journal evidence before replay and leaves the catalog untouched. Selection applies to the report. Use an existing parent on recovery storage.",
         "filters",
         "--source copy.img --catalog case.sqlite",
-        "--source copy.img --filter engine:journal",
+        "--quick --source copy.img --json",
         "--source copy.img --filter status:verified --json"
     ),
     entry!(
@@ -418,7 +425,7 @@ pub(crate) fn with_help(mut command: clap::Command) -> clap::Command {
             .collect::<Vec<_>>()
             .join("\n");
         let detail = format!(
-            "{}\n\nExamples\n{examples}\n\nExit codes\n  0 Completed   1 I/O, format or verification error   2 Usage\n  20 Unsafe output or capacity   22 Writable source or safety override\n\nSee necrofs agent-guide {}.",
+            "{}\n\nExamples\n{examples}\n\nExit codes\n  0 Completed   1 I/O, format or verification error   2 Usage\n  20 Unsafe output or capacity   22 Mounted source or safety override\n\nSee necrofs agent-guide {}.",
             e.scope, e.topic
         );
         command = command.mut_subcommand(e.name, |cmd| cmd.after_long_help(detail));

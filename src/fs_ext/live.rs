@@ -191,7 +191,7 @@ fn digest_range(
 
 /// Walk allocated inodes reachable from inode 2. Reject malformed maps and directory cycles.
 pub(crate) fn walk(reader: &mut BlockReader, fs: &Superblock) -> Result<Vec<Entry>> {
-    walk_entries(reader, fs, true)
+    walk_entries(reader, fs, true, None)
 }
 
 /// Read the live tree and optionally hash regular files.
@@ -199,6 +199,7 @@ pub(crate) fn walk_entries(
     reader: &mut BlockReader,
     fs: &Superblock,
     hashes: bool,
+    mut phase: Option<&mut crate::progress::Phase<'_>>,
 ) -> Result<Vec<Entry>> {
     let mut vol = Volume::new(reader, fs)?;
     let mut queue = VecDeque::from([(2u32, String::from("/"))]);
@@ -222,6 +223,9 @@ pub(crate) fn walk_entries(
             let digest = entry.hash(&mut vol, &mut scratch)?;
             if !vol.has_read_errors() {
                 entry.sha256 = Some(digest);
+            }
+            if let Some(counter) = &mut phase {
+                counter.advance()?;
             }
         }
         result.push(entry);

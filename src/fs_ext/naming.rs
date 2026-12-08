@@ -660,13 +660,21 @@ mod tests {
         let mut reader =
             crate::safety::reader::BlockReader::open(&image, &image.metadata().unwrap()).unwrap();
         let fs = super::super::superblock::Superblock::read(&mut reader).unwrap();
-        let mut history = super::super::history::read(&mut reader, &fs).unwrap();
+        let mut history =
+            super::super::history::read(&mut reader, &fs, &crate::progress::Progress::new(false))
+                .unwrap();
         let mut event = history
             .events
             .drain(..)
             .find(|e| e.name.ends_with(".py"))
             .unwrap();
-        let mut recovery = Recovery::new(&mut reader, &fs, &history.journal).unwrap();
+        let mut recovery = Recovery::new(
+            &mut reader,
+            &fs,
+            &history.journal,
+            crate::fs_ext::MetadataView::AfterReplay,
+        )
+        .unwrap();
         let stream = |r: &mut Recovery<'_>, e| r.stream(e, &mut std::io::sink()).unwrap();
         assert_eq!(
             stream(&mut recovery, event.clone()).event.status,

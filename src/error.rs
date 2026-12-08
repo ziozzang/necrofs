@@ -52,7 +52,7 @@ impl fmt::Display for Error {
             Self::ResourceLimit(message) => f.write_str(message),
             Self::Live => write!(
                 f,
-                "source is mounted read-write; inspect an unmounted copy or explicitly use --force-live"
+                "source is mounted. Even a read-only mount can replay the Ext journal and overwrite deleted metadata. Use an unmounted source."
             ),
         }
     }
