@@ -79,6 +79,11 @@ pub(crate) enum Fault {
     Media,
     /// The device is no longer there (unplugged, powered off, detached).
     Gone,
+    /// The open device refuses for the moment. A disk on its way out answers like this for
+    /// a few milliseconds, so the answer only means something once it has settled.
+    // Only macOS is known to answer this way.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    Unsettled,
     /// Anything else. Not safe to paper over.
     Other,
 }

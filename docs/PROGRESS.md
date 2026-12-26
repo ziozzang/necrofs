@@ -649,3 +649,31 @@ The two-panel screen was merged onto the program above, together with the correc
 Corrected on the way: offsets listed for a Windows drive letter were counted from the wrong place (D92); doctor gave up when the working directory lay on the source's disk (D93).
 
 New tests for GitHub's machines, written and not run yet: a disk without a partition table and primary superblock, a scan that goes on after the disk was taken away, the system disk judged to be in use, and the screen on macOS.
+
+The final whole run:
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets
+cargo check --target aarch64-unknown-linux-musl       exit 0
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 239 passed, 0 failed, 0 ignored
+cargo test --release --target x86_64-unknown-linux-musl --test portable    8 passed (the build that is packed)
+```
+
+### First run on GitHub's machines, and corrections
+
+Commit `a416cc9`. Windows passed everything, among it `C:` judged to be in use under each of its names, the disk without a partition table, and a scan that went on after its disk was taken away. Linux and macOS passed their device tests, macOS in one run of two. Four things failed and were corrected:
+
+| Failure | Cause | Correction |
+|---|---|---|
+| Three of seven screen tests, macOS | the test named its language with `LANG`; the system's language comes first there | `LC_ALL`. All seven passed three times in a row on a physical Mac whose language is Korean |
+| Reads traced by `tests/scan_modes.py`, Linux | strace pads the process number to five columns, and GitHub's numbers have four digits | the number and any spaces after it are dropped; checked with numbers of one to seven digits |
+| Packing for ARM Linux | neither bwrap nor strace on that machine | installed as in the test job |
+| Unplugging, macOS, one run of two: exit code 1, expected 23 | a disk on its way out answers EBUSY for about 3 ms (D95) | asked again until the answer settles. On a physical Mac with a virtual disk: 4 of 12 runs failed before, 0 of 40 after |
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets, and on a physical Mac
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 241 passed, 0 failed, 0 ignored
+on a physical Mac: unit tests 153 passed (4 need Linux tools), portable 7 passed, screen 7 passed
+```

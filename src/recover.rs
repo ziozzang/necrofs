@@ -48,8 +48,15 @@ impl<'a> Sentinel<'a> {
     }
 
     fn verify(&self, read: impl FnOnce(&mut [u8]) -> Result<()>) -> Result<()> {
-        self.source.recheck()?;
         let mut now = vec![0; 1024];
+        if let Err(changed) = self.source.recheck() {
+            // A disk that was pulled out loses its path first, which looks like any other
+            // change of the source. A read through the open device tells the two apart.
+            return Err(match read(&mut now) {
+                Err(gone @ Error::Gone(_)) => gone,
+                _ => changed,
+            });
+        }
         read(&mut now)?;
         if now != self.superblock {
             return Err(Error::Invalid(
@@ -1291,6 +1298,21 @@ mod tests {
         fs::write(&progress, b"not a database").unwrap();
         assert!(full_scan(&image, &catalog, Keep::Progress).is_err());
         assert_eq!(fs::read(&progress).unwrap(), b"not a database");
+    }
+
+    #[test]
+    fn a_source_whose_path_vanished_is_unplugged_only_when_the_device_says_so() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let image = fixture(dir.path(), "tests/fixtures/images/F1/deleted.img.zst");
+        let (source, mut reader) = Selection::default().open(&image).unwrap();
+        let sentinel = Sentinel::new(&source, &mut reader).unwrap();
+        drop(reader);
+        fs::rename(&image, dir.path().join("elsewhere")).unwrap();
+        let gone = sentinel.verify(|_| Err(Error::Gone("read at byte 1024 failed".into())));
+        assert_eq!(gone.unwrap_err().code(), 23);
+        // The bytes still answer: the path changed, and that is what is reported.
+        let changed = sentinel.verify(|_| Ok(()));
+        assert_eq!(changed.unwrap_err().code(), 1);
     }
 
     #[test]

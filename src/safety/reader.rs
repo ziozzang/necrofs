@@ -125,15 +125,16 @@ impl BlockReader {
         if end > self.length {
             return Err(Error::Invalid("read beyond source length".into()));
         }
-        self.file
-            .read_exact_at(out, self.base + offset)
-            .map_err(|e| {
-                if self.file.fault(&e) == Fault::Gone || !self.file.present() {
-                    gone(offset, &e)
-                } else {
-                    e.into()
-                }
-            })
+        settled(&|e: &io::Error| self.file.fault(e), || {
+            self.file.read_exact_at(out, self.base + offset)
+        })
+        .map_err(|e| {
+            if self.file.fault(&e) == Fault::Gone || !self.file.present() {
+                gone(offset, &e)
+            } else {
+                e.into()
+            }
+        })
     }
 }
 
@@ -207,6 +208,28 @@ impl Pace {
     }
 }
 
+/// How long an open device may keep refusing before its refusal is taken for the answer.
+const SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(20);
+const SETTLE_TRIES: u32 = 100;
+
+/// Repeat a read while the device only says "not now", for two seconds at most. Whatever
+/// it says after that is returned: the bytes, an error of another kind, or the refusal.
+fn settled(
+    fault: &impl Fn(&io::Error) -> Fault,
+    mut read: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match read() {
+            Err(e) if tries < SETTLE_TRIES && fault(&e) == Fault::Unsettled => {
+                tries += 1;
+                std::thread::sleep(SETTLE_STEP);
+            }
+            answer => return answer,
+        }
+    }
+}
+
 /// A bad sector is zero-filled and recorded. A device that is gone is not: filling the
 /// rest of the disk with zeros would turn an unplugged cable into fake file contents.
 /// `fault` sorts the error code. `present` asks the device itself, because an unplugged
@@ -219,6 +242,7 @@ fn read_with_fallback(
     buf: &mut [u8],
     bad: &mut Vec<BadRange>,
 ) -> Result<()> {
+    let mut read = |buf: &mut [u8], at: u64| settled(fault, || read(buf, at));
     // Absence wins over whatever the error code says.
     let judge = |e: &io::Error| match fault(e) {
         Fault::Gone => Fault::Gone,
@@ -231,7 +255,8 @@ fn read_with_fallback(
     };
     match judge(&first) {
         Fault::Gone => return Err(gone(offset, &first)),
-        Fault::Other => return Err(first.into()),
+        // Still refusing after two seconds, by a disk that is there: say what it said.
+        Fault::Other | Fault::Unsettled => return Err(first.into()),
         Fault::Media => {}
     }
     let mut found = Vec::new();
@@ -245,7 +270,7 @@ fn read_with_fallback(
             match judge(&e) {
                 // An unplugged device fails every read. Do not call that a bad sector.
                 Fault::Gone => return Err(gone(pos, &e)),
-                Fault::Other => return Err(e.into()),
+                Fault::Other | Fault::Unsettled => return Err(e.into()),
                 Fault::Media => {}
             }
             attempts += 1;
@@ -499,6 +524,56 @@ mod tests {
             assert!(bad.is_empty(), "{gone_after}: {bad:?}");
             assert!(error.to_string().contains("Reconnect the same disk"));
         }
+    }
+
+    /// What macOS was seen to do: the open disk says "busy" for a moment while it goes away.
+    #[test]
+    fn a_device_that_refuses_for_a_moment_is_asked_again_until_it_answers() {
+        // Error text stands in for the error number, so that this runs on every system.
+        let sort = |e: &io::Error| match e.to_string().as_str() {
+            "busy" => Fault::Unsettled,
+            "no such device" => Fault::Gone,
+            _ => Fault::Other,
+        };
+        let run = |answers: &[&'static str], there: bool| {
+            let calls = std::cell::Cell::new(0);
+            let mut buf = [1u8; 1024];
+            let mut bad = Vec::new();
+            let result = read_with_fallback(
+                &mut |bytes, _| {
+                    let answer = answers[calls.get().min(answers.len() - 1)];
+                    calls.set(calls.get() + 1);
+                    if answer == "ok" {
+                        bytes.fill(9);
+                        return Ok(());
+                    }
+                    Err(io::Error::other(answer))
+                },
+                &sort,
+                &|| there,
+                0,
+                &mut buf,
+                &mut bad,
+            );
+            assert!(bad.is_empty(), "a refusal is not a bad sector");
+            (result, buf, calls.get())
+        };
+        // Busy, then gone: the disk was unplugged. Exit code 23, not a general failure.
+        let (result, _, calls) = run(&["busy", "busy", "no such device"], true);
+        assert_eq!(result.unwrap_err().code(), 23);
+        assert_eq!(calls, 3);
+        // Busy, then an answer: the bytes, as if nothing had happened.
+        let (result, buf, _) = run(&["busy", "ok"], true);
+        result.unwrap();
+        assert!(buf.iter().all(|b| *b == 9));
+        // Busy for good, by a disk that is there: the refusal itself, and not "unplugged".
+        let (result, buf, calls) = run(&["busy"], true);
+        let error = result.unwrap_err();
+        assert_eq!((error.code(), error.to_string().as_str()), (1, "busy"));
+        assert_eq!(calls as u32, SETTLE_TRIES + 1);
+        assert!(buf.iter().all(|b| *b == 1), "nothing was filled in");
+        // Busy for good, and the device itself is no longer there.
+        assert_eq!(run(&["busy"], false).0.unwrap_err().code(), 23);
     }
 
     #[test]

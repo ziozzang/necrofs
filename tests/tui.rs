@@ -90,6 +90,13 @@ impl Session {
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave));
+        // On macOS the language chosen in the system comes before LANG, but not before LC_ALL.
+        if !env
+            .iter()
+            .any(|(name, _)| ["LANG", "LC_ALL"].contains(name))
+        {
+            command.env("LC_ALL", "ko_KR.UTF-8");
+        }
         // SAFETY: both calls are async-signal-safe and only change the new child.
         unsafe {
             command.pre_exec(|| {
@@ -412,7 +419,7 @@ fn english_is_the_default_and_results_do_not_depend_on_the_language() {
         ),
     ] {
         let (dir, _, _) = workspace(disk::gpt);
-        let mut t = Session::start(dir.path(), args, (100, 30), &[("LANG", lang)]);
+        let mut t = Session::start(dir.path(), args, (100, 30), &[("LC_ALL", lang)]);
         let mut step = |keys: &str, en: &str, ko: &str, name: &str| {
             t.send(keys);
             t.see(&[if english { en } else { ko }]);

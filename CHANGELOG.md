@@ -26,6 +26,8 @@ The first version with downloads for Linux, macOS and Windows.
 ### Fixed
 
 - A quick scan of a disk that was not unmounted cleanly missed files that a full scan verified.
+- On macOS a scan of a disk that was being unplugged could end with a general error instead of exit code 23.
+- On Windows the regions listed for a drive letter were counted from the start of the disk instead of the volume.
 - A superblock copy kept in a journal could be listed as a confirmed filesystem at a wrong place.
 
 ### Known limits

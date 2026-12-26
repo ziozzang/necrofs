@@ -145,12 +145,26 @@ impl ReadOnlyInput for Input {
             Some(libc::ENXIO | libc::ENODEV) => Fault::Gone,
             // A pulled disk can answer EIO as well. The reader asks `present`.
             Some(libc::EIO) => Fault::Media,
+            // Observed on macOS 27: while a disk goes away, reads through an open
+            // descriptor fail with EBUSY for about three milliseconds, then with ENXIO.
+            // This is never the EBUSY of `open`, which means that someone else holds the
+            // disk: that one is reported before there is an `Input`.
+            Some(libc::EBUSY) => Fault::Unsettled,
             _ => Fault::Other,
         }
     }
 
     fn present(&self) -> bool {
-        // A disk that is gone no longer reports its geometry. An image file always is.
-        !self.device || geometry(&self.file).is_ok()
+        if !self.device {
+            return true; // An image file always is.
+        }
+        // Only a read tells. For as long as this descriptor is open, macOS keeps
+        // answering questions about the size of a disk that is gone, and keeps listing
+        // it in the I/O Registry. A first sector that is merely unreadable is an answer
+        // from a disk that is there.
+        match self.read_exact_at(&mut [0u8; 1], 0) {
+            Ok(()) => true,
+            Err(e) => !matches!(self.fault(&e), Fault::Gone | Fault::Unsettled),
+        }
     }
 }

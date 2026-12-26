@@ -169,6 +169,20 @@ def strip(value):
     return value
 
 
+def without_pid(line):
+    """A line of `strace -f -o` without its process number.
+
+    strace pads the number to five columns, so a number of four digits is followed by two
+    spaces. GitHub's machines have such numbers.
+    """
+    return line.split(maxsplit=1)[1]
+
+
+for number in ("7", "4242 ", "31415", "1234567"):
+    assert without_pid(number.ljust(5) + ' openat(AT_FDCWD, "a b", O_RDONLY) = 3') == (
+        'openat(AT_FDCWD, "a b", O_RDONLY) = 3')
+
+
 def reads_stay_inside(binary, disk, offset, length, tmp):
     probe = subprocess.run(["strace", "-o", "/dev/null", "true"], capture_output=True)
     if probe.returncode != 0:
@@ -180,7 +194,7 @@ def reads_stay_inside(binary, disk, offset, length, tmp):
                     "--length", str(length)], check=True, capture_output=True)
     handle, reads = None, 0
     for line in log.read_text().splitlines():
-        text = line.split(" ", 1)[1]
+        text = without_pid(line)
         if text.startswith("openat(") and f'"{disk}"' in text:
             assert "O_RDONLY" in text and "O_RDWR" not in text and "O_WRONLY" not in text, text
             handle = text.rsplit("= ", 1)[1].strip()

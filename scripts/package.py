@@ -12,6 +12,7 @@ import os
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -46,7 +47,7 @@ def main(target, output):
             for name, data, mode in files:
                 entry = tarfile.TarInfo(f"{folder}/{name}")
                 entry.size, entry.mode = len(data), mode
-                entry.mtime = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
+                entry.mtime = int(os.environ.get("SOURCE_DATE_EPOCH", time.time()))
                 out.addfile(entry, io.BytesIO(data))
     print(archive)
 

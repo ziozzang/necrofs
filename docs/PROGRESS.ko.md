@@ -596,3 +596,31 @@ cargo test --no-fail-fast
 그 과정에서 고친 것: Windows 드라이브 문자에 대해 나열한 오프셋을 엉뚱한 곳부터 세던 것(D92), 작업 디렉터리가 원본 디스크 위에 있으면 doctor가 포기하던 것(D93).
 
 GitHub의 기계에서 돌 새 시험(써 두었고 아직 돌지 않음): 파티션 표와 첫 슈퍼블록이 없는 디스크, 디스크를 뗀 뒤 이어 가는 검사, 시스템 디스크를 쓰이는 중으로 판단하기, macOS에서의 화면.
+
+마지막 전체 실행:
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets
+cargo check --target aarch64-unknown-linux-musl       exit 0
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 239 passed, 0 failed, 0 ignored
+cargo test --release --target x86_64-unknown-linux-musl --test portable    8 passed (the build that is packed)
+```
+
+### GitHub 기계에서의 첫 실행과 고친 것
+
+커밋 `a416cc9`. Windows는 모두 통과했다. `C:`를 어느 이름으로 물어도 쓰이는 중으로 판단하기, 파티션 표 없는 디스크, 디스크를 뗀 뒤 이어 간 검사가 들어 있다. Linux와 macOS도 장치 시험을 통과했다(macOS는 두 번 중 한 번). 넷이 실패했고 고쳤다:
+
+| 실패 | 원인 | 고친 것 |
+|---|---|---|
+| macOS의 화면 시험 7개 중 3개 | 시험이 언어를 `LANG`으로 정했는데 거기서는 시스템 언어가 앞선다 | `LC_ALL`. 언어가 한국어인 실제 Mac에서 세 번 잇달아 7개 모두 통과 |
+| Linux에서 `tests/scan_modes.py`의 읽기 추적 | strace는 프로세스 번호를 다섯 칸에 맞추는데 GitHub의 번호는 네 자리였다 | 번호와 그 뒤의 빈칸을 모두 뗀다. 한 자리부터 일곱 자리까지 확인 |
+| ARM Linux 묶기 | 그 기계에 bwrap도 strace도 없음 | 시험 작업과 같이 설치 |
+| macOS에서 떼기, 두 번 중 한 번: 종료 코드 1(기대 23) | 사라지는 디스크가 약 3밀리초 동안 EBUSY로 답함(D95) | 답이 정해질 때까지 다시 묻는다. 실제 Mac의 가상 디스크로, 고치기 전 12번 중 4번 실패, 고친 뒤 40번 중 0번 |
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets, and on a physical Mac
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 241 passed, 0 failed, 0 ignored
+on a physical Mac: unit tests 153 passed (4 need Linux tools), portable 7 passed, screen 7 passed
+```
