@@ -7,10 +7,14 @@ mod safety;
 
 #[cfg(target_os = "linux")]
 mod agent;
+// The command line starts using this in the next change.
 #[cfg(target_os = "linux")]
 mod catalog;
 #[cfg(target_os = "linux")]
 mod cli;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod disk;
 #[cfg(target_os = "linux")]
 mod export;
 #[cfg(target_os = "linux")]

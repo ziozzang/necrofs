@@ -115,3 +115,11 @@ pub(crate) fn be16(b: &[u8], off: usize) -> Result<u16> {
 
 pub(super) const RESERVED_GDT: usize = 0xce;
 pub(super) const BACKUP_GROUPS: usize = 0x24c;
+
+// Superblock identity fields used to locate a filesystem inside a whole disk.
+pub(crate) const STATE: usize = 0x3a;
+pub(crate) const ERRORS: usize = 0x3c;
+pub(crate) const CREATOR_OS: usize = 0x48;
+pub(crate) const BLOCK_GROUP_NR: usize = 0x5a;
+pub(crate) const UUID: usize = 0x68;
+pub(crate) const VOLUME_NAME: usize = 0x78;

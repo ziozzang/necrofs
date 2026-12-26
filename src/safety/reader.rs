@@ -83,6 +83,24 @@ fn read_with_fallback(
     }
 }
 
+impl BlockReader {
+    /// Read through a shared reference without the bad-sector fallback of `read`.
+    ///
+    /// Used to look at partition tables and signatures, where an unreadable sector
+    /// simply means "nothing recognized here". Fails on a range past the end or on
+    /// any read error, and records nothing.
+    pub(crate) fn read_shared(&self, offset: u64, out: &mut [u8]) -> Result<()> {
+        let end = offset
+            .checked_add(out.len() as u64)
+            .ok_or_else(|| Error::Invalid("read offset overflow".into()))?;
+        if end > self.length {
+            return Err(Error::Invalid("read beyond source length".into()));
+        }
+        self.file.read_exact_at(out, offset)?;
+        Ok(())
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
