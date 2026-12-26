@@ -36,3 +36,17 @@ Stage 3 checked all 18 F1 and 22 F2 V3 copies. F1 physical block 16 at +0x0c nam
 Stage 4 crash snapshots have a nonzero JBD2 start at +0x1c. The start/sequence pairs are 14/6 (F1), 17/6 (F2), 14/6 (F3) and 12/5 (F4). Seven distinct committed home blocks were overlaid in each case. Restoring both F1 home bitmaps and the matching group descriptor from before deletion made debugfs report a recovered data block in use. Read-only journal replay still recovered the free allocation state for all nine files.
 
 Stage 5 recovered a five-entry external extent leaf on F1 from the journal with its home block cleared. F4 retained the indirect table for a 513-block NumPy array. The MAT v5 compressed and ordinary fixtures both yield the variable name `signal`. F1's MATLAB 7.3 fixture has the HDF5 signature at +512 and the EOF field includes those 512 bytes. For eight-byte offsets the EOF field starts at 0x28, 0x2C and 0x1C in versions 0, 1 and 2/3 respectively.
+
+## Partition tables and container signatures
+
+| Structure | Fields (byte offset, width) | Evidence |
+|---|---|---|
+| MBR | entries at 446, 16 bytes each: status 0, type 4, first sector 8/u32, sector count 12/u32. Signature 55 AA at 510. Type 0xEE is the GPT protective entry. Types 0x05, 0x0F, 0x85 are extended. | Classic PC partition record. Checked with images built in the tests. Not compared with a table written by fdisk. |
+| Extended boot record | same layout. Entry 0 is a logical partition relative to this record. Entry 1 links to the next record relative to the extended partition. | Same. |
+| GPT header | signature "EFI PART" at 0, header size 12/u32, header CRC-32 16/u32, own LBA 24/u64, alternate LBA 32/u64, entry array LBA 72/u64, entry count 80/u32, entry size 84/u32, entry array CRC-32 88/u32. Primary at LBA 1, backup at the last LBA. | UEFI Specification 2.10, section 5.3. CRC-32 checked against the standard value for "123456789". Not compared with a table written by a partitioning tool. |
+| GPT entry | type GUID 0/16 bytes, first LBA 32/u64, last LBA 40/u64 inclusive, name 56/72 bytes UTF-16LE. | Same. |
+| Ext identity | state 0x3a/u16, errors 0x3c/u16, creator OS 0x48/u32, block group of this copy 0x5a/u16, UUID 0x68/16 bytes, volume name 0x78/16 bytes. | Kernel superblock table. Group numbers 0, 1 and 3 and the UUID were read from the 1 KiB-block fixture: primary and backups carry their own group number and one UUID. |
+| LVM2 | "LABELONE" at the start of one of the first four 512-byte sectors, "LVM2 001" 24 bytes later. | LVM2 on-disk format description. Unverified against a real physical volume. |
+| LUKS, BitLocker | "LUKS" BA BE at 0; "-FVE-FS-" at 3. | LUKS on-disk format specification; BitLocker volume header. Unverified against real volumes. |
+| Linux md | magic a92b4efc (little endian) with major version 1 at byte 0 (1.1), 4096 (1.2) or at the 4 KiB boundary 8 to 12 KiB before the end (1.0); major version 0 in the last 64 KiB-aligned block (0.90). | Linux RAID superblock formats. Unverified against real members. |
+| Fixed VHD footer (tests only) | 512 bytes after the raw image, big endian, "conectix" at 0, disk type 2, ones' complement checksum at 64. | Microsoft Virtual Hard Disk Image Format Specification. Unverified until Windows attaches one in CI. |

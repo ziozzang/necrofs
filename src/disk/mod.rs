@@ -11,7 +11,9 @@
 //! the end: every count is capped and every sum is checked.
 
 mod probe;
+pub(crate) mod report;
 mod search;
+mod select;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -20,6 +22,7 @@ use crate::{
     error::{Error, Result},
     safety::reader::BlockReader,
 };
+pub use select::Selection;
 
 /// Bounded positional reads from an already opened, read-only source.
 pub trait ReadAt {
@@ -212,6 +215,8 @@ impl<R: ReadAt + ?Sized> Ctx<'_, R> {
 /// Reads the table sectors, a few kilobytes at the start and end of each region, and,
 /// only when no intact table exists, up to [`QUICK_SEARCH_BYTES`] looking for
 /// superblocks. Fails only when the source is empty.
+// The agreed entry point for the screens, which are built in a parallel branch.
+#[allow(dead_code)]
 pub fn regions(reader: &BlockReader) -> Result<Vec<Region>> {
     Ok(layout(reader, &Options::default(), &mut |_, _| Ok(()))?.regions)
 }

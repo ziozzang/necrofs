@@ -47,3 +47,9 @@ orphan_map	Location and provenance of the orphan block mapping.
 variables	Internal variable names extracted by a supported format analyzer.
 warnings	Diagnostics encountered while reading the source and inferring candidates.
 replayed_blocks	Number of committed metadata blocks applied to the virtual recovery overlay.
+23|SOURCE_GONE	The source device was unplugged or stopped answering during a read. Nothing from the missing part was reported as recovered and no catalog was written. Reconnect the disk, check it with devices --source and --same-as, then run the command again.
+REGION_REQUIRED	The source is a whole disk and no Ext filesystem starts at its first byte. Run necrofs devices --source to list its regions and add the --partition or --offset shown there.
+region	Byte range of the source that was read, when a part of a whole disk was chosen with --partition or --offset.
+output_changes	Names the output filesystem cannot hold were rewritten. Each entry gives the original name, the written name and the reasons.
+same_disk	same, different or unsure: whether the disk matches an earlier devices --source report. Treat unsure as a question for a human.
+bus|class|external|removable	How the operating system says a disk is attached, what kind of device it is, and whether it is outside the machine. Taken from system metadata, never from the device name. removable is the system flag and is often false for external disks.

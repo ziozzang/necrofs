@@ -2,8 +2,7 @@ use crate::agent::Output;
 use crate::cli::{Cli, Cmd, Inspect};
 use crate::error::{Error, Result};
 use crate::fs_ext::superblock::Superblock;
-use crate::safety::{guard::Source, reader::BlockReader};
-use crate::{agent, cli, fs_ext, recover, safety, schema};
+use crate::{agent, cli, disk, fs_ext, recover, safety, schema};
 use clap::{CommandFactory, FromArgMatches};
 use serde::Serialize;
 use std::{
@@ -21,12 +20,21 @@ struct Report<'a> {
     filesystem: &'a Superblock,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_tree: Option<Vec<fs_ext::live::Entry>>,
+    /// Byte range of the source that was read, when a part of a disk was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<RegionReport>,
     warnings: Vec<&'a str>,
     bad_ranges: &'a [safety::reader::BadRange],
 }
 
+#[derive(Serialize)]
+struct RegionReport {
+    start: u64,
+    length: u64,
+}
+
 fn inspect(opts: Inspect, output: Output) -> Result<()> {
-    let src = Source::resolve(&opts.source)?;
+    let (src, mut reader) = opts.region.open(&opts.source)?;
     for path in [&opts.target, &opts.log, &opts.plugin_work_dir]
         .into_iter()
         .flatten()
@@ -37,7 +45,6 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         src.guard_catalog(path)?;
     }
     src.require_unmounted()?;
-    let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
         .live_tree
@@ -57,6 +64,9 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         discard_supported: src.discard,
         filesystem: &fs,
         live_tree,
+        region: src
+            .region()
+            .map(|(start, length)| RegionReport { start, length }),
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
@@ -101,13 +111,12 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
 }
 
 fn history(
-    path: &std::path::Path,
+    input: &cli::JournalArgs,
     check_survival: bool,
     progress: &crate::progress::Progress,
 ) -> Result<fs_ext::history::History> {
-    let src = Source::resolve(path)?;
+    let (src, mut reader) = input.region.open(&input.source)?;
     src.require_unmounted()?;
-    let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
     let mut history = fs_ext::history::read(&mut reader, &fs, progress)?;
     if check_survival {
@@ -139,11 +148,7 @@ pub(crate) fn json(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
-    let h = history(
-        &opts.source,
-        false,
-        &crate::progress::Progress::new(output.agent),
-    )?;
+    let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
         return output.report(&h.journal);
     }
@@ -175,7 +180,7 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
 }
 fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     let mut h = history(
-        &opts.input.source,
+        &opts.input,
         true,
         &crate::progress::Progress::new(output.agent),
     )?;
@@ -226,7 +231,20 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
 
 fn execute(cmd: Cmd, output: Output) -> Result<()> {
     match cmd {
-        Cmd::Devices { usb } => {
+        Cmd::Devices {
+            source: Some(source),
+            deep_search,
+            same_as,
+            ..
+        } => output.report(&disk::report::regions(
+            &source,
+            deep_search,
+            same_as.as_deref(),
+        )?),
+        Cmd::Devices {
+            usb, watch: true, ..
+        } => disk::report::watch(usb, output),
+        Cmd::Devices { usb, .. } => {
             output.report(&serde_json::json!({"devices": safety::platform::devices(usb)?}))
         }
         Cmd::Inspect(o) => inspect(o, output),
@@ -242,10 +260,20 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         } => recover::scan(options, output, false),
         Cmd::Filter(o) => recover::scan(o, output, true),
         Cmd::Dump(o) => recover::dump(o, output),
-        Cmd::Plan { source, target } => output.report(&agent::plan(&source, target.as_deref())?),
-        Cmd::Doctor { source, target } => {
-            output.report(&agent::doctor(source.as_deref(), target.as_deref())?)
-        }
+        Cmd::Plan {
+            source,
+            region,
+            target,
+        } => output.report(&agent::plan(&source, &region, target.as_deref())?),
+        Cmd::Doctor {
+            source,
+            region,
+            target,
+        } => output.report(&agent::doctor(
+            source.as_deref(),
+            &region,
+            target.as_deref(),
+        )?),
         Cmd::AgentGuide { topic, all, ko } => {
             output.text(&agent::guide(topic.as_deref(), all, ko)?)
         }

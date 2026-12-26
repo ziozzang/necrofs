@@ -18,3 +18,19 @@ UNREADABLE_NAME_TRACE	The name evidence could not be read. Review remaining name
 UNSUPPORTED_INODE	The historical inode uses unsupported features. Its file mapping may be unavailable.
 EXTENT_TREE_INCOMPLETE	Only part of the extent map survived. Check the damaged ranges before using the output.
 OLDER_INODE_COPY	An older inode version supplied the available mapping. It can describe earlier bytes.
+GPT_PRIMARY_DAMAGED	The partition table at the start of the disk is missing or fails its checksum. The intact backup copy at the end of the disk was used.
+GPT_BACKUP_DAMAGED	The backup partition table at the end of the disk is missing or damaged. The primary copy is intact and was used.
+GPT_COPIES_DIFFER	The primary and backup partition tables list different partitions. The primary is shown. Compare both before choosing.
+GPT_WITHOUT_PROTECTIVE_MBR	The first sector lacks the protective MBR, but the GPT itself is intact and was used.
+PARTITION_TABLE_DAMAGED	No partition table copy passes its checks. Filesystems were searched for by their own signatures instead.
+PARTITION_OUT_OF_RANGE	A table entry points outside the disk or has an impossible range. It was skipped.
+PARTITION_TRUNCATED	A partition or filesystem extends past the end of the disk or image. The source is shorter than its table says, so data is missing.
+PARTITION_OVERLAP	Two table entries share bytes. The table is inconsistent. Inspect each region before trusting either.
+EXTENDED_CHAIN_DAMAGED	The chain of logical partitions stops early or loops. Later logical partitions may be missing from the list.
+SECTOR_SIZE_ASSUMED	An MBR does not record its sector size. The size that matches the partition contents was used.
+WHOLE_DISK_SIGNATURE	An Ext superblock sits at the start of the disk although a partition table exists. Both readings are listed.
+SUPERBLOCK_UNCONFIRMED	An Ext superblock claims a filesystem start, but its first backup copy does not agree. It may be a leftover or an image stored in a file.
+PRIMARY_SUPERBLOCK_MISSING	Only backup superblocks remain. The start of the filesystem was traced from them, but the filesystem cannot be read without its primary superblock yet.
+SEARCH_LIMITED	The search for filesystems stopped before the end of the disk. Run devices --source with --deep-search to cover the rest.
+SEARCH_READ_ERRORS	Some bytes could not be read during the search and were skipped. A filesystem starting there would not be listed.
+CONTAINER_NOT_READABLE	The region holds an LVM volume, a software RAID member or an encrypted volume. necrofs cannot look inside it yet.

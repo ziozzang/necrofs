@@ -1,0 +1,127 @@
+# Build, test and package necrofs on Linux, macOS and Windows.
+#
+# Nothing here uses a secret, and the token can only read the repository.
+# External actions are pinned to a commit.
+name: portable
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    # (a) Build and tests. (b) Whole-disk images: inspect, quick scan, full scan,
+    # recovery, and a SHA-256 comparison of every recovered file.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - name: Tools the Linux fixture tests compare against
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zstd e2fsprogs strace bubblewrap
+      - name: Format and lints
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --locked --all-targets
+      - name: Whole-disk image flow (runs unchanged on every system)
+        run: cargo test --locked --test portable -- --nocapture
+      - name: All tests
+        if: runner.os == 'Linux'
+        run: cargo test --locked --no-fail-fast
+      - name: Unit tests that need no Linux tools
+        if: runner.os != 'Linux'
+        # The skipped tests unpack fixtures with the zstd program or compare with
+        # debugfs at its Linux path. They run in the Linux job.
+        run: >
+          cargo test --locked --bin necrofs --
+          --skip sweep_range_and_deadline_stop_before_later_free_blocks
+          --skip bad_journal_sector_invalidates_history
+          --skip damaged_live_trace_bitmap_preserves_directory_traversal
+          --skip inferred_extensions_do_not_verify_journal_bytes_and_bad_samples_are_local
+
+  device:
+    # (c) A virtual disk made on the spot is attached read-only and read through its
+    # real device path. Runs only on these throwaway machines: the scripts refuse
+    # without NECROFS_DEVICE_TEST.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      NECROFS_DEVICE_TEST: throwaway-machine
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: cargo build --locked --release --bin necrofs --example portable_tool
+      - name: Recover from an attached virtual disk (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: sh scripts/device_test_unix.sh
+      - name: Recover from an attached virtual disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/device_test_windows.ps1
+      - name: Unplug during a scan, plug in again, scan again (macOS)
+        if: runner.os == 'macOS'
+        run: sh scripts/device_test_unix.sh unplug
+      - name: Unplug during a scan, plug in again, scan again (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/device_test_windows.ps1 -Unplug
+
+  package:
+    # Executables to download, with their SHA-256. No release is published.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            file: necrofs
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            file: necrofs
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            file: necrofs
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            file: necrofs.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - name: C compiler for the static Linux build
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Collect with SHA-256
+        shell: bash
+        run: |
+          mkdir out
+          cp "target/${{ matrix.target }}/release/${{ matrix.file }}" "out/necrofs-${{ matrix.target }}${{ runner.os == 'Windows' && '.exe' || '' }}"
+          cd out
+          if command -v sha256sum >/dev/null; then sha256sum necrofs-* > SHA256SUMS-${{ matrix.target }}; else shasum -a 256 necrofs-* > SHA256SUMS-${{ matrix.target }}; fi
+          cat SHA256SUMS-${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: necrofs-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error

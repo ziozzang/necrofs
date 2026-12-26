@@ -1,10 +1,10 @@
 # necrofs
 
-Linux에서는 `necrofs devices --usb`로 USB 디스크와 파티션을 확인하고, 마운트 해제된 Ext 파티션의 `source` 경로를 `inspect --source`에 전달합니다. macOS·Windows에서의 장치 읽기는 후속 단계입니다.
+Ext3/Ext4 저널에서 삭제한 파일의 이름과 내용을 복구하기 위한 개발 중인 도구다. 마운트하지 않은 디스크의 바이트를 직접 읽으므로 운영체제에 Ext 지원이나 파티션 장치가 없어도 된다. Linux, macOS, Windows용으로 빌드되며, 각 운영체제에서 실제로 돌려 본 것은 [docs/PLATFORMS.ko.md](docs/PLATFORMS.ko.md)에 적었다.
 
-Ext3/Ext4 저널에서 삭제한 파일의 이름과 내용을 복구하기 위한 개발 중인 리눅스 도구다. [English](README.md)
+`necrofs devices`로 디스크 목록을 본다(USB만 보려면 `--usb`). `necrofs devices --source disk.img`로 디스크나 디스크 전체 이미지 안의 구간을 보고, 거기 나온 `--partition`이나 `--offset`을 `inspect`, `scan`, `dump`에 붙인다. [English](README.md)
 
-Rust, SQLite 개발 헤더, pkg-config, Python 3.11 이상, zstd, e2fsprogs를 설치한 뒤 `cargo test`로 검증한다. 일반 시험은 커밋한 이미지의 압축을 풀어 일반 사용자 권한으로 읽는다. [단계별 결과](docs/PROGRESS.ko.md) · [명세](docs/SPEC.ko.md) · [시험](docs/TESTING.ko.md) · [설계 원문](docs/design/necrofs-v0.2-review.ko.md)
+SQLite가 함께 빌드되므로 Rust와 C 컴파일러만 있으면 빌드된다. `cargo test --test portable`은 다른 것을 설치하지 않고도 어느 운영체제에서나 전체 흐름을 돌린다. Linux의 전체 시험 `cargo test`에는 Python 3.11 이상, zstd, e2fsprogs도 필요하다. 일반 시험은 커밋한 이미지의 압축을 풀어 일반 사용자 권한으로 읽는다. [단계별 결과](docs/PROGRESS.ko.md) · [명세](docs/SPEC.ko.md) · [시험](docs/TESTING.ko.md) · [설계 원문](docs/design/necrofs-v0.2-review.ko.md)
 
 `cargo build --release`로 빌드하고 `necrofs inspect --source copy.img --json`으로 언마운트 이미지를 검사한다. 루프 장치 안전성 게이트는 `cargo build && scripts/test_loop_safety.sh`로 실행한다. [명령 안내](docs/agent/workflow.ko.md)
 

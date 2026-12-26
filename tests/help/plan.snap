@@ -12,6 +12,15 @@ Options:
       --source <SOURCE>
 
 
+      --partition <NUMBER>
+          Read only this partition of a whole disk or whole-disk image. The number is the one shown by necrofs devices --source, taken from the MBR or GPT on the disk itself. The operating system does not need to know the partition or the filesystem.
+
+      --offset <BYTES>
+          Read a filesystem that starts at this byte of a whole disk or whole-disk image. Use it for a filesystem found by its superblock when the partition table is missing or damaged. Bytes, or a number followed by KiB, MiB, GiB or TiB.
+
+      --length <BYTES>
+          Number of bytes to read from --offset. Defaults to the end of the filesystem found there
+
       --target <TARGET>
           Proposed directory on recovery storage. Defaults to ./recovered
 
@@ -28,5 +37,6 @@ Examples
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage
   20 Unsafe output or capacity   22 Mounted source or safety override
+  23 Source device disconnected during a read
 
 See necrofs agent-guide workflow.

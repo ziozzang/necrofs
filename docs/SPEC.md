@@ -64,7 +64,9 @@ This chapter overrides v0.1 and chapter 4 in case of conflict.
 
 ### 6.1 Safety layer
 
-Recognize BlockDevice, ImageFile and MountedPath, preferring an image, then an unmounted device, then a mounted path. BlockReader is the sole source I/O boundary. Open O_RDONLY | O_CLOEXEC. Route target, catalog, WAL, log and plugin workspace through guard::assert_not_on_source(). For an image, detect output on a loop mount of that image. Read sequentially in 1–4 MiB chunks where possible. Inspect reports rw mounts, needs_recovery, discard capability, fast_commit, inline_data, bigalloc, meta_bg, external journal and encryption.
+The source is read as an unmounted disk, byte by byte, on Linux, macOS and Windows. Recovery must not rely on kernel filesystem code or on the filesystem type the kernel reports (D36). A target is a disk or whole-disk image plus a start byte and a length, chosen with `--partition` or `--offset` and `--length` from the regions that `devices --source` reads from the disk itself. Operating-system code is confined to `safety::platform` (docs/PLATFORMS.md). A device that disappears ends the command with exit code 23 and is never treated as a bad sector.
+
+Recognize BlockDevice, ImageFile and, on Linux as an exception, MountedPath, preferring an image, then an unmounted device. BlockReader is the sole source I/O boundary. Open O_RDONLY | O_CLOEXEC. Route target, catalog, WAL, log and plugin workspace through guard::assert_not_on_source(). For an image, detect output on a loop mount of that image. Read sequentially in 1–4 MiB chunks where possible. Inspect reports rw mounts, needs_recovery, discard capability, fast_commit, inline_data, bigalloc, meta_bg, external journal and encryption.
 
 ### 6.2 Journal engine (fs_ext/jbd2.rs and journal/)
 

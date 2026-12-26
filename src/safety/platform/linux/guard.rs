@@ -19,6 +19,7 @@ pub(crate) struct Source {
     mount_points: Vec<PathBuf>,
     pub(crate) mounted_rw: bool,
     pub(crate) discard: Option<bool>,
+    region: Option<(u64, u64)>,
 }
 
 impl Source {
@@ -78,7 +79,29 @@ impl Source {
             mount_points,
             mounted_rw,
             discard,
+            region: None,
         })
+    }
+
+    /// Narrow later judgments to one byte range of the source disk.
+    ///
+    /// On Linux the range is only remembered for reports. The in-use and output checks
+    /// stay on the conservative side and keep judging the whole disk with everything
+    /// stacked on it, which never allows more than a region-aware check would.
+    pub(crate) fn select(&mut self, start: u64, len: u64) -> Result<()> {
+        self.region = Some((start, len));
+        Ok(())
+    }
+
+    /// The byte range chosen with `select`, if any.
+    pub(crate) fn region(&self) -> Option<(u64, u64)> {
+        self.region
+    }
+
+    /// A byte range the path itself implies. A Linux partition node is opened as its
+    /// own device, so nothing is implied here.
+    pub(crate) fn implied_region(&self) -> Option<(u64, u64)> {
+        None
     }
 
     /// A read-only mount can replay the journal before userspace opens the device.
@@ -222,6 +245,7 @@ mod tests {
             mount_points: Vec::new(),
             mounted_rw: false,
             discard: None,
+            region: None,
         }
     }
 

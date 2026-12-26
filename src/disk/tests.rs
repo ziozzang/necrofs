@@ -21,7 +21,6 @@ impl ReadAt for Mem {
 const MIB: usize = 1 << 20;
 const BLOCK: usize = 1024;
 const PER_GROUP: usize = 256;
-const GROUP_BYTES: usize = BLOCK * PER_GROUP;
 
 #[derive(Clone, Copy)]
 struct Fs {
@@ -500,6 +499,30 @@ fn without_a_table_filesystems_are_found_and_backups_are_traced_to_the_start() {
         assert_ne!(region.start, backups as u64);
         assert_ne!(region.start, (first + (1 + PER_GROUP) * BLOCK) as u64);
     }
+}
+
+#[test]
+fn a_superblock_copy_inside_the_journal_is_not_another_filesystem() {
+    // The primary superblock is gone. Backups place the filesystem. Deeper inside, the
+    // journal holds a copy of the primary superblock, which claims to be a start.
+    let mut image = vec![0u8; 4 * MIB];
+    let start = MIB;
+    format(&mut image, start, EXT4);
+    image[start..start + (1 + PER_GROUP) * BLOCK].fill(0);
+    let journal_copy = start + (2 * PER_GROUP + 40) * BLOCK;
+    put(&mut image, journal_copy, &superblock(EXT4, 0));
+    let layout = read(image.clone());
+    assert_eq!(
+        summary(&layout),
+        [
+            (Origin::Whole, 0, FsKind::Unknown),
+            (Origin::Found, start as u64, FsKind::Ext4),
+        ]
+    );
+    // The same copy with another UUID is a different filesystem and is reported.
+    let other = Fs { uuid: 0x77, ..EXT4 };
+    put(&mut image, journal_copy, &superblock(other, 0));
+    assert_eq!(read(image).regions.len(), 3);
 }
 
 #[test]

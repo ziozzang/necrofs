@@ -1,16 +1,18 @@
 //! Noninteractive reports, embedded guides and read-only workflow planning.
 use crate::{
+    disk::Selection,
     error::{Error, Result},
     export,
     fs_ext::superblock::Superblock,
-    safety::{guard::Source, reader::BlockReader},
+    safety::{
+        guard::Source,
+        platform::{image_export, output},
+    },
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    ffi::CString,
     io::{self, Write},
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -197,10 +199,9 @@ fn path_text(p: &Path) -> Result<&str> {
         .ok_or_else(|| Error::Invalid("this JSON report requires UTF-8 path arguments".into()))
 }
 
-pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
-    let src = Source::resolve(source)?;
+pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> Result<Value> {
+    let (src, mut reader) = region.open(source)?;
     src.require_unmounted()?;
-    let mut reader = BlockReader::open(&src.path, &src.metadata)?;
     let fs = Superblock::read(&mut reader)?;
     let target = std::path::absolute(target.unwrap_or(Path::new("recovered")))?;
     src.assert_not_on_source(&target)?;
@@ -216,6 +217,15 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     let s = path_text(&src.path)?;
     let t = path_text(&target)?;
     let c = path_text(&db)?;
+    // Every later step must read the same part of the disk.
+    let chosen = region.args();
+    let from = |tail: &[&'static str]| -> Vec<&str> {
+        ["--source", s]
+            .into_iter()
+            .chain(chosen.iter().map(String::as_str))
+            .chain(tail.iter().copied())
+            .collect()
+    };
     let mut warnings = fs.warnings();
     if !reader.bad_ranges.is_empty() {
         warnings.push("BAD_RANGES");
@@ -223,14 +233,14 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     let mut steps = vec![
         step(
             "doctor",
-            vec!["--source", s, "--target", t],
+            [from(&[]), vec!["--target", t]].concat(),
             "Check access and available storage.",
             &[s],
             &[],
         ),
         step(
             "inspect",
-            vec!["--source", s],
+            from(&[]),
             "Review filesystem geometry and risks.",
             &[s],
             &[],
@@ -239,7 +249,7 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     if fs.needs_recovery {
         steps.push(step(
             "journal",
-            vec!["--source", s],
+            from(&[]),
             "Review committed metadata before virtual replay.",
             &[s],
             &[],
@@ -251,28 +261,28 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     steps.extend([
         step(
             "scan",
-            vec!["--source", s, "--catalog", c],
+            [from(&[]), vec!["--catalog", c]].concat(),
             "Index candidates and journal evidence.",
             &scan_reads,
             &scan_writes,
         ),
         step(
             "timeline",
-            vec!["--source", s],
+            from(&[]),
             "Inspect deletion times and paths.",
             &[s],
             &[],
         ),
         step(
             "filter",
-            vec!["--source", s, "--catalog", c],
+            [from(&[]), vec!["--catalog", c]].concat(),
             "Review candidates before export.",
             &[s, c],
             &[],
         ),
         step(
             "dump",
-            vec!["--source", s, "--catalog", c, "--target", t],
+            [from(&[]), vec!["--catalog", c, "--target", t]].concat(),
             "Recover files and check output hashes.",
             &[s, c],
             &[t],
@@ -281,14 +291,11 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     Ok(json!({"schema":1,"warnings":warnings,"needs_recovery":fs.needs_recovery,"steps":steps}))
 }
 
-fn access(path: &Path, mode: i32) -> Result<bool> {
-    let c = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| Error::Invalid("invalid pathname".into()))?;
-    // SAFETY: the C string is NUL-terminated and lives through the access check.
-    Ok(unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), mode, libc::AT_EACCESS) } == 0)
-}
-
-pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Value> {
+pub(crate) fn doctor(
+    source: Option<&Path>,
+    region: &Selection,
+    target: Option<&Path>,
+) -> Result<Value> {
     let explicit = target.is_some();
     let target = std::path::absolute(target.unwrap_or(Path::new(".")))?;
     let parent = if explicit {
@@ -305,22 +312,21 @@ pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Val
         target.as_path()
     };
     let source_report = if let Some(path) = source {
-        let src = Source::resolve(path)?;
+        // A chosen region is judged on its own. Without one, the whole source is.
+        let src = if region.is_set() {
+            region.open(path)?.0
+        } else {
+            Source::resolve(path)?
+        };
         src.assert_not_on_source(&target)?;
         src.guard_staging_parent(parent)?;
         json!({"path":path_text(path)?,"kind":src.kind,"mounted":src.mounted(),"mounted_rw":src.mounted_rw,
-            "readable":access(&src.path,libc::R_OK)?})
+            "readable":output::can_read(&src.path)?})
     } else {
         Value::Null
     };
     if explicit {
         export::check_file_destination(&target, crate::cli::TargetKind::Directory)?;
-    }
-    let mut tools = serde_json::Map::new();
-    for name in ["mke2fs", "debugfs"] {
-        let path = Path::new("/usr/sbin").join(name);
-        let found = path.is_file() && access(&path, libc::X_OK)?;
-        tools.insert(name.into(), json!(found));
     }
     let warnings = if source_report["mounted"] == true {
         vec!["LIVE_SOURCE"]
@@ -329,7 +335,7 @@ pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Val
     };
     Ok(
         json!({"source":source_report,"target":path_text(&target)?,"target_available_bytes":export::available_bytes(parent)?,
-        "target_writable":access(parent,libc::W_OK|libc::X_OK)?,"disk_export_tools":tools,"warnings":warnings}),
+        "target_writable":output::can_write_dir(parent)?,"disk_export_tools":image_export::tools()?,"warnings":warnings}),
     )
 }
 
@@ -411,6 +417,27 @@ mod tests {
             "EXTENT_TREE_INCOMPLETE",
             "UNREADABLE_NAME_TRACE",
             "SCAN_WARNING",
+            "23",
+            "SOURCE_GONE",
+            "REGION_REQUIRED",
+            "GPT_PRIMARY_DAMAGED",
+            "GPT_BACKUP_DAMAGED",
+            "GPT_COPIES_DIFFER",
+            "GPT_WITHOUT_PROTECTIVE_MBR",
+            "PARTITION_TABLE_DAMAGED",
+            "PARTITION_OUT_OF_RANGE",
+            "PARTITION_TRUNCATED",
+            "PARTITION_OVERLAP",
+            "EXTENDED_CHAIN_DAMAGED",
+            "SECTOR_SIZE_ASSUMED",
+            "WHOLE_DISK_SIGNATURE",
+            "SUPERBLOCK_UNCONFIRMED",
+            "PRIMARY_SUPERBLOCK_MISSING",
+            "SEARCH_LIMITED",
+            "SEARCH_READ_ERRORS",
+            "CONTAINER_NOT_READABLE",
+            "output_changes",
+            "same_disk",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

@@ -3,7 +3,7 @@ use crate::{
     catalog::{self, Snapshot},
     cli::{Dump, Scan, TargetKind},
     error::{Error, Result},
-    export::{self, Destination, ExpectedFile},
+    export::{self, Destination, ExpectedFile, names},
     fs_ext::{
         MetadataView, history,
         recovery::{Candidate, Recovery},
@@ -14,15 +14,9 @@ use crate::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
-    ffi::OsString,
     fs::{self, File, FileTimes},
     io::{self, Write},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::PermissionsExt,
-    },
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -32,9 +26,8 @@ struct Evidence {
     fs: Superblock,
 }
 impl Evidence {
-    fn open(source: Source) -> Result<Self> {
+    fn open(source: Source, mut reader: BlockReader) -> Result<Self> {
         source.require_unmounted()?;
-        let mut reader = BlockReader::open(&source.path, &source.metadata)?;
         let fs = Superblock::read(&mut reader)?;
         Ok(Self { source, reader, fs })
     }
@@ -157,7 +150,8 @@ fn mark_read_errors(reader: &BlockReader, h: &mut history::History, rows: &mut [
 
 /// Estimate recovery from journal events and their mapped bytes, without accessing a catalog.
 pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()> {
-    let mut input = Evidence::open(Source::resolve(&opts.source)?)?;
+    let (source, reader) = opts.region.open(&opts.source)?;
+    let mut input = Evidence::open(source, reader)?;
     let (mut history, _, mut rows) =
         input.journal_candidates(MetadataView::BeforeReplay, &Progress::new(output.agent))?;
     mark_read_errors(&input.reader, &mut history, &mut rows);
@@ -248,9 +242,9 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
 
 /// Build or reopen a source-bound catalog and summarize the selected candidates.
 pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Result<()> {
-    let source = Source::resolve(&opts.source)?;
+    let (source, reader) = opts.region.open(&opts.source)?;
     source.guard_catalog(&opts.catalog)?;
-    let mut input = Evidence::open(source)?;
+    let mut input = Evidence::open(source, reader)?;
     let (digest, mut view, ()) =
         input.inventory(&opts, list, &Progress::new(output.agent), |_, _, _| Ok(()))?;
     let metadata_view = if view.dirty { "after_replay" } else { "clean" };
@@ -300,92 +294,14 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
         Ok(())
     }
 }
-fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Result<PathBuf> {
-    let raw = c
-        .event
-        .path
-        .strip_prefix('/')
-        .ok_or_else(|| Error::Invalid("catalog path is not absolute".into()))?;
-    let mut decoded = PathBuf::new();
-    for component in raw.split('/') {
-        let mut bytes = Vec::new();
-        let mut it = component.bytes();
-        while let Some(b) = it.next() {
-            if b == b'%' {
-                let mut hex = || {
-                    it.next()
-                        .and_then(|v| char::from(v).to_digit(16))
-                        .ok_or_else(|| Error::Invalid("invalid escaped filename".into()))
-                };
-                bytes.push((hex()? * 16 + hex()?) as u8);
-            } else {
-                bytes.push(b)
-            }
-        }
-        if bytes.is_empty()
-            || bytes == b"."
-            || bytes == b".."
-            || bytes.contains(&0)
-            || bytes.contains(&b'/')
-        {
-            return Err(Error::Invalid("invalid recovered path component".into()));
-        }
-        decoded.push(OsString::from_vec(bytes));
-    }
-    let name = decoded
-        .file_name()
-        .ok_or_else(|| Error::Invalid("missing name".into()))?;
-    let mut p = Path::new(if c.event.status == "VERIFIED" {
-        "files"
-    } else {
-        "files_partial"
-    })
-    .join(if flat { Path::new(name) } else { &decoded });
-    if !used.insert(p.clone()) {
-        let suffix = if let (Some(ino), Some(generation)) = (c.event.ino, c.event.generation) {
-            format!(".inode-{ino}-{generation}")
-        } else if let Some(run) = c.event.runs.first() {
-            format!(".block-{}", run.physical)
-        } else {
-            ".inferred".into()
-        };
-        let mut ending = suffix.clone();
-        for number in 2u64.. {
-            let bytes = name.as_bytes();
-            let limit = bytes.len().min(255 - ending.len());
-            // Preserve arbitrary Ext filename bytes and avoid splitting a UTF-8 character.
-            let mut keep = 0;
-            for chunk in bytes.utf8_chunks() {
-                let text = chunk.valid();
-                if limit - keep <= text.len() {
-                    keep += text.floor_char_boundary(limit - keep);
-                    break;
-                }
-                keep += text.len() + chunk.invalid().len().min(limit - keep - text.len());
-                if keep == limit {
-                    break;
-                }
-            }
-            let mut component = OsString::from_vec(bytes[..keep].to_vec());
-            component.push(&ending);
-            p.set_file_name(component);
-            if used.insert(p.clone()) {
-                break;
-            }
-            ending = format!("{suffix}-{number}");
-        }
-    }
-    Ok(p)
-}
-
 /// Stage a complete dump privately and publish only after checking all output and source bytes.
 pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     let progress = Progress::new(output.agent);
     let disk = opts.target_kind != TargetKind::Directory;
-    let source = Source::resolve(&opts.scan.source)?;
+    let (source, reader) = opts.scan.region.open(&opts.scan.source)?;
     source.guard_catalog(&opts.scan.catalog)?;
     let destination = Destination::check(&opts, &source)?;
-    let mut input = Evidence::open(source)?;
+    let mut input = Evidence::open(source, reader)?;
     let (digest, mut view, plan) = input.inventory(
         &opts.scan,
         opts.dry_run,
@@ -442,27 +358,25 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     }
     let target = &destination.path;
     let parent = &destination.parent;
-    let staging = tempfile::Builder::new()
-        .prefix(".necrofs-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)?;
+    let staging = crate::safety::platform::output::private_dir(parent, ".necrofs-")?;
     input.source.assert_not_on_source(staging.path())?;
     let mut formatter = disk
         .then(|| export::Formatter::start(&destination, &opts, staging.path(), plan.size_bytes))
         .transpose()?;
     let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, &progress)?;
     let mut manifest = Vec::new();
-    let mut used = BTreeSet::new();
+    let mut names = names::Mapper::for_output(opts.portable_names);
     let file_count = view.rows.len() as u64;
     let mut written = progress.phase("dump_files", "Writing recovered files", file_count)?;
     let mut checked = (!disk && !opts.no_verify_hash)
         .then(|| progress.phase("verify_files", "Verifying recovered files", file_count))
         .transpose()?;
     for c in view.rows {
-        let relative = relative_path(&c, opts.no_preserve_tree, &mut used)?;
-        let path = staging.path().join(&relative);
+        let mapped = names.path(&c, opts.no_preserve_tree)?;
+        let relative = &mapped.relative;
+        let path = staging.path().join(relative);
         let computed = if let Some(formatter) = &mut formatter {
-            let computed = formatter.file(&relative, c.event.size, |out| {
+            let computed = formatter.file(relative, c.event.size, |out| {
                 recovery.stream(c.event.clone(), out)
             })?;
             written.advance()?;
@@ -480,12 +394,7 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
         }
         let mut row = serde_json::to_value(&c)?;
         row["ok"] = json!(c.event.status == "VERIFIED" && !opts.no_verify_hash);
-        if let Some(s) = relative.to_str() {
-            row["output"] = json!(s);
-        } else {
-            row["output"] = json!(crate::fs_ext::escaped(relative.as_os_str().as_bytes()));
-            row["output_encoding"] = json!("percent-bytes");
-        }
+        mapped.describe(&mut row);
         manifest.push(row);
     }
     let mut log = File::create_new(staging.path().join("recovery.log"))?;
@@ -499,7 +408,11 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     for w in &view.warnings {
         writeln!(log, "Warning: {w}")?;
     }
-    let result = json!({"source_sha256":digest,"warnings":view.warnings,"replayed_blocks":view.replayed,"files":manifest});
+    let mut result = json!({"source_sha256":digest,"warnings":view.warnings,"replayed_blocks":view.replayed,"files":manifest});
+    // Say what folder output cannot carry on this system instead of dropping it silently.
+    if !disk && !crate::safety::platform::output::NOT_PRESERVED.is_empty() {
+        result["not_preserved"] = json!(crate::safety::platform::output::NOT_PRESERVED);
+    }
     let mut file = File::create_new(staging.path().join("manifest.json"))?;
     serde_json::to_writer_pretty(&mut file, &result)?;
     writeln!(file)?;
@@ -541,7 +454,9 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
         destination.publish(&input.source, image, &expected, &progress)?;
     } else {
         input.source.assert_not_on_source(target)?;
-        fs::rename(staging.path(), target)?;
+        // Windows cannot rename a directory while files inside it are open.
+        drop((log, file));
+        crate::safety::platform::output::publish_dir(staging.path(), target)?;
         let _published = staging.keep();
     }
     if opts.scan.json || output.agent {

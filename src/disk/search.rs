@@ -133,6 +133,8 @@ pub(super) fn superblocks<R: ReadAt + ?Sized>(
         .filter(|r| r.origin != Origin::Whole && r.fs.readable())
         .map(|r| (r.start, r.start.saturating_add(r.len)))
         .collect();
+    // Filesystems already located in this search: start, end and UUID.
+    let mut located: Vec<(u64, u64, [u8; 16])> = Vec::new();
     let mut buffer = vec![0u8; CHUNK];
     let (mut pos, mut spent, mut unreadable) = (0u64, 0u64, 0u64);
     'disk: while pos < size {
@@ -180,6 +182,19 @@ pub(super) fn superblocks<R: ReadAt + ?Sized>(
             let Some(found) = locate(ctx, at) else {
                 continue;
             };
+            // A filesystem keeps copies of its own superblock in its journal. Such a
+            // copy lies inside a filesystem already located, carries the same UUID and
+            // would claim a different start. It is not another filesystem.
+            if located.iter().any(|(start, end, uuid)| {
+                *uuid == found.copy.uuid && *start != found.start && (*start..*end).contains(&at)
+            }) {
+                continue;
+            }
+            located.push((
+                found.start,
+                found.start.saturating_add(found.copy.bytes().unwrap_or(0)),
+                found.copy.uuid,
+            ));
             if regions.iter().filter(|r| r.origin == Origin::Found).count() >= MAX_FOUND {
                 ctx.note(format!(
                     "SEARCH_LIMITED more than {MAX_FOUND} filesystem candidates. The search stopped at byte {at} of {size}."

@@ -1,3 +1,4 @@
+use crate::disk::Selection;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -6,9 +7,10 @@ use std::path::PathBuf;
     version,
     about = "Inspect and recover Ext3/Ext4 files from read-only evidence",
     after_long_help = "Workflow
-  1. Stop writes and acquire an unmounted image.
+  1. Stop writes. Do not mount the disk. List disks with devices, and the
+     regions inside one with devices --source. Prefer working on an image.
   2. Record its SHA-256 and run doctor.
-  3. Inspect geometry and review plan.
+  3. Inspect geometry and review plan. For a whole disk add --partition or --offset.
   4. Scan and review the deletion timeline.
   5. Filter candidates and dump to separate storage.
   6. Check manifest hashes against independent evidence and rehash the source.
@@ -23,6 +25,7 @@ Safety
 Exit codes
   0 Completed   1 Read, format or verification error   2 Usage
   20 Unsafe destination or capacity   22 Mounted source or agent safety override
+  23 Source device disconnected during a read
 
 AI agents should start with necrofs agent-guide."
 )]
@@ -40,11 +43,23 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
-    /// List Linux block inputs and partitions as JSON for selection with --source.
+    /// List disks, or the regions inside one disk or disk image, as JSON for --source.
     Devices {
         /// List only devices connected through USB, including their partitions.
         #[arg(long)]
         usb: bool,
+        /// Show the partitions and filesystems inside this disk or whole-disk image.
+        #[arg(long, conflicts_with_all = ["usb", "watch"])]
+        source: Option<PathBuf>,
+        /// With --source, search the whole disk for Ext filesystems instead of the first 64 MiB.
+        #[arg(long, requires = "source")]
+        deep_search: bool,
+        /// Keep running and print one JSON line when a disk is plugged in or pulled out.
+        #[arg(long)]
+        watch: bool,
+        /// With --source, compare the disk with an earlier devices --source report saved in this file.
+        #[arg(long, value_name = "REPORT", requires = "source")]
+        same_as: Option<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -79,6 +94,8 @@ pub(crate) enum Cmd {
     Plan {
         #[arg(long)]
         source: PathBuf,
+        #[command(flatten)]
+        region: Selection,
         /// Proposed directory on recovery storage. Defaults to ./recovered.
         #[arg(long)]
         target: Option<PathBuf>,
@@ -91,6 +108,8 @@ pub(crate) enum Cmd {
     Doctor {
         #[arg(long)]
         source: Option<PathBuf>,
+        #[command(flatten)]
+        region: Selection,
         /// Proposed recovery directory. Defaults to the working directory.
         #[arg(long)]
         target: Option<PathBuf>,
@@ -99,9 +118,11 @@ pub(crate) enum Cmd {
 
 #[derive(clap::Args)]
 pub(crate) struct Inspect {
-    /// Filesystem image, block device or mounted directory.
+    /// Filesystem image, whole disk or disk image, block device or mounted directory.
     #[arg(long)]
     pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
     /// List currently reachable files and hash their mapped contents (reads file data).
     #[arg(long)]
     pub live_tree: bool,
@@ -127,9 +148,11 @@ pub(crate) struct Inspect {
 
 #[derive(clap::Args)]
 pub(crate) struct JournalArgs {
-    /// Read an unmounted Ext filesystem image or block device.
+    /// Read an unmounted Ext filesystem image, disk or block device.
     #[arg(long)]
     pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
     /// Emit the complete machine-readable report.
     #[arg(long)]
     pub json: bool,
@@ -163,6 +186,8 @@ pub(crate) struct Scan {
     /// Unmounted filesystem evidence. Opened read-only.
     #[arg(long)]
     pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
     /// Persistent SQLite catalog bound to the source SHA-256.
     #[arg(long, default_value = "necrofs_catalog.sqlite")]
     pub catalog: PathBuf,
@@ -250,6 +275,13 @@ pub(crate) struct Dump {
     /// Human mode only: skip rereading directory output files for hash verification.
     #[arg(long, hide_short_help = true)]
     pub no_verify_hash: bool,
+    /// Write only names that Windows and macOS can also hold. Renamed files are listed in the manifest.
+    #[arg(
+        long,
+        hide_short_help = true,
+        long_help = "Directory output only. Write names that every desktop system can hold, for a target such as an exFAT or NTFS drive. Characters Windows forbids, device names such as CON, trailing dots and names that differ only in letter case are rewritten. Each rewritten name is listed in the manifest with the original and the reason. Always on when necrofs itself runs on Windows."
+    )]
+    pub portable_names: bool,
 }
 
 #[derive(Clone)]
@@ -316,11 +348,11 @@ macro_rules! entry {
 const HELP: &[ManualEntry] = &[
     entry!(
         "devices",
-        "Lists kernel device metadata without opening disks. Pass a listed source path to inspect or scan. Choose the Ext partition on a partitioned USB disk.",
+        "Lists disks from operating system metadata without opening them: path, bus, model, serial, size. With --source, opens that one disk or image read-only and lists the partitions and Ext filesystems found in its own bytes, so the operating system need not know them. Pass --partition or --offset from that list to inspect or scan.",
         "workflow",
         "",
         "--usb",
-        "--usb --agent"
+        "--source disk.img"
     ),
     entry!(
         "inspect",
@@ -425,7 +457,7 @@ pub(crate) fn with_help(mut command: clap::Command) -> clap::Command {
             .collect::<Vec<_>>()
             .join("\n");
         let detail = format!(
-            "{}\n\nExamples\n{examples}\n\nExit codes\n  0 Completed   1 I/O, format or verification error   2 Usage\n  20 Unsafe output or capacity   22 Mounted source or safety override\n\nSee necrofs agent-guide {}.",
+            "{}\n\nExamples\n{examples}\n\nExit codes\n  0 Completed   1 I/O, format or verification error   2 Usage\n  20 Unsafe output or capacity   22 Mounted source or safety override\n  23 Source device disconnected during a read\n\nSee necrofs agent-guide {}.",
             e.scope, e.topic
         );
         command = command.mut_subcommand(e.name, |cmd| cmd.after_long_help(detail));

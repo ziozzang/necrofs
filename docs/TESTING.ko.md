@@ -160,3 +160,11 @@ F1~F4에 각각 before.img.zst, deleted.img.zst와 expected.json이 있다. 정�
 `cargo test --locked --test stage8`로 이름 복구를 검사한다. 두 판을 비교할 때는 `2c80c32`에서 빌드한 실행 파일을 `python3 tests/stage8_names.py target/release/necrofs --baseline 기존판경로`에 넘긴다. 두 실행 파일은 같은 읽기 전용 이미지와 각각 빈 출력 폴더·별도 카탈로그를 쓴다. 시험은 출력 바이트의 해시가 맞는 파일끼리 이름을 비교하고, 성공 표시마다 원래 경로와 해시를 확인한다. 원본 해시도 전후 대조한다. 커널이 삭제한 고정 S3는 그대로 쓴다. 대량 삭제·번호가 붙은 이웃·통째 삭제는 복사본에서 debugfs로 단서를 남긴 조건 실험이다. F3 사본에서는 저널에 기록된 디렉터리 항목 한 개를 앞 항목의 길이에 포함시켜 이름 잔여만 남긴다.
 
 F1은 리눅스에서 실제 rm으로 삭제한 고정 이미지다. 파일 9개의 삭제 시각, 크기 0, 빈 블록 목록을 확인하고 원래 경로와 출력 해시를 대조한다. 별도의 이미지에서는 파일 번호 재사용과 재삭제, 이름 단서의 충돌, 같은 추정 이름을 가진 두 파일의 출력을 검사한다. 손상된 64 KiB 디렉터리 블록은 단위 시험에서 검사한다.
+
+## 디스크 전체와 다른 운영체제
+
+`cargo test --locked --test portable`은 Linux, macOS, Windows에서 그대로 돌며 Python, zstd, e2fsprogs가 필요 없다. 저장된 시험 자료를 Rust 해제기로 풀고, 메모리에서 디스크 전체 이미지(GPT, 논리 파티션이 있는 MBR, 표가 사라진 디스크, 앞 1 MiB를 잃은 파일시스템)를 만들어, 빈 PATH로 실제 실행 파일을 돌리고, 복구한 모든 파일을 삭제 전에 기록한 SHA-256과 비교한다. Linux에서는 시험 하나가 /proc/filesystems에 Ext가 없고 커널 모듈이 없고 /usr/sbin이 빈 격리된 마운트 이름공간에서도 같은 흐름을 돌리고, 그때 이미지 출력이 없는 도구의 이름을 대는지 확인한다. 이름공간을 만들 수 없으면 시스템 호출을 추적한다. 둘 다 안 되면 아무것도 확인하지 못한 것이므로 실패한다.
+
+`cargo test --locked --bin necrofs disk::`는 한 바이트씩 만든 이미지로 표와 슈퍼블록 해석기를 시험하며, 정해진 순서의 손상 1,500회를 포함한다. 장치 이름은 운영체제별 고정 자료로 시험한다: Linux는 꾸민 sysfs, macOS는 레지스트리 기록, Windows는 드라이버 응답. macOS와 Windows의 단위 시험은 그 운영체제에서만 컴파일된다.
+
+`.github/workflows/portable.yml`은 ubuntu-latest, macos-latest, windows-latest에서 빌드, 시험, 휴대용 흐름을 돌린 뒤, 그 자리에서 만든 가상 디스크(Windows는 VHD, macOS는 `hdiutil`로 붙인 이미지, Linux는 읽기 전용 루프 장치)를 붙여 실제 장치 경로로 복구하고, 해시와 가상 디스크의 전후를 비교한다. 두 번째 단계는 검사 도중 디스크를 떼어 종료 코드 23을 기대하고, 다시 붙여 다시 검사한다. 장치 스크립트는 `NECROFS_DEVICE_TEST=throwaway-machine`이 없으면 실행을 거부한다. Mac에서 손으로 하는 짧은 확인은 `sh scripts/mac_check.sh`다. 이 워크플로가 돌기 전까지 macOS와 Windows의 동작은 실행된 적이 없다. 무엇을 어디서 실행했는지는 docs/PLATFORMS.ko.md의 표에 있다.

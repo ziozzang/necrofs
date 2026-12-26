@@ -1,6 +1,14 @@
 # 이미지 작업 절차
 
-Linux에서는 `necrofs devices --usb`로 USB 디스크와 파티션을, `necrofs devices`로 접근 가능한 블록 장치 목록을 봅니다. 목록은 커널이 제공하는 정보로 작성합니다. Ext 파일시스템이 들어 있는 마운트 해제된 파티션의 `source` 값을 골라 `necrofs inspect --source /dev/sdX1 --json`의 예시 경로를 바꾸세요. Ext가 디스크의 첫 바이트에서 시작하면 디스크 전체를 고릅니다. 다시 연결한 뒤에는 장치 이름이 달라지거나 재사용될 수 있으므로 목록을 새로 확인하세요. 원본은 읽기 전용으로 엽니다. macOS와 Windows에는 읽기 전용 블록 접근을 위한 자리만 마련했습니다. 현재 장치 목록과 복구 명령은 Linux에서 동작합니다.
+복구할 디스크는 보통 마운트되어 있지 않고, necrofs도 마운트를 요구하지 않는다. 디스크의 바이트를 직접 읽으며, 운영체제가 Ext나 그 파티션을 알고 있을 필요가 없다. Linux, macOS, Windows에서 같은 방식으로 동작한다.
+
+1. `necrofs devices`(또는 `necrofs devices --usb`)로 디스크 목록을 본다. 목록은 운영체제가 제공하는 정보로 만들며 아무 장치도 열지 않는다. 각 줄에 `source` 경로, `bus`(usb, sata, nvme 등), `class`, `external`, 모델, 일련번호, 크기가 있다. 이 값은 이름의 모양이 아니라 운영체제 정보에서 온다. Linux의 `sdX`는 USB일 수도 SATA나 SAS일 수도 있다. `necrofs devices --watch`는 디스크를 꽂거나 뺄 때마다 한 줄씩 알린다.
+2. `necrofs devices --source disk.img`로 디스크나 디스크 전체 이미지의 안쪽을 본다. 읽기 전용으로 열어 파티션 표(MBR 또는 GPT)와 파일시스템 표지를 디스크 자체의 바이트에서 읽는다. 각 구간에 `fs`(ext2, ext3, ext4, lvm, raid, encrypted, 그 밖의 이름, unknown), `start`, `length`, 그리고 그 구간을 고르는 인자 `select`가 있다. 표가 없거나 깨졌으면 슈퍼블록으로 Ext 파일시스템을 찾는다. 디스크 전체를 찾으려면 `--deep-search`를 붙인다.
+3. 고른 구간을 모든 명령에 그대로 준다. `necrofs inspect --source disk.img --partition 2 --json` 또는 `necrofs scan --quick --source disk.img --offset 2097152`. 파일시스템 하나만 담은 이미지는 고를 필요가 없다. 디스크 전체를 구간 없이 주면 REGION_REQUIRED로 끝나며 고를 수 있는 구간을 알려 준다.
+
+장치 경로: Linux는 `/dev/sdb`나 `/dev/disk/by-id/...` 링크, macOS는 `/dev/disk4`나 `/dev/rdisk4`(같은 디스크이며 raw 장치로 읽는다. sudo 필요), Windows는 관리자 터미널에서 `\\.\PhysicalDrive1` 또는 `E:` 같은 드라이브 문자(디스크와 시작 위치로 바꿔 읽는다). 다시 꽂으면 장치 이름과 번호가 바뀌므로 목록을 새로 본다. 다시 꽂은 디스크가 전에 본 디스크인지는 보고서를 저장해 두고 `necrofs devices --source disk.img --same-as report.json`으로 확인한다. same, different, unsure 중 하나로 답한다. macOS와 Windows의 장치 직접 읽기는 새 기능이다. 같은 종류의 기계에서 확인하기 전에는 이미지로 작업하기를 권한다.
+
+읽는 도중 디스크가 빠지면 종료 코드 23으로 멈추고, 읽지 못한 부분을 복구했다고 보고하지 않는다. 다시 연결하고 같은 명령을 다시 실행한다. 원본은 읽기 전용으로만 연다.
 
 원본의 쓰기를 멈추고 언마운트한 사본의 SHA-256을 기록한다. 별도 저장소에 복구한다. doctor로 권한과 공간을 점검하고 inspect로 원본을 확인한다. plan으로 명령을 검토하고 scan, timeline, filter, dump 순서로 진행한다. 출력 해시를 삭제 전 자료와 비교하고 원본 해시를 다시 확인한다.
 

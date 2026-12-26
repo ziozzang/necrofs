@@ -1,10 +1,10 @@
 # necrofs
 
-On Linux, list USB disks and partitions with `necrofs devices --usb`, then pass the unmounted Ext partition’s `source` path to `inspect --source`. macOS and Windows block access is planned.
+A tool under development for recovering deleted Ext3/Ext4 files with their names from the JBD2 journal. It reads the bytes of an unmounted disk itself, so the operating system does not need Ext support or even a partition device. It builds for Linux, macOS and Windows; what has been run on each is listed in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
-A Linux tool under development for recovering deleted Ext3/Ext4 files with their names from the JBD2 journal. [한국어](README.ko.md)
+List disks with `necrofs devices` (add `--usb` for USB only). List the regions inside one disk or whole-disk image with `necrofs devices --source disk.img`, then pass the `--partition` or `--offset` it shows to `inspect`, `scan` and `dump`. [한국어](README.ko.md)
 
-Run `cargo test` with Rust, SQLite development headers, pkg-config, Python 3.11+, zstd and e2fsprogs installed. Ordinary tests decompress copies of the committed images and read them without root. [Stage evidence](docs/PROGRESS.md) · [Specification](docs/SPEC.md) · [Testing](docs/TESTING.md) · [Original review in translation](docs/design/necrofs-v0.2-review.md)
+SQLite is compiled in, so building needs only Rust and a C compiler. `cargo test --test portable` runs the whole flow on any system with nothing else installed. The full Linux suite, `cargo test`, also needs Python 3.11+, zstd and e2fsprogs. Ordinary tests decompress copies of the committed images and read them without root. [Stage evidence](docs/PROGRESS.md) · [Specification](docs/SPEC.md) · [Testing](docs/TESTING.md) · [Original review in translation](docs/design/necrofs-v0.2-review.md)
 
 Build with `cargo build --release`. Use `necrofs inspect --source copy.img --json` to inspect an unmounted image. For the privileged loop-only safety gate, run `cargo build && scripts/test_loop_safety.sh`. [Command guide](docs/agent/workflow.md)
 

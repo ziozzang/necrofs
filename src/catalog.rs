@@ -1,15 +1,12 @@
 //! SQLite snapshots are built privately, then published without clobbering another scan.
+use crate::safety::platform::output;
 use crate::{
     cli::Scan,
     error::{Error, Result},
     fs_ext::{history::History, recovery::Candidate},
 };
 use rusqlite::{Connection, OpenFlags, params};
-use std::{
-    fs::Permissions,
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
-    path::Path,
-};
+use std::path::Path;
 
 const SCHEMA: &str = r#"
 CREATE TABLE source(schema_version INTEGER, sha256 TEXT, needs_recovery INTEGER, replayed_blocks INTEGER, warnings TEXT);
@@ -66,10 +63,7 @@ pub(crate) fn save(
     h: &History,
     rows: &[Candidate],
 ) -> Result<bool> {
-    let staging = tempfile::Builder::new()
-        .prefix(".necrofs-db-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(parent(path))?;
+    let staging = output::private_dir(parent(path), ".necrofs-db-")?;
     let temp = tempfile::NamedTempFile::new_in(staging.path())?;
     let mut db = Connection::open(temp.path())?;
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY")?;
@@ -180,14 +174,8 @@ pub(crate) struct Snapshot {
 /// Open an immutable catalog without SQLite sidecar I/O and require the exact source digest.
 pub(crate) fn load(opts: &Scan, digest: &str) -> Result<Option<Snapshot>> {
     let path = opts.catalog.canonicalize()?;
-    let encoded: String = path
-        .as_os_str()
-        .as_bytes()
-        .iter()
-        .map(|b| format!("%{b:02X}"))
-        .collect();
     let db = Connection::open_with_flags(
-        format!("file:{encoded}?immutable=1"),
+        format!("{}?immutable=1", output::sqlite_uri(&path)?),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY")?;

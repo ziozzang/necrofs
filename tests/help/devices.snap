@@ -1,7 +1,7 @@
 ---
 source: tests/export.rs
 ---
-List Linux block inputs and partitions as JSON for selection with --source
+List disks, or the regions inside one disk or disk image, as JSON for --source
 
 Usage: necrofs devices [OPTIONS]
 
@@ -12,18 +12,31 @@ Options:
       --usb
           List only devices connected through USB, including their partitions
 
+      --source <SOURCE>
+          Show the partitions and filesystems inside this disk or whole-disk image
+
+      --deep-search
+          With --source, search the whole disk for Ext filesystems instead of the first 64 MiB
+
+      --watch
+          Keep running and print one JSON line when a disk is plugged in or pulled out
+
+      --same-as <REPORT>
+          With --source, compare the disk with an earlier devices --source report saved in this file
+
   -h, --help
           Print help (see a summary with '-h')
 
-Lists kernel device metadata without opening disks. Pass a listed source path to inspect or scan. Choose the Ext partition on a partitioned USB disk.
+Lists disks from operating system metadata without opening them: path, bus, model, serial, size. With --source, opens that one disk or image read-only and lists the partitions and Ext filesystems found in its own bytes, so the operating system need not know them. Pass --partition or --offset from that list to inspect or scan.
 
 Examples
   necrofs devices
   necrofs devices --usb
-  necrofs devices --usb --agent
+  necrofs devices --source disk.img
 
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage
   20 Unsafe output or capacity   22 Mounted source or safety override
+  23 Source device disconnected during a read
 
 See necrofs agent-guide workflow.
