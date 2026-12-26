@@ -51,8 +51,14 @@ cleanup() {
 trap cleanup EXIT
 
 # Run necrofs, through sudo when the device node is not readable by this user.
+# What it writes then belongs to root, so the comparison runs the same way.
+as_reader=""
 run() {
-    if [ -r "$dev" ]; then "$bin" "$@"; else sudo -n "$bin" "$@"; fi
+    if [ -n "$dev" ] && [ ! -r "$dev" ]; then as_reader="sudo -n"; fi
+    $as_reader "$bin" "$@"
+}
+check() {
+    $as_reader "$tool" verify "$1"
 }
 
 if [ "$mode" = "recover" ]; then
@@ -83,7 +89,7 @@ if [ "$mode" = "recover" ]; then
     run scan --quick --source "$dev" --partition 2 --json
     run scan --source "$dev" --partition 2 --catalog "$work/case.sqlite" --json
     run dump --source "$dev" --partition 2 --catalog "$work/case.sqlite" --target "$work/out"
-    "$tool" verify "$work/out"
+    check "$work/out"
 
     if [ "$os" = "Darwin" ]; then
         # /dev/diskN and /dev/rdiskN are the same disk.
@@ -145,7 +151,7 @@ if [ "$mode" = "unplug" ]; then
     grep -q '"verified":9' "$work/resumed.json"
     run dump --source "$dev" --offset 2097152 --length "$length" \
         --catalog "$work/resumed.sqlite" --target "$work/out"
-    "$tool" verify "$work/out"
+    check "$work/out"
     detach "$dev"
     dev=""
     echo "PASS: unplugging stopped the scan with exit code 23, and the scan after plugging in again matches."

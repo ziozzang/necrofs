@@ -114,9 +114,11 @@ impl Selection {
         if let Some(number) = self.partition {
             let found = layout(reader, &tables_only, quiet)?;
             let Some(region) = found.partition(number) else {
+                // Say what is there instead, including filesystems found without a table.
+                let all = layout(reader, &Options::default(), quiet)?;
                 return Err(Error::Region(format!(
                     "the source has no partition {number}. {}",
-                    listing(&found)
+                    listing(&all)
                 )));
             };
             if !region.fs.readable() && region.fs != FsKind::Unknown {

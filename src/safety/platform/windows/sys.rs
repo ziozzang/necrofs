@@ -246,9 +246,22 @@ pub(super) fn filesystem(root: &OsStr) -> io::Result<Option<String>> {
     Ok((!name.eq_ignore_ascii_case("RAW") && !name.is_empty()).then_some(name))
 }
 
+/// Remove the `\\?\` prefix that path resolution adds, so that volume calls see the
+/// ordinary `C:\dir` or `\\server\share\dir` form they are documented with.
+pub(super) fn plain(path: &Path) -> OsString {
+    let text = path.to_string_lossy();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return OsString::from(format!(r"\\{share}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => OsString::from(rest),
+        _ => path.as_os_str().to_owned(),
+    }
+}
+
 /// The mount point (`X:\` or a mounted folder) of the volume that holds a path.
 pub(super) fn volume_root(path: &Path) -> io::Result<OsString> {
-    let path = wide(path);
+    let path = wide(plain(path));
     let mut root = [0u16; MAX_PATH_UNITS];
     // SAFETY: the path is NUL-terminated and the buffer is valid for its length.
     if unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
@@ -280,7 +293,7 @@ pub(super) fn is_remote(root: &OsStr) -> bool {
 
 /// Bytes available to this user on the volume holding `dir`.
 pub(super) fn free_bytes(dir: &Path) -> io::Result<u64> {
-    let dir = wide(dir);
+    let dir = wide(plain(dir));
     let mut available = 0u64;
     // SAFETY: the path is NUL-terminated and one u64 is written. Other outputs are null.
     let ok = unsafe {
@@ -401,6 +414,21 @@ pub(super) fn instance_chain(interface: &OsStr) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_resolution_prefix_is_removed_only_from_drive_and_share_paths() {
+        assert_eq!(
+            plain(Path::new(r"\\?\C:\Users\x")),
+            OsString::from(r"C:\Users\x")
+        );
+        assert_eq!(
+            plain(Path::new(r"\\?\UNC\nas\share\x")),
+            OsString::from(r"\\nas\share\x")
+        );
+        assert_eq!(plain(Path::new(r"D:\x")), OsString::from(r"D:\x"));
+        let volume = r"\\?\Volume{3f2504e0-4f89-11d3-9a0c-0305e82c3301}\";
+        assert_eq!(plain(Path::new(volume)), OsString::from(volume));
+    }
 
     #[test]
     fn volume_extent_records_are_parsed_and_short_buffers_refused() {

@@ -75,13 +75,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splits_a_new_path_at_its_existing_parent_and_refuses_unknowable_ones() {
+    fn splits_a_new_path_at_its_existing_parent() {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         fs::create_dir(root.join("sub")).unwrap();
         let found = nearest_existing(&root.join("sub").join("new").join("deeper")).unwrap();
         assert_eq!(found.existing, root.join("sub"));
         assert_eq!(found.resolved, root.join("sub").join("new").join("deeper"));
+    }
+
+    /// Unix resolves `..` in the filesystem, so a missing directory before it leaves the
+    /// destination unknown. Windows cancels `..` in the path text before any lookup.
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_step_through_a_missing_directory_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
         let found = nearest_existing(&root.join("sub").join("..").join("new")).unwrap();
         assert_eq!(found.resolved, root.join("new"));
         assert!(matches!(

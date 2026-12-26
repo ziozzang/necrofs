@@ -51,7 +51,13 @@ pub(crate) fn can_write_dir(path: &Path) -> Result<bool> {
 
 /// Whether two existing paths are on the same volume.
 pub(crate) fn same_filesystem(a: &Path, b: &Path) -> io::Result<bool> {
-    Ok(sys::volume_root(a)? == sys::volume_root(b)?)
+    // `C:\` and `\\?\C:\` are the same volume. Compare the volume names, and fall
+    // back to the mount point text where a volume has no name, as on a network share.
+    let identify = |path: &Path| -> io::Result<OsString> {
+        let root = sys::volume_root(path)?;
+        Ok(sys::volume_name(&root).unwrap_or(root))
+    };
+    Ok(identify(a)? == identify(b)?)
 }
 
 /// A `file:` URI for SQLite that opens exactly this path.

@@ -428,3 +428,36 @@ test dump_rejects_unsafe_targets_and_checks_written_bytes ... FAILED
 error: 1 target failed:
     `--test stage7`
 ```
+
+## Linux, macOS, Windows에서 디스크를 직접 읽기
+
+necrofs는 이제 세 운영체제 모두에서 마운트하지 않은 디스크의 바이트를 직접 읽는다. 구간은 디스크 자체의 파티션 표나 Ext 슈퍼블록에서 찾고 `--partition`이나 `--offset`으로 고르며, 운영체제에 매인 것은 모듈 하나 뒤에 있다. 결정 D36~D47. 무엇을 어디서 실행했는지는 docs/PLATFORMS.ko.md에 있다.
+
+Linux 개발 기계에서 잰 것이다. macOS와 Windows에서는 아무것도 실행하지 않았고, /dev의 실제 장치를 열지 않았다.
+
+| 검사 | 결과 |
+|---|---|
+| 바꾼 뒤의 기존 전체 시험(`cargo test --locked --no-fail-fast`) | 시험 프로그램 18개에서 145개 통과, 실패 0, 건너뜀 0. 도움말 스냅샷은 새 옵션에 맞춰 갱신했다. 시스템 호출 추적 시험도 이번 실행에서 통과했다 |
+| 단위 시험(`cargo test --bin necrofs`) | 105개 통과 |
+| `cargo test --test portable` | 8개 통과: GPT 디스크 이미지(구간 목록, inspect, 빠른·전체 검사, filter, timeline, journal, plan, doctor, 폴더 복구), MBR 논리 파티션, 표가 지워진 디스크, 앞 1 MiB를 잃은 파일시스템, 같은 디스크 판단. 모든 복구에서 9개 파일 중 9개가 기록된 SHA-256과 일치 |
+| 커널에 Ext 없음, Ext 도구 없음 | /proc/filesystems에 Ext가 없고 커널 모듈이 없고 /usr/sbin이 빈 격리된 마운트 이름공간에서 폴더 복구가 같은 해시 9개를 냈다. 그곳의 이미지 출력은 종료 20으로 끝나며 mke2fs를 지목했다 |
+| 정적 검사 | `cargo fmt --check`와 `cargo clippy --all-targets -- -D warnings`가 x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu, aarch64-apple-darwin에서 경고 없음 |
+| 빌드 | Linux glibc, Linux 정적 musl(이 실행 파일로 복구 한 번 실행), Windows x86_64 gnu(링크까지). macOS는 형식 검사만 |
+| 이 기계의 장치 목록 | NVMe 디스크 하나와 USB 디스크 하나가 nvme, 그리고 usb·외장·`removable` 0으로 나옴. 열지 않음 |
+| SQLite를 함께 넣은 릴리스 크기 | Linux 5,619,664바이트, 정적 5,687,504바이트, Windows 7,320,689바이트 |
+
+시험하다 찾은 것: 1 KiB 블록 시험 자료의 저널에 첫 슈퍼블록의 사본이 있어, 파티션 표가 없을 때 파일시스템 안에 두 번째 파일시스템이 보였다. 이런 사본은 이제 무시하며 시험을 넣었다.
+
+여기서 하지 않은 것: macOS나 Windows에서의 실행, 실제 USB 디스크 읽기, 속도 측정, GitHub 워크플로와 붙이기·떼기 스크립트(한 번도 실행하지 않음), 다시 연결한 뒤 검사를 이어 가기, tar 출력.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0, 출력 없음, 세 표적)
+cargo test --locked --bin necrofs
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --test portable
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --no-fail-fast
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+145 passed, 0 failed, 0 ignored (시험 프로그램 18개 합계, 휴대용 시험 8개 포함)
+```

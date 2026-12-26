@@ -7,6 +7,8 @@
 # Build first: cargo build --release --bin necrofs --example portable_tool
 param([switch]$Unplug)
 $ErrorActionPreference = 'Stop'
+# necrofs reports progress on its error stream. That is not a failure.
+$PSNativeCommandUseErrorActionPreference = $false
 
 if ($env:NECROFS_DEVICE_TEST -ne 'throwaway-machine') {
     Write-Host 'refusing to run: this attaches a virtual disk as administrator.'
@@ -92,6 +94,8 @@ try {
         -RedirectStandardOutput (Join-Path $work 'interrupted.json') `
         -RedirectStandardError (Join-Path $work 'interrupted.txt') `
         -ArgumentList @('scan', '--source', $dev, '--offset', '2097152', '--length', "$length", '--catalog', $interrupted, '--json')
+    # Keep the process handle, or the exit code is lost once the process ends.
+    $null = $scan.Handle
     Start-Sleep -Seconds 2
     Dismount-DiskImage -ImagePath $vhd | Out-Null
     $scan.WaitForExit()

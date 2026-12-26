@@ -481,3 +481,36 @@ test dump_rejects_unsafe_targets_and_checks_written_bytes ... FAILED
 error: 1 target failed:
     `--test stage7`
 ```
+
+## Raw disks on Linux, macOS and Windows
+
+necrofs now reads an unmounted disk byte by byte on all three systems. Regions are found in the disk's own partition table or by Ext superblocks, chosen with `--partition` or `--offset`, and everything that depends on the operating system sits behind one module. Decisions D36 to D47. What was run where is in docs/PLATFORMS.md.
+
+Measured on the Linux development machine. Nothing was run on macOS or Windows, and no real device under /dev was opened.
+
+| Check | Result |
+|---|---|
+| Existing suite after the change (`cargo test --locked --no-fail-fast`) | 145 passed, 0 failed, 0 ignored across 18 test binaries. The help snapshots were updated for the new options. The system-call tracing test also passed in this run |
+| Unit tests (`cargo test --bin necrofs`) | 105 passed |
+| `cargo test --test portable` | 8 passed: a GPT disk image (regions, inspect, quick and full scan, filter, timeline, journal, plan, doctor, folder dump), an MBR logical partition, a disk whose table was wiped, a filesystem that lost its first megabyte, same-disk judgment. 9 of 9 recovered files matched their recorded SHA-256 in every dump |
+| No kernel Ext, no Ext tools | In a private mount namespace with no Ext in /proc/filesystems, no kernel modules and an empty /usr/sbin, the folder dump gave the same 9 hashes. Image output there ended with exit 20 and named mke2fs |
+| Lints | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean for x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu and aarch64-apple-darwin |
+| Builds | Linux glibc, Linux static musl (one recovery was run with it), Windows x86_64 gnu (linked). macOS was type-checked only |
+| Device list on this machine | one NVMe disk and one USB disk, listed as nvme and as usb, external, `removable` 0. Not opened |
+| Release sizes with SQLite compiled in | Linux 5,619,664 bytes, static 5,687,504 bytes, Windows 7,320,689 bytes |
+
+Found while testing: the journal of the 1 KiB-block fixture holds copies of the primary superblock, which made a second filesystem appear inside the first when no partition table exists. Such copies are now ignored, with a test.
+
+Not done here: running anything on macOS or Windows, reading a real USB disk, measuring speed, the GitHub workflow and the attach and unplug scripts (never executed), continuing a scan after a reconnect, tar output.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0, no output, three targets)
+cargo test --locked --bin necrofs
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --test portable
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --no-fail-fast
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+145 passed, 0 failed, 0 ignored (18 test binaries combined, including the 8 portable tests)
+```
