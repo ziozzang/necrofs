@@ -11,7 +11,7 @@ use crate::error::Result;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 /// Disjoint half-open physical ranges, including filesystem metadata and prior candidates.
@@ -60,20 +60,7 @@ impl Claimed {
                     .ok_or_else(|| invalid("metadata range exceeds filesystem"))?;
                 self.add(start, end);
             }
-            let backup = if fs.compat & 512 != 0 {
-                fs.backup_groups.contains(&(group as u32))
-            } else {
-                fs.ro_compat & 1 == 0
-                    || group == 1
-                    || [3, 5, 7].iter().any(|&base| {
-                        let mut n = group;
-                        while n > 1 && n % base == 0 {
-                            n /= base
-                        }
-                        n == 1
-                    })
-            };
-            if group == 0 || backup {
+            if group == 0 || fs.has_backup(group) {
                 let start = u64::from(fs.first_data_block) + group * u64::from(fs.blocks_per_group);
                 self.add(start, start + 1 + desc + u64::from(fs.reserved_gdt));
             }
@@ -169,9 +156,173 @@ fn indirect(bytes: &[u8], home: u64, limit: u64) -> Option<Vec<Run>> {
 }
 
 // Budgets apply to inference only. Journal-backed rows have already been collected.
-const SWEEP_BYTES: u64 = 16 << 30;
-const OUTPUT_BYTES: u64 = 1 << 30;
-const MAX_CANDIDATES: usize = 4096;
+// A full scan covers every block group. It has no wall-clock limit: an interrupted
+// scan continues from its last block-group checkpoint instead.
+const SWEEP_BYTES: u64 = u64::MAX;
+
+/// Bounds of the free-space search. They apply to inferred files only and can be raised
+/// on the command line. A search that reaches one says so in its warnings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Limits {
+    /// Most files inferred from free space.
+    pub files: usize,
+    /// Most bytes of inferred files in total, and most bytes read to test file formats.
+    pub bytes: u64,
+}
+
+impl Limits {
+    pub(crate) const FILES: usize = 4096;
+    pub(crate) const BYTES: u64 = 1 << 30;
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            files: Self::FILES,
+            bytes: Self::BYTES,
+        }
+    }
+}
+
+/// Blocks that neither search stage can act on, noted while the source was hashed:
+/// the first 128 bytes are zero and no HDF5 signature sits at byte 512, 1024 or 2048.
+/// A read of free space that holds only such blocks is skipped. The result is the same,
+/// because the search would have looked at each of them and moved on.
+pub(crate) struct QuietBlocks {
+    block_size: usize,
+    bits: Vec<u64>,
+    pending: Vec<u8>,
+    seen: u64,
+}
+
+impl QuietBlocks {
+    /// Largest map kept in memory: one bit per block, 64 MiB for 2 TiB of 4 KiB blocks.
+    const MAX_WORDS: u64 = (64 << 20) / 8;
+
+    /// Prepare a map for a source of `length` bytes, or none when it would be too large.
+    pub(crate) fn new(block_size: u32, length: u64) -> Option<Self> {
+        let blocks = length / u64::from(block_size);
+        let words = blocks.div_ceil(64);
+        (words <= Self::MAX_WORDS).then(|| Self {
+            block_size: block_size as usize,
+            bits: vec![0; words as usize],
+            pending: Vec::new(),
+            seen: 0,
+        })
+    }
+
+    fn quiet(block: &[u8]) -> bool {
+        block.iter().take(128).all(|b| *b == 0)
+            && ![512, 1024, 2048]
+                .iter()
+                .any(|&o| block.get(o..o + 8) == Some(formats::HDF))
+    }
+
+    /// Feed the next bytes of the source in order. Pieces need not end on block boundaries.
+    pub(crate) fn feed(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let (block, rest) = if self.pending.is_empty() && bytes.len() >= self.block_size {
+                bytes.split_at(self.block_size)
+            } else {
+                let take = (self.block_size - self.pending.len()).min(bytes.len());
+                self.pending.extend_from_slice(&bytes[..take]);
+                bytes = &bytes[take..];
+                if self.pending.len() < self.block_size {
+                    return;
+                }
+                let full = std::mem::take(&mut self.pending);
+                self.mark(Self::quiet(&full));
+                continue;
+            };
+            self.mark(Self::quiet(block));
+            bytes = rest;
+        }
+    }
+
+    fn mark(&mut self, quiet: bool) {
+        if quiet && let Some(word) = self.bits.get_mut((self.seen / 64) as usize) {
+            *word |= 1 << (self.seen % 64);
+        }
+        self.seen += 1;
+    }
+
+    /// Report whether every block in `start..end` was seen and is quiet.
+    fn all_quiet(&self, start: u64, end: u64) -> bool {
+        end <= self.seen
+            && (start..end).all(|n| {
+                self.bits
+                    .get((n / 64) as usize)
+                    .is_some_and(|word| word & (1 << (n % 64)) != 0)
+            })
+    }
+}
+
+/// Everything the free-space search carries from one block group to the next.
+/// Restoring it and the candidates found so far continues the search exactly.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SweepState {
+    /// 0 searches orphan maps, 1 searches free blocks.
+    pub stage: u8,
+    /// First block not yet examined in this stage. Always a block-group boundary.
+    pub next_block: u64,
+    remaining: u64,
+    inflate_remaining: u64,
+    slots: usize,
+    probe_bytes: u64,
+    warnings: Vec<String>,
+    clues: serde_json::Value,
+    /// Candidates inferred so far. They are stored beside this state.
+    pub inferred: usize,
+    /// The bounds the search was started with. A search is continued only with the same.
+    pub limits: Limits,
+}
+
+/// View of the search at a block-group boundary, handed to the checkpoint hook.
+pub(crate) struct Boundary<'a> {
+    pub groups_done: u64,
+    pub groups_total: u64,
+    /// Every candidate so far: journal rows first, inferred rows after them.
+    pub rows: &'a [Candidate],
+    pub journal_rows: usize,
+    stage: u8,
+    next_block: u64,
+    budgets: [u64; 4],
+    limits: Limits,
+    warnings: &'a BTreeSet<String>,
+    clues: &'a super::naming::Clues,
+}
+
+impl Boundary<'_> {
+    /// Serialize the search state. Costly, so hooks call it only when they checkpoint.
+    pub(crate) fn state(&self) -> SweepState {
+        let [remaining, inflate_remaining, slots, probe_bytes] = self.budgets;
+        SweepState {
+            stage: self.stage,
+            next_block: self.next_block,
+            remaining,
+            inflate_remaining,
+            slots: slots as usize,
+            probe_bytes,
+            warnings: self.warnings.iter().cloned().collect(),
+            clues: self.clues.snapshot(),
+            inferred: self.rows.len() - self.journal_rows,
+            limits: self.limits,
+        }
+    }
+}
+
+/// What an earlier pass hands to the free-space search.
+#[derive(Default)]
+pub(crate) struct Earlier<'a> {
+    /// State of an interrupted search to continue from.
+    pub resume: Option<SweepState>,
+    /// Blocks the hash pass found empty of anything the search acts on.
+    pub quiet: Option<&'a QuietBlocks>,
+    /// Bounds of the search.
+    pub limits: Limits,
+}
+
+pub(crate) type Hook<'a> = &'a mut dyn FnMut(&mut Recovery<'_>, &Boundary<'_>) -> Result<()>;
 
 struct Discovery<'a, 'b> {
     recovery: &'a mut Recovery<'b>,
@@ -181,9 +332,12 @@ struct Discovery<'a, 'b> {
     inflate_remaining: u64,
     slots: usize,
     probe_bytes: u64,
-    deadline: Instant,
-    warnings: BTreeSet<&'static str>,
+    deadline: Option<Instant>,
+    warnings: BTreeSet<String>,
     clues: &'a mut super::naming::Clues,
+    journal_rows: usize,
+    quiet: Option<&'a QuietBlocks>,
+    limits: Limits,
 }
 impl Discovery<'_, '_> {
     fn stopped(&mut self) -> bool {
@@ -191,12 +345,12 @@ impl Discovery<'_, '_> {
             "candidate count limit"
         } else if self.probe_bytes == 0 {
             "format read limit"
-        } else if Instant::now() >= self.deadline {
+        } else if self.deadline.is_some_and(|at| Instant::now() >= at) {
             "time limit"
         } else {
             return false;
         };
-        self.warnings.insert(reason);
+        self.warnings.insert(reason.into());
         true
     }
     fn candidate(
@@ -257,7 +411,7 @@ impl Discovery<'_, '_> {
                     Ok(chunk)
                 })?;
                 if blob.is_none() && self.inflate_remaining == 0 {
-                    self.warnings.insert("AUXILIARY_INFLATE_LIMIT");
+                    self.warnings.insert("AUXILIARY_INFLATE_LIMIT".into());
                 }
             }
             if let Some(b) = &blob {
@@ -344,11 +498,14 @@ impl Discovery<'_, '_> {
             return Ok(false);
         }
         if size > self.remaining {
-            self.warnings.insert(if blob.is_some() {
-                "AUXILIARY_OUTPUT_LIMIT"
-            } else {
-                "inferred output size limit"
-            });
+            self.warnings.insert(
+                if blob.is_some() {
+                    "AUXILIARY_OUTPUT_LIMIT"
+                } else {
+                    "inferred output size limit"
+                }
+                .into(),
+            );
             return Ok(false);
         }
         let blocks = blob.as_ref().map_or(size, |b| b.compressed).div_ceil(bs);
@@ -469,28 +626,83 @@ impl Discovery<'_, '_> {
         Ok(())
     }
 
-    fn sweep(&mut self, orphan: bool, byte_limit: u64) -> Result<()> {
+    /// Search one stage from `resume_at` (or the first data block), one block group at a time.
+    /// Reads never cross a group boundary, so a search resumed at a boundary reads the same chunks.
+    fn sweep(
+        &mut self,
+        orphan: bool,
+        byte_limit: u64,
+        resume_at: Option<u64>,
+        progress: &crate::progress::Progress,
+        hook: Hook<'_>,
+    ) -> Result<()> {
         let fs = self.recovery.0.fs;
         let bs = fs.block_size as usize;
-        let mut n = u64::from(fs.first_data_block).max(1);
+        let first = u64::from(fs.first_data_block).max(1);
+        let origin = u64::from(fs.first_data_block);
+        let per = u64::from(fs.blocks_per_group);
+        let mut n = resume_at.unwrap_or(first).max(first);
         let mut buf = vec![0; 1 << 20];
-        let end = fs.block_count.min(n + byte_limit / bs as u64);
+        let end = fs
+            .block_count
+            .min(first.saturating_add(byte_limit / bs as u64));
+        let (phase, label) = if orphan {
+            ("orphan_map_blocks", "Searching for orphan maps")
+        } else {
+            ("free_block_sweep", "Searching free blocks")
+        };
+        let mut counter = progress.phase(phase, label, end.saturating_sub(first))?;
         if end < fs.block_count {
-            self.warnings.insert("free-space scan range limit");
+            self.warnings.insert("free-space scan range limit".into());
         }
+        let mut reported = n;
         while n < end && !self.stopped() {
+            if n != reported && (n - origin).is_multiple_of(per) {
+                reported = n;
+                let boundary = Boundary {
+                    groups_done: (n - origin) / per,
+                    groups_total: fs.groups,
+                    rows: self.rows,
+                    journal_rows: self.journal_rows,
+                    stage: u8::from(!orphan),
+                    next_block: n,
+                    budgets: [
+                        self.remaining,
+                        self.inflate_remaining,
+                        self.slots as u64,
+                        self.probe_bytes,
+                    ],
+                    limits: self.limits,
+                    warnings: &self.warnings,
+                    clues: self.clues,
+                };
+                hook(self.recovery, &boundary)?;
+            }
+            // First block of the next group. Group sizes were validated at bootstrap.
+            let group_end = end.min(origin + ((n - origin) / per + 1) * per);
             if !self.used.available(&mut self.recovery.0, n)? {
                 n += 1;
+                counter.set(n - first)?;
                 continue;
             }
             let start = n;
             n += 1;
-            while n < end
+            while n < group_end
                 && n - start < (buf.len() / bs) as u64
                 && self.used.available(&mut self.recovery.0, n)?
             {
                 n += 1
             }
+            // Nothing in this stretch can start a candidate or hold a clue, and it is not
+            // replaced by a journal copy: skip the read. The hash pass has read it already.
+            if self.quiet.is_some_and(|quiet| quiet.all_quiet(start, n))
+                && !self.recovery.0.overlaid(start, n)
+            {
+                counter.set(n - first)?;
+                continue;
+            }
+            // The chunk ended at the buffer or group limit, not at an unavailable block.
+            let cut = n < end && (n - start == (buf.len() / bs) as u64 || n == group_end);
             let bytes = &mut buf[..(n - start) as usize * bs];
             self.recovery.0.read_at(start * bs as u64, bytes)?;
             for (i, block) in bytes.chunks_exact(bs).enumerate() {
@@ -514,7 +726,7 @@ impl Discovery<'_, '_> {
                             .inspect(&mut self.recovery.0, addr, block),
                         || {
                             self.warnings
-                                .insert("unreadable removed directory name trace");
+                                .insert("unreadable removed directory name trace".into());
                         },
                     )?;
                     self.clues.pyc_block(addr, block);
@@ -538,17 +750,15 @@ impl Discovery<'_, '_> {
                         // A printable user block could itself look like a script. Check
                         // the buffered signature before accepting the shorter text file.
                         let ahead = &bytes[i * bs..];
-                        let cross_block = [1024, 2048].into_iter().filter(|&o| o >= bs).any(|o| {
-                            ahead
-                                .get(o..o + 8)
-                                .map_or(bytes.len() == 1 << 20 && n < end, |sig| {
-                                    sig == formats::HDF
-                                })
-                        });
+                        let cross_block = [1024, 2048]
+                            .into_iter()
+                            .filter(|&o| o >= bs)
+                            .any(|o| ahead.get(o..o + 8).map_or(cut, |sig| sig == formats::HDF));
                         self.contiguous(addr, Some(block), cross_block)?;
                     }
                 }
             }
+            counter.set(n - first)?;
         }
         Ok(())
     }
@@ -565,12 +775,23 @@ impl Discovery<'_, '_> {
 }
 impl Recovery<'_> {
     /// Append orphan and carved candidates after reserving journal-backed file mappings.
+    /// `resume` continues a search from the block-group boundary it recorded. `rows` must then
+    /// hold the journal rows followed by the candidates inferred before that boundary.
+    /// `hook` runs at every block-group boundary and may stop the search by failing.
     pub(crate) fn discover(
         &mut self,
         j: &Journal,
         rows: &mut Vec<Candidate>,
         clues: &mut super::naming::Clues,
+        progress: &crate::progress::Progress,
+        earlier: Earlier<'_>,
+        hook: Hook<'_>,
     ) -> Result<Vec<String>> {
+        let Earlier {
+            resume,
+            quiet,
+            limits,
+        } = earlier;
         if self.0.fs.groups > 65536 {
             return Ok(vec!["Inference incomplete: metadata group limit".into()]);
         }
@@ -580,33 +801,59 @@ impl Recovery<'_> {
             for r in &c.event.runs {
                 used.add(r.physical, r.physical + r.length)
             }
+            // An accepted orphan map also keeps its own block.
+            if let Some(map) = &c.event.evidence.orphan_map {
+                used.add(map.map_block, map.map_block + 1)
+            }
         }
         let remaining = self.0.fs.block_count * u64::from(self.0.fs.block_size);
+        let journal_rows = rows.len() - resume.as_ref().map_or(0, |state| state.inferred);
         let mut scan = Discovery {
             recovery: self,
             used,
             rows,
-            remaining: remaining.min(OUTPUT_BYTES),
-            inflate_remaining: remaining.min(OUTPUT_BYTES),
-            slots: MAX_CANDIDATES,
-            probe_bytes: OUTPUT_BYTES,
-            deadline: Instant::now() + Duration::from_secs(180),
+            remaining: remaining.min(limits.bytes),
+            inflate_remaining: remaining.min(limits.bytes),
+            slots: limits.files,
+            probe_bytes: limits.bytes,
+            deadline: None,
             warnings: BTreeSet::new(),
             clues,
+            journal_rows,
+            quiet,
+            limits,
         };
-        for tx in j.transactions.iter().rev().filter(|t| t.committed) {
-            for c in tx.copies.iter().rev().filter(|c| {
-                c.csum_ok != Some(false)
-                    && matches!(c.class, "extent" | "possible_indirect" | "data")
-            }) {
-                if scan.stopped() {
-                    break;
+        let mut stage = 0;
+        let mut resume_at = None;
+        if let Some(state) = resume {
+            if state.stage > 1 || state.inferred > scan.rows.len() {
+                return Err(invalid("unusable scan progress state"));
+            }
+            scan.remaining = state.remaining;
+            scan.inflate_remaining = state.inflate_remaining;
+            scan.slots = state.slots;
+            scan.probe_bytes = state.probe_bytes;
+            scan.warnings = state.warnings.into_iter().collect();
+            *scan.clues = super::naming::Clues::restore(state.clues)?;
+            stage = state.stage;
+            resume_at = Some(state.next_block);
+        } else {
+            for tx in j.transactions.iter().rev().filter(|t| t.committed) {
+                for c in tx.copies.iter().rev().filter(|c| {
+                    c.csum_ok != Some(false)
+                        && matches!(c.class, "extent" | "possible_indirect" | "data")
+                }) {
+                    if scan.stopped() {
+                        break;
+                    }
+                    scan.orphan(c.fs_block, &c.bytes, Some(tx.seq))?;
                 }
-                scan.orphan(c.fs_block, &c.bytes, Some(tx.seq))?;
             }
         }
-        scan.sweep(true, SWEEP_BYTES)?;
-        scan.sweep(false, SWEEP_BYTES)?;
+        if stage == 0 {
+            scan.sweep(true, SWEEP_BYTES, resume_at.take(), progress, hook)?;
+        }
+        scan.sweep(false, SWEEP_BYTES, resume_at, progress, hook)?;
         Ok(scan
             .warnings
             .into_iter()
@@ -619,7 +866,28 @@ impl Recovery<'_> {
 mod tests {
     use super::*;
     use crate::{fs_ext::superblock::Superblock, safety::reader::BlockReader};
-    use std::process::Command;
+    use std::{process::Command, time::Duration};
+
+    #[test]
+    fn quiet_blocks_are_exactly_those_the_search_passes_over() {
+        let mut map = QuietBlocks::new(4096, 8 * 4096).unwrap();
+        let mut disk = vec![0u8; 8 * 4096];
+        disk[4096 + 127] = 1; // last byte the free-block search looks at
+        disk[2 * 4096 + 128] = 1; // one byte later: still quiet
+        disk[3 * 4096 + 512..3 * 4096 + 520].copy_from_slice(formats::HDF);
+        disk[4 * 4096 + 2048..4 * 4096 + 2056].copy_from_slice(formats::HDF);
+        disk[5 * 4096] = 0x0a; // an extent leaf starts with 0a f3
+        // Pieces that do not end on block boundaries give the same map.
+        for piece in disk.chunks(1000) {
+            map.feed(piece);
+        }
+        let quiet: Vec<bool> = (0..8).map(|n| map.all_quiet(n, n + 1)).collect();
+        assert_eq!(quiet, [true, false, true, false, false, false, true, true]);
+        assert!(map.all_quiet(6, 8) && !map.all_quiet(2, 4));
+        // A block that was never hashed is not quiet.
+        assert!(!map.all_quiet(7, 9));
+        assert!(QuietBlocks::new(1024, 1 << 50).is_none());
+    }
 
     #[test]
     fn sweep_range_and_deadline_stop_before_later_free_blocks() {
@@ -635,25 +903,38 @@ mod tests {
         );
         let mut reader = BlockReader::open(&path, &path.metadata().unwrap()).unwrap();
         let fs = Superblock::read(&mut reader).unwrap();
-        let mut recovery = Recovery::for_dump(&mut reader, &fs).unwrap();
+        let mut recovery =
+            Recovery::for_dump(&mut reader, &fs, &crate::progress::Progress::new(false)).unwrap();
         let mut rows = Vec::new();
         let mut scan = Discovery {
             recovery: &mut recovery,
             rows: &mut rows,
             clues: &mut Default::default(),
             used: Claimed::default(),
-            remaining: OUTPUT_BYTES,
-            inflate_remaining: OUTPUT_BYTES,
-            slots: MAX_CANDIDATES,
-            probe_bytes: OUTPUT_BYTES,
-            deadline: Instant::now() + Duration::from_secs(180),
+            remaining: Limits::BYTES,
+            inflate_remaining: Limits::BYTES,
+            slots: Limits::FILES,
+            probe_bytes: Limits::BYTES,
+            deadline: Some(Instant::now() + Duration::from_secs(180)),
             warnings: BTreeSet::new(),
+            journal_rows: 0,
+            quiet: None,
+            limits: Limits::default(),
         };
-        scan.sweep(false, u64::from(fs.block_size)).unwrap();
+        let quiet = crate::progress::Progress::new(false);
+        scan.sweep(
+            false,
+            u64::from(fs.block_size),
+            None,
+            &quiet,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
         assert!(scan.rows.is_empty());
         assert!(scan.warnings.contains("free-space scan range limit"));
-        scan.deadline = Instant::now();
-        scan.sweep(false, SWEEP_BYTES).unwrap();
+        scan.deadline = Some(Instant::now());
+        scan.sweep(false, SWEEP_BYTES, None, &quiet, &mut |_, _| Ok(()))
+            .unwrap();
         assert!(scan.rows.is_empty());
         assert!(scan.warnings.contains("time limit"));
     }

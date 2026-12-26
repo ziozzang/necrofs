@@ -1,0 +1,43 @@
+---
+source: src/tui/tests.rs
+---
+   File    Mark    View    Help                                   necrofs 0.3.0
+ ╔═══════════════════════════════════ Help ═══════════════════════════════════╗
+╔║ Steps                                                                      ║╗
+║║   1. Choose a target: open a disk or image on the left, then an ext range  ║║
+║║      on the right.                                                         ║║
+║║   2. Scan (F2): quick reads the journal, full also searches free space.    ║║
+║║   3. Look at files (F3) and mark them with the space bar.                  ║║
+║║   4. Recover (F5) into a new folder on a different disk.                   ║║
+║║                                                                            ║║
+║║ The disk is read directly and read-only. It is never mounted.              ║║
+║║ Do not use or mount the source disk until recovery is finished.            ║║
+║║                                                                            ║║
+║║ Keys                                                                       ║║
+║║   F1 ? help          F2 s scan         F3 v view contents                  ║║
+║║   F4 f filter        F5 x recover      F6 t timeline                       ║║
+║║   F7 / find name     F8 u clear marks  F9 m menu                           ║║
+║║   F10 q quit         c choose target   l tree/list                         ║║
+║║   o sort             w scan warnings   L Korean/English                    ║║
+║║   Tab other panel    Enter open        Backspace parent folder             ║║
+║║   Space, Insert mark    + - mark, unmark by pattern    * invert            ║║
+║║   n N next, previous match    r reread folders and disks                   ║║
+║║                                                                            ║║
+║║ Without function keys, press Esc and then a digit. Esc 5 = F5, Esc 0 = F10 ║║
+║║                                                                            ║║
+║║ States                                                                     ║║
+║║   verif  deletion record, disk blocks and file format all pass             ║║
+║║   part   some ranges were reused or not found                              ║║
+║║   unver  not enough evidence for the original content                      ║║
+║║   zeros  every byte reads as zero, possibly discarded by an SSD            ║║
+║║                                                                            ║║
+║║ Verified does not mean compared with a hash from before the deletion.      ║║
+║║ Compare with one if you have it.                                           ║║
+║║                                                                            ║║
+║║ In the viewer                                                              ║║
+╟║   Tab text/hex    d next damaged range    Home End first, last             ║╢
+║║   ! before a line marks damage. 0 marks ranges filled with zeros.          ║║
+║║                                                                            ║║
+╚║                                                                            ║╝
+ ╚════════════════════════════════ Esc close ═════════════════════════════════╝
+1Help   2Scan   3View   4Filter 5Rescue 6Time   7Find   8Unmark 9Menu   10Exit

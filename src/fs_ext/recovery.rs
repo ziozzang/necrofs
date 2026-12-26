@@ -20,28 +20,41 @@ pub(crate) struct Candidate {
 }
 pub(crate) struct Recovery<'a>(pub(super) Volume<'a>);
 impl<'a> Recovery<'a> {
-    /// Apply the active metadata overlay before checking any allocation or reading output bytes.
+    /// Check allocations and content against the replayed metadata used to identify candidates.
     pub(crate) fn new(
         reader: &'a mut BlockReader,
         fs: &'a Superblock,
         j: &Journal,
     ) -> Result<Self> {
         let mut vol = Volume::bootstrap(reader, fs)?;
-        vol.install(j.overlay(fs.needs_recovery)?);
+        super::install_replay(&mut vol, j)?;
         Ok(Self(vol))
     }
     /// Read only the active replay metadata needed when dumping an existing catalog.
-    pub(crate) fn for_dump(reader: &'a mut BlockReader, fs: &'a Superblock) -> Result<Self> {
+    pub(crate) fn for_dump(
+        reader: &'a mut BlockReader,
+        fs: &'a Superblock,
+        progress: &crate::progress::Progress,
+    ) -> Result<Self> {
         let mut vol = Volume::bootstrap(reader, fs)?;
         if fs.needs_recovery {
-            let j = super::jbd2::scan(&mut vol)?;
+            let j = super::jbd2::scan(&mut vol, super::Effort::Full, progress)?;
             vol.install(j.overlay(true)?);
         }
         Ok(Self(vol))
     }
+    /// Read source bytes as stored, without the journal overlay. Used to notice a changed source.
+    pub(crate) fn raw_read(&mut self, at: u64, out: &mut [u8]) -> Result<()> {
+        self.0.raw_read(at, out)
+    }
+    /// Report whether any read so far hit an unreadable sector.
+    pub(crate) fn has_read_errors(&self) -> bool {
+        self.0.has_read_errors()
+    }
     /// Stream holes and mapped data through EOF, recording half-open damaged byte intervals.
     pub(crate) fn stream(&mut self, mut event: Event, out: &mut impl Write) -> Result<Candidate> {
         let vol = &mut self.0;
+        vol.clear_doubt();
         let bs = u64::from(vol.fs.block_size);
         if event.size > bs * (1u64 << 32) {
             return Err(invalid("invalid catalog file size"));
@@ -155,7 +168,8 @@ impl<'a> Recovery<'a> {
         }
         event.status = if !damage.is_empty() {
             "PARTIAL"
-        } else if vol.has_read_errors() {
+        } else if vol.has_read_errors() || vol.doubted() {
+            // Unreadable sectors, or allocation state taken from a damaged group descriptor.
             "UNVERIFIED"
         } else if !nonzero {
             "TRIMMED_SUSPECT"

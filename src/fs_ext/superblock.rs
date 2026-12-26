@@ -31,7 +31,19 @@ pub(crate) struct Superblock {
     pub meta_bg: bool,
     pub external_journal: bool,
     pub encrypt: bool,
+    /// "primary", or the backup copy that replaced a damaged primary superblock.
+    pub superblock_source: String,
+    #[serde(skip)]
+    pub raw: Vec<u8>,
+    #[serde(skip)]
+    pub uuid: [u8; 16],
+    /// Seed of metadata checksums when it is stored instead of derived from the UUID.
+    #[serde(skip)]
+    pub checksum_seed: Option<u32>,
 }
+
+/// Groups whose first block can hold a backup superblock, in the order they are tried.
+pub(crate) const BACKUP_PROBE_GROUPS: [u64; 8] = [1, 3, 5, 7, 9, 25, 27, 49];
 
 const COMPAT_NAMES: &[(u32, &str)] = &[
     (1, "dir_prealloc"),
@@ -86,11 +98,62 @@ const RO_NAMES: &[(u32, &str)] = &[
 ];
 
 impl Superblock {
-    /// Read the primary superblock and reject invalid geometry or truncated media.
+    /// Read the primary superblock. When it is damaged, continue from the first valid backup
+    /// copy and say so in `superblock_source`. Fails when no copy describes a valid geometry.
     pub(crate) fn read(reader: &mut BlockReader) -> Result<Self> {
         let mut b = [0; SUPER_SIZE];
         reader.read(SUPER_OFFSET, &mut b)?;
-        Self::parse(&b, reader.length)
+        let primary = match Self::parse(&b, reader.length) {
+            Ok(fs) => return Ok(fs),
+            Err(e) => e,
+        };
+        // A backup sits in the first block of group 1, 3, 5, ... The group size is unknown
+        // without a superblock, so try the default of eight blocks per bitmap byte for each
+        // block size. A copy must name its own group and repeat that geometry.
+        for log in 0..=6u32 {
+            let size = 1024u64 << log;
+            let first = u64::from(log == 0);
+            for group in BACKUP_PROBE_GROUPS {
+                let Some(at) = (group * 8 * size + first).checked_mul(size) else {
+                    continue;
+                };
+                if at
+                    .checked_add(SUPER_SIZE as u64)
+                    .is_none_or(|end| end > reader.length)
+                {
+                    continue;
+                }
+                reader.read(at, &mut b)?;
+                if let Ok(mut fs) = Self::parse(&b, reader.length)
+                    && u64::from(le16(&b, BLOCK_GROUP_NR)?) == group
+                    && u64::from(fs.block_size) == size
+                    && u64::from(fs.blocks_per_group) == 8 * size
+                {
+                    fs.superblock_source = format!("backup in group {group}");
+                    // A backup is not updated when the filesystem is mounted, so it cannot
+                    // say whether the journal is dirty. Let the journal itself decide.
+                    fs.needs_recovery = true;
+                    return Ok(fs);
+                }
+            }
+        }
+        Err(primary)
+    }
+
+    /// Report whether a block group starts with backup copies of the superblock and descriptors.
+    pub(crate) fn has_backup(&self, group: u64) -> bool {
+        if self.compat & 512 != 0 {
+            return self.backup_groups.iter().any(|g| u64::from(*g) == group);
+        }
+        self.ro_compat & 1 == 0
+            || group == 1
+            || [3, 5, 7].iter().any(|&base| {
+                let mut n = group;
+                while n > 1 && n.is_multiple_of(base) {
+                    n /= base
+                }
+                n == 1
+            })
     }
 
     fn parse(b: &[u8], length: u64) -> Result<Self> {
@@ -205,6 +268,12 @@ impl Superblock {
                 || le32(b, JOURNAL_DEV)? != 0
                 || field::<16>(b, JOURNAL_UUID)? != [0; 16],
             encrypt: incompat & 0x10000 != 0,
+            superblock_source: "primary".into(),
+            raw: b.to_vec(),
+            uuid: field::<16>(b, UUID)?,
+            checksum_seed: (incompat & 0x2000 != 0)
+                .then(|| le32(b, CHECKSUM_SEED))
+                .transpose()?,
         })
     }
 
@@ -218,6 +287,7 @@ impl Superblock {
             (self.meta_bg, "META_BG"),
             (self.external_journal, "EXTERNAL_JOURNAL"),
             (self.encrypt, "ENCRYPT"),
+            (self.superblock_source != "primary", "BACKUP_SUPERBLOCK"),
         ]
         .into_iter()
         .filter_map(|(active, code)| active.then_some(code))

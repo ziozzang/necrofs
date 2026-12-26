@@ -144,16 +144,86 @@ pub(super) struct Inventory {
     pub(super) images: HashSet<Identity>,
 }
 
-/// Collect source devices and backing inodes, failing if an active identity is ambiguous.
-pub(super) fn inventory(
-    root: &Path,
-    block: Option<u64>,
-    image: Option<Identity>,
-) -> Result<Inventory> {
-    inventory_at(root, Path::new("/dev"), block, image, false)
+/// What the caller named as the source, for comparing byte ranges on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Root {
+    Block(u64),
+    Image(Identity),
 }
 
-fn inventory_at(
+fn sys_number(path: PathBuf) -> Result<Option<u64>> {
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(text.trim().parse().ok()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Kernel name of a block device, as used under /sys/fs/<driver>/.
+pub(super) fn sys_name(root: &Path, dev: u64) -> Option<String> {
+    let node = fs::canonicalize(sys_device(root, dev)).ok()?;
+    Some(node.file_name()?.to_str()?.to_owned())
+}
+
+/// Byte range `dev` occupies inside the source, when sysfs states it exactly:
+/// the source itself, one of its partitions, or a loop device (and its partitions) on the image.
+/// `None` means the relation cannot be established and callers must assume an overlap.
+pub(super) fn extent(
+    root: &Path,
+    dev_root: &Path,
+    source: Root,
+    dev: u64,
+) -> Result<Option<(u64, u64)>> {
+    if source == Root::Block(dev) {
+        return Ok(Some((0, u64::MAX)));
+    }
+    let node = match fs::canonicalize(sys_device(root, dev)) {
+        Ok(node) => node,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let disk = disk_of(&node)?;
+    let inner = if disk == node {
+        Some((0, u64::MAX))
+    } else {
+        // Partition start and size are in 512-byte sectors whatever the logical block size.
+        match (
+            sys_number(node.join("start"))?,
+            sys_number(node.join("size"))?,
+        ) {
+            (Some(start), Some(size)) => start.checked_mul(512).zip(size.checked_mul(512)),
+            _ => None,
+        }
+    };
+    let Some((start, len)) = inner else {
+        return Ok(None);
+    };
+    let disk_dev = sys_id(disk)?;
+    match source {
+        Root::Block(id) if id == disk_dev && disk != node => Ok(Some((start, len))),
+        Root::Image((image_dev, ino))
+            if libc::major(disk_dev) == 7
+                && backing_identity(disk, dev_root, false)?
+                    == Some(LoopBacking::Image(image_dev, ino)) =>
+        {
+            let (Some(offset), Some(limit)) = (
+                sys_number(disk.join("loop/offset"))?,
+                sys_number(disk.join("loop/sizelimit"))?,
+            ) else {
+                return Ok(None);
+            };
+            let len = if disk == node && limit != 0 {
+                limit
+            } else {
+                len
+            };
+            Ok(offset.checked_add(start).map(|start| (start, len)))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn inventory_at(
     root: &Path,
     dev_root: &Path,
     block: Option<u64>,
@@ -312,10 +382,7 @@ impl Inventory {
                 overlapping.insert(sys_id(disk)?);
             }
         }
-        if !super::mounts::source_mounts(&overlapping, mountinfo)?
-            .1
-            .is_empty()
-        {
+        if !super::mounts::source_mounts(&overlapping, mountinfo)?.is_empty() {
             return Err(Error::Output("target storage is mounted".into()));
         }
         for dev in &overlapping {

@@ -1,12 +1,90 @@
 # necrofs
 
-On Linux, list USB disks and partitions with `necrofs devices --usb`, then pass the unmounted Ext partition’s `source` path to `inspect --source`. macOS and Windows block access is planned.
+Recover deleted files, with their names, from Ext3 and Ext4 disks. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know Ext, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
 
-A Linux tool under development for recovering deleted Ext3/Ext4 files with their names from the JBD2 journal. [한국어](README.ko.md)
+![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 
-Run `cargo test` with Rust, SQLite development headers, pkg-config, Python 3.11+, zstd and e2fsprogs installed. Ordinary tests decompress copies of the committed images and read them without root. [Stage evidence](docs/PROGRESS.md) · [Specification](docs/SPEC.md) · [Testing](docs/TESTING.md) · [Original review in translation](docs/design/necrofs-v0.2-review.md)
+**First: stop using the disk.** Every write can destroy a deleted file for good. Unmount it, and save recovered files on another disk.
 
-Build with `cargo build --release`. Use `necrofs inspect --source copy.img --json` to inspect an unmounted image. For the privileged loop-only safety gate, run `cargo build && scripts/test_loop_safety.sh`. [Command guide](docs/agent/workflow.md)
+## Install
+
+Download the archive for your system from the [releases page](https://github.com/ziozzang/necrofs/releases), compare it with `SHA256SUMS`, and unpack it. The program is a single file and needs nothing else.
+
+| System | Archive |
+|---|---|
+| Linux, Intel or AMD | `necrofs-VERSION-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM | `necrofs-VERSION-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Apple silicon | `necrofs-VERSION-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `necrofs-VERSION-x86_64-apple-darwin.tar.gz` |
+| Windows, Intel or AMD | `necrofs-VERSION-x86_64-pc-windows-msvc.zip` |
+
+The programs are not signed. If macOS refuses to open it, run `xattr -d com.apple.quarantine necrofs` in the unpacked folder. If Windows shows a SmartScreen warning, choose "More info", then "Run anyway".
+
+To build it yourself you need Rust (tested with 1.100) and a C compiler: `cargo build --release`.
+
+## Quick start
+
+Reading a disk needs administrator rights: use `sudo` on Linux and macOS, and a terminal opened with "Run as administrator" on Windows. An image file needs none.
+
+```sh
+sudo ./necrofs                       # the screen: choose a disk, scan, mark files, recover
+./necrofs tui --source disk.img      # the same for an image
+```
+
+Or with commands:
+
+```sh
+necrofs devices                                   # which disks are there
+necrofs devices --source /dev/sdb                 # what is on this one
+necrofs scan --quick --source /dev/sdb --partition 2     # seconds: what the journal remembers
+necrofs scan --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite    # everything
+necrofs dump --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite --target /other-disk/recovered
+```
+
+A disk is `/dev/sdb` or `/dev/nvme0n1` on Linux, `/dev/disk4` on macOS and `\\.\PhysicalDrive1` on Windows. If the scan is interrupted or the disk unplugged, run the same scan again: it goes on where it stopped.
+
+Verified files go to `files/`, damaged or uncertain ones to `files_partial/`, and `manifest.json` describes each. A file is called verified only when its blocks, sizes and allocation agree with the evidence. Still open the files that matter to you.
+
+## What it cannot do
+
+- Bring back data that was overwritten, or erased by TRIM, which SSDs do soon after a deletion.
+- Name every file. What is found only in free space often has no name, or a guessed one marked as such.
+- Read LVM volumes, software RAID members and encrypted volumes. It recognizes them and says so.
+- Read anything but Ext2, Ext3 and Ext4.
+- Write recovered files to a new Ext image or a block device outside Linux.
+
+It is new software. Work on an image of the disk when you can. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what was tried on a real machine and what was not; no physical USB disk has been tried yet.
+
+## The screen
+
+Run `necrofs` in a terminal, or `necrofs tui --source disk.img` to open a disk or image directly.
+
+1. **Choose a target.** Open a disk or an image file on the left, then one of its Ext ranges on the right. Leave the disk unmounted. It is read directly and read-only, and a disk that lost its partition table can be searched.
+2. **Scan.** Quick reads only the journal. Full also searches free space and is needed before recovery.
+3. **Look around.** F3 shows a file as text or hexadecimal. F6 shows what was deleted when, with the evidence for each file. Mark files with the space bar.
+4. **Recover.** F5 writes marked files to a new folder. Keep it on another disk. Verified files go to `files/`, damaged or uncertain ones to `files_partial/`, and `manifest.json` describes each.
+
+F1 lists all keys. Every function key also has a letter, and Escape followed by a digit works too. If a disk needs more rights, the screen shows the exact command to run. If a USB disk is unplugged during a scan, plug it in again and the screen checks that it is the same disk before going on.
+
+The screen follows the system language: Korean on a Korean system, English everywhere else. `--lang en` or `--lang ko` chooses one. Reports and recovered files are the same in every language.
+
+The pictures show the program on a disk image made of two of its test filesystems.
+
+| Choose a target | Timeline and evidence |
+|---|---|
+| ![Disks and the ranges on one of them](docs/images/target.png) | ![Deletions in order and the history of one file](docs/images/timeline.png) |
+
+## Commands
+
+The same work is available as commands for scripts and agents.
+
+List disks with `necrofs devices` (add `--usb` for USB only). List the regions inside one disk or whole-disk image with `necrofs devices --source disk.img`, then pass the `--partition` or `--offset` it shows to `inspect`, `scan` and `dump`.
+
+`necrofs scan --quick` reads only the journal and answers in seconds; `necrofs scan --full` (the default) also searches all free space and builds the catalog. A full scan that is interrupted, or whose disk is unplugged (exit code 23), continues when the same command runs again on the same disk. A source is refused when anything that overlaps the chosen bytes is mounted writable, with the same rule on all three systems; a filesystem mounted read-only is read with a warning. `necrofs doctor` says in `ready` whether a recovery can start. The free-space search stops at 4096 inferred files and 1 GiB unless `--max-inferred-files` and `--max-inferred-bytes` raise the limits, and says LIMIT REACHED when it does.
+
+SQLite is compiled in, so building needs only Rust and a C compiler. `cargo test --test portable` runs the whole flow on any system with nothing else installed. The full Linux suite, `cargo test`, also needs Python 3.11+, zstd and e2fsprogs. Ordinary tests decompress copies of the committed images and read them without root. [Stage evidence](docs/PROGRESS.md) · [Specification](docs/SPEC.md) · [Testing](docs/TESTING.md) · [Original review in translation](docs/design/necrofs-v0.2-review.md)
+
+Use `necrofs inspect --source copy.img --json` to inspect an unmounted image. For the privileged loop-only safety gate, run `cargo build && scripts/test_loop_safety.sh`. [Command guide](docs/agent/workflow.md)
 
 Use `necrofs inspect --source before.img --live-tree --json` for the current paths, block maps and hashes. Use the journal commands below to recover files from an unmounted image. Choose a new catalog path and a new or empty output directory on the recovery destination.
 

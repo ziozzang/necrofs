@@ -1,7 +1,9 @@
 //! Linux block nodes, read-only device queries, mount and output safety checks.
 mod discovery;
 pub(crate) mod guard;
-use super::ReadOnlyInput;
+pub(crate) mod image_export;
+pub(crate) mod output;
+use super::{Fault, ReadOnlyInput};
 use crate::error::{Error, Result};
 pub(crate) use discovery::devices;
 use std::{
@@ -10,6 +12,12 @@ use std::{
     os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
+
+/// An ioctl request number in the type this C library takes: unsigned long with
+/// glibc, int with musl. The bits are the same either way.
+pub(crate) fn request(code: u32) -> libc::Ioctl {
+    code as libc::Ioctl
+}
 
 /// Decode a kernel major:minor pair or report an invalid field.
 fn device_id(s: &str) -> Result<u64> {
@@ -63,7 +71,7 @@ pub(crate) fn loop_identity(path: &Path, dev: u64) -> Result<Option<LoopBacking>
     let rc = unsafe {
         libc::ioctl(
             file.as_raw_fd(),
-            LOOP_GET_STATUS64.into(),
+            request(LOOP_GET_STATUS64),
             info.as_mut_ptr(),
         )
     };
@@ -90,22 +98,86 @@ pub(crate) fn exclusive_capacity(path: &Path, expected: &Metadata) -> Result<u64
     Ok(file.seek(SeekFrom::End(0))?)
 }
 
-pub(crate) struct Input(File);
+pub(crate) struct Input {
+    file: File,
+    sector: u32,
+    device: bool,
+}
+
 impl ReadOnlyInput for Input {
     type Identity = Metadata;
 
     fn open(path: &Path, expected: &Metadata) -> Result<(Self, u64)> {
+        use std::os::fd::AsRawFd;
         let mut file = open_checked(path, expected, 0)?;
         let length = file.seek(SeekFrom::End(0))?;
-        Ok((Self(file), length))
+        let device = expected.file_type().is_block_device();
+        let mut sector = 512;
+        if device {
+            let mut bytes: libc::c_int = 0;
+            // SAFETY: BLKSSZGET writes one int, the logical sector size, into `bytes`.
+            let rc = unsafe { libc::ioctl(file.as_raw_fd(), libc::BLKSSZGET, &mut bytes) };
+            if rc == 0 && bytes > 0 {
+                sector = bytes as u32;
+            }
+        }
+        // The scan reads front to back in large pieces. Ask for more read-ahead and
+        // do not fail if the kernel declines the hint.
+        // SAFETY: the descriptor is open, and the call only sets an advisory flag.
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL) };
+        Ok((
+            Self {
+                file,
+                sector,
+                device,
+            },
+            length,
+        ))
     }
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
-        self.0.read_exact_at(buf, offset)
+        self.file.read_exact_at(buf, offset)
     }
-}
-
-pub(crate) fn is_media_error(e: &io::Error) -> bool {
-    e.raw_os_error() == Some(libc::EIO)
+    fn sector_size(&self) -> u32 {
+        self.sector
+    }
+    fn fault(&self, error: &io::Error) -> Fault {
+        match error.raw_os_error() {
+            Some(libc::ENODEV | libc::ENXIO | libc::ENOMEDIUM) => Fault::Gone,
+            // An unplugged USB disk also answers EIO at first. The reader asks `present`.
+            Some(libc::EIO) => Fault::Media,
+            _ => Fault::Other,
+        }
+    }
+    fn present(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        // A regular image file is always present.
+        if !self.device {
+            return true;
+        }
+        // The kernel removes a block device's sysfs entry when the device is unplugged.
+        // Where sysfs is not available at all (some containers) only the size is asked.
+        let listed = !Path::new("/sys/dev/block").is_dir()
+            || self.file.metadata().is_ok_and(|meta| {
+                let dev = meta.rdev();
+                Path::new(&format!(
+                    "/sys/dev/block/{}:{}",
+                    libc::major(dev),
+                    libc::minor(dev)
+                ))
+                .exists()
+            });
+        let mut bytes: u64 = 0;
+        // SAFETY: BLKGETSIZE64 writes one u64, the device size in bytes, into `bytes`.
+        let rc = unsafe {
+            libc::ioctl(
+                self.file.as_raw_fd(),
+                request(linux_raw_sys::ioctl::BLKGETSIZE64),
+                &mut bytes,
+            )
+        };
+        // Gone when either sign says so: the entry is removed or the size is no longer reported.
+        listed && rc == 0 && bytes > 0
+    }
 }
 
 #[cfg(test)]
@@ -120,7 +192,7 @@ mod tests {
         fs::write(&path, b"abcd").unwrap();
         let expected = path.metadata().unwrap();
         let (input, length) = Input::open(&path, &expected).unwrap();
-        let fd = input.0.as_raw_fd();
+        let fd = input.file.as_raw_fd();
         let info = fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap();
         let flags = info.lines().find_map(|l| l.strip_prefix("flags:")).unwrap();
         let flags = i32::from_str_radix(flags.trim(), 8).unwrap();

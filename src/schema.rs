@@ -54,13 +54,14 @@ pub(crate) fn get(name: &str) -> Result<Value> {
     let mut schema = match name {
         "inspect" => object(
             json!({"source_kind":{"enum":["ImageFile","BlockDevice","MountedPath"]},
-            "block_size":integer,"block_count":integer,"mounted_rw":{"type":"boolean"},
+            "block_size":integer,"block_count":integer,"mounted":{"type":"boolean"},"mounted_rw":{"type":"boolean"},
             "needs_recovery":{"type":"boolean"},"features":strings,"warnings":strings,
             "bad_ranges":array(object(json!({"offset":integer,"length":integer}),&["offset","length"]))}),
             &[
                 "source_kind",
                 "block_size",
                 "block_count",
+                "mounted",
                 "mounted_rw",
                 "features",
                 "warnings",

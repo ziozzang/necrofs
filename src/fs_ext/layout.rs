@@ -36,6 +36,10 @@ pub(crate) fn le32(b: &[u8], offset: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(field(b, offset)?))
 }
 
+pub(crate) const BLOCK_GROUP_NR: usize = 0x5a;
+pub(crate) const UUID: usize = 0x68;
+pub(crate) const CHECKSUM_SEED: usize = 0x270;
+pub(crate) const BG_CHECKSUM: usize = 0x1e;
 pub(crate) const INODES: usize = 0;
 pub(crate) const INODES_PER_GROUP: usize = 0x28;
 pub(crate) const BG_BLOCK_BITMAP: usize = 0;
@@ -115,3 +119,9 @@ pub(crate) fn be16(b: &[u8], off: usize) -> Result<u16> {
 
 pub(super) const RESERVED_GDT: usize = 0xce;
 pub(super) const BACKUP_GROUPS: usize = 0x24c;
+
+// Superblock identity fields used to locate a filesystem inside a whole disk.
+pub(crate) const STATE: usize = 0x3a;
+pub(crate) const ERRORS: usize = 0x3c;
+pub(crate) const CREATOR_OS: usize = 0x48;
+pub(crate) const VOLUME_NAME: usize = 0x78;

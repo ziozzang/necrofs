@@ -74,6 +74,15 @@ fn series(name: &str) -> Option<(&str, usize, &str)> {
 }
 
 impl DirectoryNames {
+    /// Expose the read counter and collected names for a scan checkpoint.
+    pub(super) fn parts(&self) -> (usize, &BTreeMap<(u64, u64), Vec<Hypothesis>>) {
+        (self.reads, &self.names)
+    }
+
+    pub(super) fn from_parts(reads: usize, names: BTreeMap<(u64, u64), Vec<Hypothesis>>) -> Self {
+        Self { reads, names }
+    }
+
     fn take_read(&mut self) -> bool {
         if self.reads >= MAX_READS {
             return false;

@@ -1,10 +1,13 @@
-use super::platform::{Input, ReadOnlyInput, is_media_error};
+use super::platform::{Fault, Identify, Input, ReadOnlyInput};
 use crate::error::{Error, Result};
 use serde::Serialize;
 use std::{io, path::Path};
 
-const CHUNK: usize = 1024 * 1024;
+/// Largest single read. Callers choose their own size up to this.
+pub(crate) const CHUNK: usize = 8 * 1024 * 1024;
 const SECTOR: usize = 512;
+/// Times one unreadable sector is read again before it is recorded.
+const RETRIES: u32 = 2;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct BadRange {
@@ -12,24 +15,78 @@ pub(crate) struct BadRange {
     pub length: u64,
 }
 
+/// Reads one byte range of the source. Offsets are relative to the range and never leave it.
 pub(crate) struct BlockReader {
     file: Input,
+    /// First byte of the selected region within the opened source. Zero for the whole source.
+    base: u64,
+    /// Size of the whole opened source, whatever part of it is selected.
+    total: u64,
     pub(crate) length: u64,
     pub(crate) bad_ranges: Vec<BadRange>,
 }
 
 impl BlockReader {
+    /// Report whether unreadable sectors reduce trust in everything that was read.
+    pub(crate) fn impaired(&self) -> bool {
+        !self.bad_ranges.is_empty()
+    }
+
     /// Open the previously identified evidence read-only and reject a changed identity.
-    pub(crate) fn open(path: &Path, expected: &<Input as ReadOnlyInput>::Identity) -> Result<Self> {
-        let (file, length) = Input::open(path, expected)?;
+    pub(crate) fn open(path: &Path, expected: &impl Identify) -> Result<Self> {
+        let (file, length) = Input::open(path, expected.identify(path)?.as_ref())?;
         Ok(Self {
             file,
+            base: 0,
+            total: length,
             length,
             bad_ranges: Vec::new(),
         })
     }
 
-    /// Read bounded chunks. Recover readable sectors around EIO and record missing bytes.
+    /// Logical sector size of the opened source in bytes.
+    pub(crate) fn sector_size(&self) -> u32 {
+        self.file.sector_size()
+    }
+
+    /// Size in bytes of the whole opened source, not of the selected part.
+    pub(crate) fn source_length(&self) -> u64 {
+        self.total
+    }
+
+    /// First byte of the current view within the opened source.
+    pub(crate) fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// Restrict every later read to `len` bytes starting at `start` of the current view.
+    ///
+    /// Offsets passed to `read`, and offsets recorded in `bad_ranges`, are then counted
+    /// from `start`. Bytes outside the range are never read. Fails when the range is
+    /// empty or does not lie inside the source.
+    pub(crate) fn narrow(&mut self, start: u64, len: u64) -> Result<()> {
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| Error::Invalid("region end overflows".into()))?;
+        if len == 0 || end > self.length {
+            return Err(Error::Invalid(format!(
+                "region of {len} bytes at byte {start} does not fit in the {}-byte source",
+                self.length
+            )));
+        }
+        // `end` fits in the source, so adding the previous base cannot leave the file.
+        self.base = self
+            .base
+            .checked_add(start)
+            .ok_or_else(|| Error::Invalid("region start overflows".into()))?;
+        self.length = len;
+        Ok(())
+    }
+
+    /// Read bounded chunks. A failed chunk is read again sector by sector, each sector a
+    /// fixed number of times. Bytes that stay unreadable are zero-filled and recorded.
+    /// If the device itself has gone away, nothing is recorded and the read fails with
+    /// `Error::Gone` so the caller stops where it is.
     pub(crate) fn read(&mut self, offset: u64, out: &mut [u8]) -> Result<()> {
         let end = offset
             .checked_add(out.len() as u64)
@@ -38,9 +95,14 @@ impl BlockReader {
             return Err(Error::Invalid("read beyond source length".into()));
         }
         let mut pos = offset;
+        // `end` was checked against the region, and the region against the source.
+        let base = self.base;
+        let file = &self.file;
         for chunk in out.chunks_mut(CHUNK) {
             read_with_fallback(
-                &mut |buf, at| self.file.read_exact_at(buf, at),
+                &mut |buf, at| file.read_exact_at(buf, base + at),
+                &|e| file.fault(e),
+                &|| file.present(),
                 pos,
                 chunk,
                 &mut self.bad_ranges,
@@ -49,55 +111,232 @@ impl BlockReader {
         }
         Ok(())
     }
-}
 
-fn read_with_fallback(
-    read: &mut impl FnMut(&mut [u8], u64) -> io::Result<()>,
-    offset: u64,
-    buf: &mut [u8],
-    bad: &mut Vec<BadRange>,
-) -> io::Result<()> {
-    match read(buf, offset) {
-        Err(e) if is_media_error(&e) => {
-            let mut pos = offset;
-            let mut rest = buf;
-            while !rest.is_empty() {
-                let count = rest.len().min(SECTOR - (pos % SECTOR as u64) as usize);
-                let (sector, next) = rest.split_at_mut(count);
-                match read(sector, pos) {
-                    Err(e) if is_media_error(&e) => {
-                        sector.fill(0);
-                        bad.push(BadRange {
-                            offset: pos,
-                            length: count as u64,
-                        });
-                    }
-                    result => result?,
-                }
-                pos += count as u64;
-                rest = next;
-            }
-            Ok(())
+    /// Read through a shared reference without the bad-sector fallback of `read`.
+    ///
+    /// Used to look at partition tables and signatures, where an unreadable sector
+    /// simply means "nothing recognized here". Fails on a range past the end or on
+    /// any read error, and records nothing. A device that has gone away is reported
+    /// as `Error::Gone`.
+    pub(crate) fn read_shared(&self, offset: u64, out: &mut [u8]) -> Result<()> {
+        let end = offset
+            .checked_add(out.len() as u64)
+            .ok_or_else(|| Error::Invalid("read offset overflow".into()))?;
+        if end > self.length {
+            return Err(Error::Invalid("read beyond source length".into()));
         }
-        result => result,
+        self.file
+            .read_exact_at(out, self.base + offset)
+            .map_err(|e| {
+                if self.file.fault(&e) == Fault::Gone || !self.file.present() {
+                    gone(offset, &e)
+                } else {
+                    e.into()
+                }
+            })
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+fn gone(at: u64, error: &io::Error) -> Error {
+    Error::Gone(format!("read at byte {at} failed: {error}"))
+}
+
+/// Chooses the size of sequential reads from the speed actually observed.
+/// Sizes stay between `MIN` and `MAX`, so memory use is bounded whatever the device does.
+pub(crate) struct Pace {
+    size: usize,
+    /// Bytes per second seen at the current size and at the size below it.
+    current: (u64, u32),
+    below: Option<u64>,
+    settled: bool,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            size: 1 << 20,
+            current: (0, 0),
+            below: None,
+            settled: false,
+        }
+    }
+}
+
+impl Pace {
+    pub(crate) const MIN: usize = 256 << 10;
+    pub(crate) const MAX: usize = 4 << 20;
+    const SAMPLES: u32 = 4;
+
+    /// Size of the next read in bytes.
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Record one read of `bytes` that took `elapsed`. `damaged` reads fall back to small steps.
+    pub(crate) fn observe(&mut self, bytes: usize, elapsed: std::time::Duration, damaged: bool) {
+        if damaged {
+            *self = Self {
+                size: Self::MIN,
+                ..Self::default()
+            };
+            return;
+        }
+        if bytes != self.size || self.settled {
+            return;
+        }
+        let micros = elapsed.as_micros().max(1) as u64;
+        let rate = (bytes as u64).saturating_mul(1_000_000) / micros;
+        self.current = (self.current.0.saturating_add(rate), self.current.1 + 1);
+        if self.current.1 < Self::SAMPLES {
+            return;
+        }
+        let average = self.current.0 / u64::from(Self::SAMPLES);
+        match self.below {
+            // Larger reads were no faster: go back and stay there.
+            Some(below) if average.saturating_mul(100) < below.saturating_mul(105) => {
+                self.size /= 2;
+                self.settled = true;
+            }
+            _ if self.size < Self::MAX => {
+                self.below = Some(average);
+                self.size *= 2;
+            }
+            _ => self.settled = true,
+        }
+        self.current = (0, 0);
+    }
+}
+
+/// A bad sector is zero-filled and recorded. A device that is gone is not: filling the
+/// rest of the disk with zeros would turn an unplugged cable into fake file contents.
+/// `fault` sorts the error code. `present` asks the device itself, because an unplugged
+/// disk can answer with the same code as a bad sector.
+fn read_with_fallback(
+    read: &mut impl FnMut(&mut [u8], u64) -> io::Result<()>,
+    fault: &impl Fn(&io::Error) -> Fault,
+    present: &impl Fn() -> bool,
+    offset: u64,
+    buf: &mut [u8],
+    bad: &mut Vec<BadRange>,
+) -> Result<()> {
+    // Absence wins over whatever the error code says.
+    let judge = |e: &io::Error| match fault(e) {
+        Fault::Gone => Fault::Gone,
+        _ if !present() => Fault::Gone,
+        kind => kind,
+    };
+    let first = match read(buf, offset) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    match judge(&first) {
+        Fault::Gone => return Err(gone(offset, &first)),
+        Fault::Other => return Err(first.into()),
+        Fault::Media => {}
+    }
+    let mut found = Vec::new();
+    let mut pos = offset;
+    let mut rest = buf;
+    while !rest.is_empty() {
+        let count = rest.len().min(SECTOR - (pos % SECTOR as u64) as usize);
+        let (sector, next) = rest.split_at_mut(count);
+        let mut attempts = 0;
+        while let Err(e) = read(sector, pos) {
+            match judge(&e) {
+                // An unplugged device fails every read. Do not call that a bad sector.
+                Fault::Gone => return Err(gone(pos, &e)),
+                Fault::Other => return Err(e.into()),
+                Fault::Media => {}
+            }
+            attempts += 1;
+            if attempts > RETRIES {
+                sector.fill(0);
+                found.push(BadRange {
+                    offset: pos,
+                    length: count as u64,
+                });
+                break;
+            }
+        }
+        pos += count as u64;
+        rest = next;
+    }
+    if !found.is_empty() && !present() {
+        return Err(gone(offset, &first));
+    }
+    // Neighbouring unreadable sectors are one range.
+    for range in found {
+        match bad.last_mut() {
+            Some(last) if last.offset + last.length == range.offset => last.length += range.length,
+            _ => bad.push(range),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failing(kind: Fault) -> impl Fn(&io::Error) -> Fault {
+        move |_| kind
+    }
+
     #[test]
-    fn isolates_unaligned_bad_sector_without_losing_neighbors() -> io::Result<()> {
+    fn narrowed_reads_stay_inside_the_selected_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disk.img");
+        let mut bytes = vec![b'x'; 4096];
+        bytes[1024..3072].fill(b'p');
+        std::fs::write(&path, &bytes).unwrap();
+        let meta = path.metadata().unwrap();
+        let open = |start, len: Option<u64>| -> Result<BlockReader> {
+            let mut reader = BlockReader::open(&path, &meta)?;
+            let len = len.unwrap_or(reader.length.saturating_sub(start));
+            reader.narrow(start, len)?;
+            Ok(reader)
+        };
+        let mut reader = open(1024, Some(2048)).unwrap();
+        assert_eq!((reader.base(), reader.length), (1024, 2048));
+        let mut all = vec![0; 2048];
+        reader.read(0, &mut all).unwrap();
+        assert!(all.iter().all(|b| *b == b'p'));
+        // One byte past the range is refused even though the disk continues.
+        let mut one = [0];
+        assert!(reader.read(2048, &mut one).is_err());
+        assert!(reader.read(2047, &mut [0; 2]).is_err());
+        assert!(reader.read(u64::MAX, &mut one).is_err());
+        assert!(reader.read_shared(2048, &mut one).is_err());
+        // Narrowing again counts from the current view and can only shrink it.
+        reader.narrow(1024, 1024).unwrap();
+        assert_eq!((reader.base(), reader.length), (2048, 1024));
+        assert!(reader.narrow(0, 1025).is_err());
+        assert_eq!(open(1024, None).unwrap().length, 3072);
+        for (start, len) in [
+            (4096, None),
+            (0, Some(0)),
+            (1024, Some(3073)),
+            (5000, Some(1)),
+            (u64::MAX, Some(2)),
+        ] {
+            assert!(open(start, len).is_err(), "{start} {len:?}");
+        }
+    }
+
+    #[test]
+    fn isolates_unaligned_bad_sector_without_losing_neighbors() -> Result<()> {
         let mut buf = [0; 1024];
         let mut bad = Vec::new();
         read_with_fallback(
             &mut |bytes, off| {
                 if off < 1024 && off + bytes.len() as u64 > 512 {
-                    return Err(io::Error::from_raw_os_error(libc::EIO));
+                    return Err(io::Error::other("bad sector"));
                 }
                 bytes.fill(7);
                 Ok(())
             },
+            &failing(Fault::Media),
+            &|| true,
             128,
             &mut buf,
             &mut bad,
@@ -107,5 +346,182 @@ mod tests {
         assert!(buf[896..].iter().all(|b| *b == 7));
         assert_eq!((bad.len(), bad[0].offset, bad[0].length), (1, 512, 512));
         Ok(())
+    }
+
+    #[test]
+    fn an_unplugged_device_stops_the_read_instead_of_becoming_zeros() {
+        let mut buf = [9u8; 2048];
+        let mut bad = Vec::new();
+        let result = read_with_fallback(
+            &mut |_, _| Err(io::Error::other("no such device")),
+            &failing(Fault::Gone),
+            &|| true,
+            0,
+            &mut buf,
+            &mut bad,
+        );
+        assert!(matches!(result, Err(Error::Gone(_))));
+        assert!(bad.is_empty());
+        // Looks like a bad sector on the large read, turns out to be gone on the retry.
+        let seen = std::cell::Cell::new(0);
+        let mut buf = [9u8; 2048];
+        let mut bad = Vec::new();
+        let result = read_with_fallback(
+            &mut |_, _| Err(io::Error::other("i/o error")),
+            &|_| {
+                seen.set(seen.get() + 1);
+                if seen.get() == 1 {
+                    Fault::Media
+                } else {
+                    Fault::Gone
+                }
+            },
+            &|| true,
+            0,
+            &mut buf,
+            &mut bad,
+        );
+        assert!(matches!(result, Err(Error::Gone(_))));
+        assert!(bad.is_empty(), "nothing may be recorded as a bad sector");
+        // Any other error is passed on unchanged and nothing is zero-filled.
+        let mut buf = [9u8; 16];
+        let result = read_with_fallback(
+            &mut |_, _| Err(io::Error::other("denied")),
+            &failing(Fault::Other),
+            &|| true,
+            0,
+            &mut buf,
+            &mut bad,
+        );
+        assert!(matches!(result, Err(Error::Io(_))));
+        assert_eq!(buf, [9u8; 16]);
+        // The error code says "other", but the device no longer answers: it is gone.
+        let result = read_with_fallback(
+            &mut |_, _| Err(io::Error::other("denied")),
+            &failing(Fault::Other),
+            &|| false,
+            0,
+            &mut buf,
+            &mut bad,
+        );
+        assert!(matches!(result, Err(Error::Gone(_))));
+    }
+
+    /// A device that fails, recovers, stalls or disappears on request. Its error code
+    /// always looks like a bad sector, so only asking the device tells the two apart.
+    struct Flaky {
+        bad: std::ops::Range<u64>,
+        heals_after: u32,
+        gone_after: Option<u32>,
+        calls: std::cell::Cell<u32>,
+        failures: std::cell::Cell<u32>,
+        delay: std::time::Duration,
+    }
+
+    impl Flaky {
+        fn read(&self, bytes: &mut [u8], off: u64) -> io::Result<()> {
+            self.calls.set(self.calls.get() + 1);
+            std::thread::sleep(self.delay);
+            if self.gone() {
+                return Err(io::Error::other("i/o error"));
+            }
+            if off < self.bad.end && off + bytes.len() as u64 > self.bad.start {
+                self.failures.set(self.failures.get() + 1);
+                if self.failures.get() <= self.heals_after {
+                    return Err(io::Error::other("i/o error"));
+                }
+            }
+            bytes.fill(9);
+            Ok(())
+        }
+        fn gone(&self) -> bool {
+            self.gone_after.is_some_and(|n| self.calls.get() > n)
+        }
+        fn run(&self, len: usize) -> (Result<()>, Vec<u8>, Vec<BadRange>) {
+            let mut buf = vec![1; len];
+            let mut bad = Vec::new();
+            let result = read_with_fallback(
+                &mut |bytes, off| self.read(bytes, off),
+                &failing(Fault::Media),
+                &|| !self.gone(),
+                0,
+                &mut buf,
+                &mut bad,
+            );
+            (result, buf, bad)
+        }
+    }
+
+    fn device(bad: std::ops::Range<u64>, heals_after: u32, gone_after: Option<u32>) -> Flaky {
+        Flaky {
+            bad,
+            heals_after,
+            gone_after,
+            calls: Default::default(),
+            failures: Default::default(),
+            delay: std::time::Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn retries_a_bounded_number_of_times_and_merges_what_stays_unreadable() {
+        // Two neighbouring sectors never read: one merged range, each tried RETRIES + 1 times.
+        let dead = device(1024..2048, u32::MAX, None);
+        let (result, buf, bad) = dead.run(4096);
+        result.unwrap();
+        assert_eq!(bad.len(), 1);
+        assert_eq!((bad[0].offset, bad[0].length), (1024, 1024));
+        assert!(buf[..1024].iter().all(|b| *b == 9) && buf[1024..2048].iter().all(|b| *b == 0));
+        assert!(buf[2048..].iter().all(|b| *b == 9));
+        assert_eq!(dead.calls.get(), 1 + 6 + 2 * (RETRIES + 1));
+        // A sector that reads on the second try is not recorded at all.
+        let weak = device(512..1024, 2, None);
+        let (result, buf, bad) = weak.run(2048);
+        result.unwrap();
+        assert!(bad.is_empty() && buf.iter().all(|b| *b == 9));
+        // A slow device changes nothing but the time taken.
+        let mut slow = device(0..0, 0, None);
+        slow.delay = std::time::Duration::from_millis(20);
+        let (result, buf, bad) = slow.run(1024);
+        result.unwrap();
+        assert!(bad.is_empty() && buf.iter().all(|b| *b == 9));
+    }
+
+    #[test]
+    fn an_unplugged_device_stops_the_read_and_is_not_a_bad_sector() {
+        // The device disappears before, during and at the end of the sector-by-sector pass.
+        for gone_after in [0, 1, 3, 6] {
+            let unplugged = device(512..1024, u32::MAX, Some(gone_after));
+            let (result, _, bad) = unplugged.run(2048);
+            let error = result.unwrap_err();
+            assert_eq!(error.key(), "SOURCE_GONE", "{gone_after}");
+            assert_eq!(error.code(), 23);
+            assert!(bad.is_empty(), "{gone_after}: {bad:?}");
+            assert!(error.to_string().contains("Reconnect the same disk"));
+        }
+    }
+
+    #[test]
+    fn read_size_follows_the_measured_speed_within_its_limits() {
+        let ms = std::time::Duration::from_millis;
+        let mut pace = Pace::default();
+        assert_eq!(pace.size(), 1 << 20);
+        // Twice the bytes in less than twice the time: keep growing up to the limit.
+        for _ in 0..40 {
+            let size = pace.size();
+            pace.observe(size, ms(10), false);
+        }
+        assert_eq!(pace.size(), Pace::MAX);
+        // A bad sector drops to the smallest read; clean reads grow back.
+        pace.observe(Pace::MAX, ms(500), true);
+        assert_eq!(pace.size(), Pace::MIN);
+        // A device that gets no faster with larger reads settles instead of growing.
+        let mut flat = Pace::default();
+        for _ in 0..40 {
+            let size = flat.size();
+            flat.observe(size, ms(if size > 1 << 20 { 400 } else { 10 }), false);
+        }
+        assert_eq!(flat.size(), 1 << 20);
+        assert!((Pace::MIN..=Pace::MAX).contains(&flat.size()));
     }
 }

@@ -26,5 +26,6 @@ Examples
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage
   20 Unsafe output or capacity   22 Writable source or safety override
+  23 Source device disconnected during a read
 
 See necrofs agent-guide outputs.

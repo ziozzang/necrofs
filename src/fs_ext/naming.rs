@@ -77,6 +77,115 @@ pub(crate) struct Clues {
     copies: BTreeMap<String, Vec<Hypothesis>>,
 }
 
+/// A hypothesis with the field that the catalog format leaves out.
+type SavedHypothesis = (String, u8, u32, String, bool);
+
+fn save_hypotheses(list: &[Hypothesis]) -> Vec<SavedHypothesis> {
+    list.iter()
+        .map(|h| {
+            (
+                h.name.clone(),
+                h.tier,
+                h.weight.to_bits(),
+                h.source.clone(),
+                h.identifies_content,
+            )
+        })
+        .collect()
+}
+
+fn load_hypotheses(list: Vec<SavedHypothesis>) -> Vec<Hypothesis> {
+    list.into_iter()
+        .map(
+            |(name, tier, weight, source, identifies_content)| Hypothesis {
+                name,
+                tier,
+                weight: f32::from_bits(weight),
+                source,
+                identifies_content,
+            },
+        )
+        .collect()
+}
+
+type DirectoryKey = (u32, Option<u32>);
+
+#[derive(Serialize, Deserialize)]
+struct SavedClues {
+    reads: usize,
+    names: Vec<((u64, u64), Vec<SavedHypothesis>)>,
+    trace_files: usize,
+    trace_bytes: u64,
+    directory_entry_count: usize,
+    copy_count: usize,
+    directory_entries: Vec<(DirectoryKey, Vec<(String, String)>)>,
+    references: Vec<(u8, String, String)>,
+    edges: Vec<(String, String, String)>,
+    copies: Vec<(String, Vec<SavedHypothesis>)>,
+}
+
+impl Clues {
+    /// Capture every clue and budget counter for a scan checkpoint.
+    pub(super) fn snapshot(&self) -> serde_json::Value {
+        let (reads, names) = self.directory_names.parts();
+        let saved = SavedClues {
+            reads,
+            names: names
+                .iter()
+                .map(|(key, list)| (*key, save_hypotheses(list)))
+                .collect(),
+            trace_files: self.trace_files,
+            trace_bytes: self.trace_bytes,
+            directory_entry_count: self.directory_entry_count,
+            copy_count: self.copy_count,
+            directory_entries: self
+                .directory_entries
+                .iter()
+                .map(|(key, names)| (*key, names.clone().into_iter().collect()))
+                .collect(),
+            references: self.references.iter().cloned().collect(),
+            edges: self.edges.iter().cloned().collect(),
+            copies: self
+                .copies
+                .iter()
+                .map(|(hash, list)| (hash.clone(), save_hypotheses(list)))
+                .collect(),
+        };
+        serde_json::to_value(saved).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// Rebuild the clues captured by `snapshot`. Fails on a state from another format.
+    pub(super) fn restore(value: serde_json::Value) -> Result<Self> {
+        let saved: SavedClues = serde_json::from_value(value)?;
+        Ok(Self {
+            directory_names: super::directory_names::DirectoryNames::from_parts(
+                saved.reads,
+                saved
+                    .names
+                    .into_iter()
+                    .map(|(key, list)| (key, load_hypotheses(list)))
+                    .collect(),
+            ),
+            trace_files: saved.trace_files,
+            trace_bytes: saved.trace_bytes,
+            directory_entry_count: saved.directory_entry_count,
+            copy_count: saved.copy_count,
+            directory_entries: saved
+                .directory_entries
+                .into_iter()
+                .map(|(key, names)| (key, names.into_iter().collect()))
+                .collect(),
+            references: saved.references.into_iter().collect(),
+            edges: saved.edges.into_iter().collect(),
+            copies: saved
+                .copies
+                .into_iter()
+                .map(|(hash, list)| (hash, load_hypotheses(list)))
+                .collect(),
+        })
+    }
+}
+
 fn basename(s: &str) -> Option<&str> {
     let name = s.rsplit('/').next()?;
     (name.len() <= 255
@@ -660,7 +769,9 @@ mod tests {
         let mut reader =
             crate::safety::reader::BlockReader::open(&image, &image.metadata().unwrap()).unwrap();
         let fs = super::super::superblock::Superblock::read(&mut reader).unwrap();
-        let mut history = super::super::history::read(&mut reader, &fs).unwrap();
+        let mut history =
+            super::super::history::read(&mut reader, &fs, &crate::progress::Progress::new(false))
+                .unwrap();
         let mut event = history
             .events
             .drain(..)

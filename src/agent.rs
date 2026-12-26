@@ -1,16 +1,18 @@
 //! Noninteractive reports, embedded guides and read-only workflow planning.
 use crate::{
+    disk::Selection,
     error::{Error, Result},
     export,
     fs_ext::superblock::Superblock,
-    safety::{guard::Source, reader::BlockReader},
+    safety::{
+        guard::Source,
+        platform::{image_export, output},
+    },
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    ffi::CString,
     io::{self, Write},
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -35,7 +37,7 @@ const MANUAL: &[(&str, &str, &str)] = manual!(
 
 const PROHIBITIONS: [&str; 2] = [
     "Do not write to the source volume.",
-    "Do not mount the source read-write.",
+    "Do not mount the source. If it is already mounted, never make it writable.",
 ];
 #[derive(Clone, Copy)]
 pub(crate) struct Output {
@@ -49,14 +51,6 @@ impl Output {
             crate::json(
                 &json!({"event":"start","command":self.command,"schema":1,"version":env!("CARGO_PKG_VERSION")}),
             )?;
-        }
-        Ok(())
-    }
-
-    /// Report a completed work unit using an exact counter from this run.
-    pub(crate) fn progress(self, phase: &str, done: u64, total: u64) -> Result<()> {
-        if self.agent {
-            crate::json(&json!({"event":"progress","phase":phase,"done":done,"total":total}))?;
         }
         Ok(())
     }
@@ -98,9 +92,12 @@ impl Output {
             ),
             _ => ("workflow", "Review the recovery workflow."),
         };
+        // A report can name the concrete next command. The guide always follows it.
+        let mut actions = data["next_actions"].as_array().cloned().unwrap_or_default();
+        actions.push(json!({"why":why,"command":format!("necrofs agent-guide {topic}")}));
         crate::json(
             &json!({"event":"result","schema":1,"ok":true,"exit_code":0,"summary":data,
-            "next_actions":[{"why":why,"command":format!("necrofs agent-guide {topic}")}],"do_not":PROHIBITIONS}),
+            "next_actions":actions,"do_not":PROHIBITIONS}),
         )
     }
 
@@ -138,11 +135,7 @@ pub(crate) fn guide(topic: Option<&str>, all: bool, ko: bool) -> Result<String> 
     let index = if topic.is_none() {
         format!(
             "{}\n\n{}\n\n",
-            if ko {
-                "# 복구 안내"
-            } else {
-                "# Recovery guide"
-            },
+            title(if ko { "ko" } else { "en" }),
             MANUAL
                 .iter()
                 .map(|item| item.0)
@@ -153,6 +146,25 @@ pub(crate) fn guide(topic: Option<&str>, all: bool, ko: bool) -> Result<String> 
         String::new()
     };
     Ok(index + &sections.join("\n\n"))
+}
+
+/// Title of the manual in each language. The text of an added language lives in the
+/// documents, never in the code.
+const TITLES: &str = include_str!("../docs/agent/titles.tsv");
+
+fn title(language: &str) -> String {
+    let find = |language: &str| {
+        TITLES
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(key, _)| *key == language)
+            .map(|(_, title)| title)
+    };
+    // A language without a title falls back to English.
+    format!(
+        "# {}",
+        find(language).or(find("en")).unwrap_or("Recovery guide")
+    )
 }
 
 const WARNINGS: &str = include_str!("../docs/agent/warnings.tsv");
@@ -178,24 +190,27 @@ pub(crate) fn explanation(key: &str) -> Option<&'static str> {
         })
 }
 
+/// Quote one argument for display in a POSIX shell command line.
+pub(crate) fn quoted(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\"'\"'"))
+    }
+}
+
 // Paths are opaque argument values. Quote the display string for POSIX shells and
 // provide argv separately so automation never needs a shell.
-fn step(id: &str, args: Vec<&str>, purpose: &str, reads: &[&str], writes: &[&str]) -> Value {
-    let argv: Vec<&str> = ["necrofs", "--agent", id].into_iter().chain(args).collect();
-    let command = argv
-        .iter()
-        .map(|s| {
-            if !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
-            {
-                s.to_string()
-            } else {
-                format!("'{}'", s.replace('\'', "'\"'\"'"))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+fn step(id: &str, args: Vec<String>, purpose: &str, reads: &[&str], writes: &[&str]) -> Value {
+    let argv: Vec<String> = ["necrofs", "--agent", id]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(args)
+        .collect();
+    let command = argv.iter().map(|s| quoted(s)).collect::<Vec<_>>().join(" ");
     json!({"id":id,"command":command,"argv":argv,"purpose":purpose,"reads":reads,"writes":writes,
         "expected_exit_codes":[0],"on_failure":"Stop. Read error.remedy and resolve the cause before continuing."})
 }
@@ -205,12 +220,9 @@ fn path_text(p: &Path) -> Result<&str> {
         .ok_or_else(|| Error::Invalid("this JSON report requires UTF-8 path arguments".into()))
 }
 
-pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
-    let src = Source::resolve(source)?;
-    if src.mounted_rw {
-        return Err(Error::Live);
-    }
-    let mut reader = BlockReader::open(&src.path, &src.metadata)?;
+pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> Result<Value> {
+    let (src, mut reader) = region.open(source)?;
+    src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let target = std::path::absolute(target.unwrap_or(Path::new("recovered")))?;
     src.assert_not_on_source(&target)?;
@@ -226,21 +238,34 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     let s = path_text(&src.path)?;
     let t = path_text(&target)?;
     let c = path_text(&db)?;
+    // Every later step must read the same part of the disk. The choice comes last in
+    // each argument list, after the step's own options.
+    let chosen = region.args();
+    let from = |tail: &[&str]| -> Vec<String> {
+        ["--source", s]
+            .into_iter()
+            .chain(tail.iter().copied())
+            .chain(chosen.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect()
+    };
+    let attached = src.warnings();
     let mut warnings = fs.warnings();
+    warnings.extend(attached.iter().map(String::as_str));
     if !reader.bad_ranges.is_empty() {
         warnings.push("BAD_RANGES");
     }
     let mut steps = vec![
         step(
             "doctor",
-            vec!["--source", s, "--target", t],
+            from(&["--target", t]),
             "Check access and available storage.",
             &[s],
             &[],
         ),
         step(
             "inspect",
-            vec!["--source", s],
+            from(&[]),
             "Review filesystem geometry and risks.",
             &[s],
             &[],
@@ -249,7 +274,7 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     if fs.needs_recovery {
         steps.push(step(
             "journal",
-            vec!["--source", s],
+            from(&[]),
             "Review committed metadata before virtual replay.",
             &[s],
             &[],
@@ -261,44 +286,60 @@ pub(crate) fn plan(source: &Path, target: Option<&Path>) -> Result<Value> {
     steps.extend([
         step(
             "scan",
-            vec!["--source", s, "--catalog", c],
+            from(&["--catalog", c]),
             "Index candidates and journal evidence.",
             &scan_reads,
             &scan_writes,
         ),
         step(
             "timeline",
-            vec!["--source", s],
+            from(&[]),
             "Inspect deletion times and paths.",
             &[s],
             &[],
         ),
         step(
             "filter",
-            vec!["--source", s, "--catalog", c],
+            from(&["--catalog", c]),
             "Review candidates before export.",
             &[s, c],
             &[],
         ),
         step(
             "dump",
-            vec!["--source", s, "--catalog", c, "--target", t],
+            from(&["--catalog", c, "--target", t]),
             "Recover files and check output hashes.",
             &[s, c],
             &[t],
         ),
     ]);
-    Ok(json!({"schema":1,"warnings":warnings,"needs_recovery":fs.needs_recovery,"steps":steps}))
+    Ok(
+        json!({"schema":1,"warnings":warnings,"needs_recovery":fs.needs_recovery,"source_state":src.state(),"steps":steps}),
+    )
 }
 
-fn access(path: &Path, mode: i32) -> Result<bool> {
-    let c = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| Error::Invalid("invalid pathname".into()))?;
-    // SAFETY: the C string is NUL-terminated and lives through the access check.
-    Ok(unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), mode, libc::AT_EACCESS) } == 0)
+/// Diagnose a source and a target without creating anything. Fails for a source that
+/// cannot be resolved and for an unsafe target. A source that is in use is not a
+/// failure here: the report says `ready: false` and why.
+pub(crate) fn doctor(
+    source: Option<&Path>,
+    region: &Selection,
+    target: Option<&Path>,
+) -> Result<Value> {
+    // A chosen region is judged on its own. Without one, the whole source is.
+    let resolved = source
+        .map(|path| {
+            if region.is_set() {
+                region.open(path).map(|(source, _)| source)
+            } else {
+                Source::resolve(path)
+            }
+        })
+        .transpose()?;
+    diagnose(source.zip(resolved.as_ref()), target)
 }
 
-pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Value> {
+fn diagnose(source: Option<(&Path, &Source)>, target: Option<&Path>) -> Result<Value> {
     let explicit = target.is_some();
     let target = std::path::absolute(target.unwrap_or(Path::new(".")))?;
     let parent = if explicit {
@@ -314,39 +355,127 @@ pub(crate) fn doctor(source: Option<&Path>, target: Option<&Path>) -> Result<Val
     } else {
         target.as_path()
     };
-    let source_report = if let Some(path) = source {
-        let src = Source::resolve(path)?;
-        src.assert_not_on_source(&target)?;
-        src.guard_staging_parent(parent)?;
-        json!({"path":path_text(path)?,"kind":src.kind,"mounted_rw":src.mounted_rw,
-            "readable":access(&src.path,libc::R_OK)?})
+    let mut warnings = Vec::new();
+    // Doctor diagnoses to the end. What stands in the way of a recovery is reported as
+    // `ready: false` with the reasons, and the command still exits 0.
+    let mut not_ready = Vec::new();
+    let source_report = if let Some((path, src)) = source {
+        // A destination the user named and that is unsafe is an error. The working
+        // directory is only a default: say that it will not do and go on diagnosing.
+        let safe = src
+            .assert_not_on_source(&target)
+            .and_then(|()| src.guard_staging_parent(parent));
+        match safe {
+            Err(Error::Output(_)) if !explicit => not_ready.push(format!(
+                "recovered files cannot be written to {}: it is on the source's storage. Name a folder on another disk with --target.",
+                target.display()
+            )),
+            other => other?,
+        }
+        // The same decision as every reading command, reported instead of ending the run.
+        let access = match src.access() {
+            Ok(access) => {
+                warnings = src.warnings();
+                access.as_str()
+            }
+            Err(Error::Live(why)) => {
+                warnings.push("LIVE_SOURCE".to_string());
+                not_ready.push(why);
+                "refused"
+            }
+            Err(e) => return Err(e),
+        };
+        let readable = output::can_read(&src.path)?;
+        if !readable {
+            not_ready.push(format!(
+                "the source {} cannot be opened for reading with the rights of this process. Reading a disk device needs administrator rights.",
+                src.path.display()
+            ));
+        }
+        json!({"path":path_text(path)?,"kind":src.kind,"mounted":src.mounted(),"mounted_rw":src.mounted_rw,
+            "access":access,"state":src.state(),"readable":readable})
     } else {
         Value::Null
     };
     if explicit {
         export::check_file_destination(&target, crate::cli::TargetKind::Directory)?;
     }
-    let mut tools = serde_json::Map::new();
-    for name in ["mke2fs", "debugfs"] {
-        let path = Path::new("/usr/sbin").join(name);
-        let found = path.is_file() && access(&path, libc::X_OK)?;
-        tools.insert(name.into(), json!(found));
+    let target_writable = output::can_write_dir(parent)?;
+    if !target_writable {
+        not_ready.push(format!(
+            "this process cannot create files in {}",
+            parent.display()
+        ));
     }
-    let warnings = if source_report["mounted_rw"] == true {
-        vec!["LIVE_SOURCE"]
-    } else {
-        Vec::new()
-    };
-    Ok(
-        json!({"source":source_report,"target":path_text(&target)?,"target_available_bytes":export::available_bytes(parent)?,
-        "target_writable":access(parent,libc::W_OK|libc::X_OK)?,"disk_export_tools":tools,"warnings":warnings}),
-    )
+    Ok(json!({"ready":not_ready.is_empty(),"not_ready":not_ready,
+        "source":source_report,"target":path_text(&target)?,"target_available_bytes":export::available_bytes(parent)?,
+        "target_writable":target_writable,"disk_export_tools":image_export::tools()?,"warnings":warnings}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
+
+    /// The mount state is fabricated as a Linux mount table and sysfs tree.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn doctor_reports_a_source_in_use_as_not_ready_and_still_succeeds() {
+        use crate::safety::guard::Probe;
+        use std::{cell::RefCell, fs, os::unix::ffi::OsStrExt, os::unix::fs::symlink, rc::Rc};
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("disk.img");
+        fs::write(&image, [0u8; 4096]).unwrap();
+        // A made-up host on which the image is attached to loop device 7:1.
+        let host = tempfile::tempdir().unwrap();
+        let node = host.path().join("class/block/loop1");
+        for part in ["holders", "slaves", "loop"] {
+            fs::create_dir_all(node.join(part)).unwrap();
+        }
+        fs::write(node.join("dev"), "7:1").unwrap();
+        fs::write(node.join("loop/backing_file"), image.as_os_str().as_bytes()).unwrap();
+        fs::write(node.join("loop/offset"), "0").unwrap();
+        fs::write(node.join("loop/sizelimit"), "0").unwrap();
+        fs::create_dir_all(host.path().join("dev/block")).unwrap();
+        symlink(&node, host.path().join("dev/block/7:1")).unwrap();
+        let report = |mounts: &str| {
+            let table = Rc::new(RefCell::new(mounts.as_bytes().to_vec()));
+            let source = Source::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
+            diagnose(Some((&image, &source)), Some(&dir.path().join("out"))).unwrap()
+        };
+        // Mounted read-write: the diagnosis finishes, says no, and says why and what to do.
+        let busy = report("30 1 7:1 / /mnt/evidence rw - ext4 /dev/loop1 rw\n");
+        assert_eq!(busy["ready"], false);
+        assert_eq!(busy["source"]["access"], "refused");
+        assert_eq!(busy["source"]["mounted_rw"], true);
+        let why = busy["not_ready"][0].as_str().unwrap();
+        assert!(
+            why.contains("/mnt/evidence") && why.contains("mounted read-write"),
+            "{why}"
+        );
+        assert!(why.contains("umount /mnt/evidence"), "{why}");
+        assert_eq!(busy["warnings"], json!(["LIVE_SOURCE"]));
+        // The rest of the diagnosis is still there.
+        assert_eq!(busy["target_writable"], true);
+        assert!(busy["target_available_bytes"].as_u64().unwrap() > 0);
+        // Unmounted, and mounted read-only: ready.
+        let free = report("");
+        assert_eq!(
+            (&free["ready"], &free["source"]["access"]),
+            (&json!(true), &json!("unmounted"))
+        );
+        assert_eq!(free["not_ready"], json!([]));
+        let read_only = report("30 1 7:1 / /mnt/evidence ro - ext4 /dev/loop1 ro\n");
+        assert_eq!(read_only["ready"], true);
+        assert_eq!(read_only["source"]["access"], "read_only_mount");
+        assert_eq!(read_only["warnings"], json!(["READ_ONLY_MOUNT"]));
+        // Without a source only the target is diagnosed.
+        let alone = diagnose(None, Some(&dir.path().join("out"))).unwrap();
+        assert_eq!(
+            (&alone["ready"], &alone["source"]),
+            (&json!(true), &Value::Null)
+        );
+    }
 
     #[test]
     fn every_manual_command_parses_in_both_languages() {
@@ -421,6 +550,45 @@ mod tests {
             "EXTENT_TREE_INCOMPLETE",
             "UNREADABLE_NAME_TRACE",
             "SCAN_WARNING",
+            "23",
+            "SOURCE_GONE",
+            "REGION_REQUIRED",
+            "GPT_PRIMARY_DAMAGED",
+            "GPT_BACKUP_DAMAGED",
+            "GPT_COPIES_DIFFER",
+            "GPT_WITHOUT_PROTECTIVE_MBR",
+            "PARTITION_TABLE_DAMAGED",
+            "PARTITION_OUT_OF_RANGE",
+            "PARTITION_TRUNCATED",
+            "PARTITION_OVERLAP",
+            "EXTENDED_CHAIN_DAMAGED",
+            "SECTOR_SIZE_ASSUMED",
+            "WHOLE_DISK_SIGNATURE",
+            "SUPERBLOCK_UNCONFIRMED",
+            "PRIMARY_SUPERBLOCK_MISSING",
+            "SEARCH_LIMITED",
+            "SEARCH_READ_ERRORS",
+            "CONTAINER_NOT_READABLE",
+            "output_changes",
+            "same_disk",
+            "READ_ONLY_MOUNT",
+            "SAME_DISK_IN_USE",
+            "SAME_DISK_OUTPUT",
+            "BACKUP_SUPERBLOCK",
+            "BACKUP_GROUP_DESCRIPTOR",
+            "GROUP_DESCRIPTOR_CHECKSUM",
+            "quick",
+            "not_examined",
+            "offset",
+            "partition",
+            "scan_progress",
+            "FREE_SPACE_LIMIT_REACHED",
+            "ready",
+            "not_ready",
+            "limits_reached",
+            "max_inferred_files",
+            "uses",
+            "disk_offline",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

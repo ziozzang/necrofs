@@ -1,142 +1,739 @@
+use crate::progress::Progress;
 use crate::{
-    catalog::{self, Snapshot},
+    catalog::{self, Coverage, Region, Resume, Snapshot},
     cli::{Dump, Scan, TargetKind},
     error::{Error, Result},
-    export::{self, Destination, ExpectedFile},
+    export::{self, Destination, ExpectedFile, names},
     fs_ext::{
-        history,
+        Boundary, Earlier, Effort, QuietBlocks, SweepState, history,
         recovery::{Candidate, Recovery},
         superblock::Superblock,
     },
-    safety::{guard::Source, reader::BlockReader},
+    safety::{
+        access::Access,
+        guard::Source,
+        platform::identity::{self, Sameness},
+        reader::{BlockReader, Pace},
+    },
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
-    ffi::OsString,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, FileTimes},
     io::{self, Write},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::PermissionsExt,
-    },
     path::{Path, PathBuf},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
-struct Evidence {
-    source: Source,
-    reader: BlockReader,
-    fs: Superblock,
+/// Notices a source that changes while it is read: its mount state, its identity and
+/// the raw bytes of the primary superblock, which every read-write mount updates.
+pub(crate) struct Sentinel<'a> {
+    source: &'a Source,
+    superblock: Vec<u8>,
 }
+
+impl<'a> Sentinel<'a> {
+    /// Remember the source as it is before the first read phase.
+    pub(crate) fn new(source: &'a Source, reader: &mut BlockReader) -> Result<Self> {
+        let mut superblock = vec![0; 1024];
+        reader.read(1024, &mut superblock)?;
+        Ok(Self { source, superblock })
+    }
+
+    /// Fail when the source no longer is what the first look showed. Call between read
+    /// phases and before reporting. The caller discards its results on failure.
+    pub(crate) fn check(&self, reader: &mut BlockReader) -> Result<()> {
+        self.verify(|out| reader.read(1024, out))
+    }
+
+    fn verify(&self, read: impl FnOnce(&mut [u8]) -> Result<()>) -> Result<()> {
+        self.source.recheck()?;
+        let mut now = vec![0; 1024];
+        read(&mut now)?;
+        if now != self.superblock {
+            return Err(Error::Invalid(
+                "source changed while it was being read: the superblock is different. The results were discarded."
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Seconds between scan checkpoints. Group boundaries inside the interval are skipped.
+const CHECKPOINT_SECONDS: u64 = 2;
+
+/// How a full scan may use its progress file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// In-memory scan (filter, dry run): nothing is written and nothing is continued.
+    Nothing,
+    /// Write checkpoints at most every few seconds and continue an interrupted scan.
+    Progress,
+    /// Tests: checkpoint at every block group and stop after this many of them.
+    #[cfg(test)]
+    StopAfter(u64),
+}
+
+pub(crate) struct Evidence {
+    pub(crate) source: Source,
+    pub(crate) reader: BlockReader,
+    pub(crate) fs: Superblock,
+    access: Access,
+}
+
+/// Chunks the reading thread may hold ahead of the hashing thread.
+const READ_AHEAD: usize = 4;
+
+/// Hash the selected bytes front to back. One thread reads ahead in large sequential reads
+/// whose size follows the measured speed; this thread hashes. At most `READ_AHEAD` + 2
+/// chunks of `Pace::MAX` bytes exist at a time. The digest does not depend on the chunking.
+fn digest(
+    reader: &mut BlockReader,
+    progress: &Progress,
+    mut quiet: Option<&mut QuietBlocks>,
+) -> Result<String> {
+    let total = reader.length;
+    let mut hash = Sha256::new();
+    let mut phase = progress.phase("source_hash_bytes", "Hashing source bytes", total)?;
+    let (ready, queue) = std::sync::mpsc::sync_channel::<Result<(Vec<u8>, usize)>>(READ_AHEAD);
+    // Hashed buffers go back to the reading thread, so the pass allocates only a few.
+    let (recycle, spare) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::scope(|scope| -> Result<()> {
+        scope.spawn(move || {
+            let mut pace = Pace::default();
+            let mut pos = 0;
+            while pos < total {
+                let n = (total - pos).min(pace.size() as u64) as usize;
+                let mut chunk = spare.try_recv().unwrap_or_default();
+                chunk.resize(n, 0);
+                let started = Instant::now();
+                let unreadable = reader.bad_ranges.len();
+                let result = reader.read(pos, &mut chunk);
+                pace.observe(n, started.elapsed(), reader.bad_ranges.len() != unreadable);
+                pos += n as u64;
+                let failed = result.is_err();
+                // The hashing side hung up (an error or a cancelled run), or the read failed.
+                let unreadable = reader.bad_ranges.len();
+                if ready.send(result.map(|()| (chunk, unreadable))).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let mut done = 0;
+        for chunk in queue {
+            let (chunk, unreadable) = chunk?;
+            progress.unreadable(unreadable);
+            hash.update(&chunk);
+            if let Some(quiet) = quiet.as_deref_mut() {
+                quiet.feed(&chunk);
+            }
+            done += chunk.len() as u64;
+            let _ = recycle.send(chunk); // The reader may already have finished.
+            phase.set(done)?;
+        }
+        Ok(())
+    })?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Read journal history and check every journal candidate against the replayed allocation state.
+fn journal_rows(
+    recovery: &mut Recovery<'_>,
+    h: &mut history::History,
+    progress: &Progress,
+) -> Result<Vec<Candidate>> {
+    let mut phase = progress.phase(
+        "journal_candidates",
+        "Checking journal candidates",
+        h.events.len() as u64,
+    )?;
+    progress.found(h.events.len());
+    let mut rows = Vec::with_capacity(h.events.len());
+    for event in std::mem::take(&mut h.events) {
+        rows.push(recovery.stream(event, &mut progress.watch(io::sink()))?);
+        phase.advance()?;
+    }
+    Ok(rows)
+}
+
+/// Result of one inventory: the source digest, the candidates and what the scan covered.
+struct Inventory<T> {
+    digest: String,
+    view: Snapshot,
+    plan: T,
+    resumed: bool,
+}
+
 impl Evidence {
-    fn open(source: Source) -> Result<Self> {
-        if source.mounted_rw {
-            return Err(Error::Live);
-        }
-        let mut reader = BlockReader::open(&source.path, &source.metadata)?;
+    /// Refuse a source in use, then read its superblock. `source` and `reader` come from
+    /// `Selection::open`, which narrows both to the chosen region.
+    pub(crate) fn open(source: Source, mut reader: BlockReader) -> Result<Self> {
+        let access = source.access()?;
         let fs = Superblock::read(&mut reader)?;
-        Ok(Self { source, reader, fs })
+        Ok(Self {
+            source,
+            reader,
+            fs,
+            access,
+        })
     }
-    fn digest(&mut self) -> Result<String> {
-        let mut scratch = vec![0; 1024 * 1024];
-        let mut hash = Sha256::new();
-        let mut pos = 0;
-        while pos < self.reader.length {
-            let n = (self.reader.length - pos).min(scratch.len() as u64) as usize;
-            self.reader.read(pos, &mut scratch[..n])?;
-            hash.update(&scratch[..n]);
-            pos += n as u64;
+
+    fn region(&self) -> Region {
+        Region {
+            start: self.reader.base(),
+            len: self.reader.length,
         }
-        Ok(format!("{:x}", hash.finalize()))
     }
+
     fn inventory<T>(
         &mut self,
         opts: &Scan,
-        dry_run: bool,
-        output: crate::agent::Output,
+        keep: Keep,
+        progress: &Progress,
         prepare: impl Fn(
             &mut dyn Iterator<Item = &Candidate>,
             &[String],
             Option<(&history::History, &[Candidate])>,
         ) -> Result<T>,
-    ) -> Result<(String, Snapshot, T)> {
-        output.progress("source_hash_bytes", 0, self.reader.length)?;
-        let digest = self.digest()?;
-        output.progress("source_hash_bytes", self.reader.length, self.reader.length)?;
+    ) -> Result<Inventory<T>> {
+        let region = self.region();
+        let Self {
+            source, reader, fs, ..
+        } = self;
+        let sentinel = Sentinel::new(source, reader)?;
+        // Who this disk is: model and serial as the system reports them, its size and
+        // sector size, and a sample of the selected bytes.
+        let disk = identity::describe(
+            &source.path,
+            reader.source_length(),
+            reader.sector_size(),
+            identity::content(reader, None).ok(),
+        );
+        // An unfinished scan of a disk that is certainly another one ends here, before
+        // the whole source is read. Its progress file is left as it is.
+        if keep != Keep::Nothing
+            && let Some(before) = catalog::remembered_disk(&opts.catalog)
+            && identity::same_disk(&before, &disk) == Sameness::Different
+        {
+            return Err(Error::Invalid(format!(
+                "{} holds progress of an interrupted scan of a different disk (size, sector size or sampled contents differ: it was {} bytes with {}-byte sectors). It was left untouched. Connect that disk to continue, delete the file to start over, or use another --catalog.",
+                catalog::progress_path(&opts.catalog).display(),
+                before.size_bytes,
+                before.sector_size
+            )));
+        }
+        // A disk that looks the same is still not continued on trust: the full hash
+        // below must match the one recorded with the progress.
+        // While hashing, note which blocks the free-space search need not read again.
+        let mut quiet = QuietBlocks::new(fs.block_size, reader.length);
+        let digest_before = digest(reader, progress, quiet.as_mut())?;
+        sentinel.check(reader)?;
         let existing = opts.catalog.try_exists()?;
         if existing
-            && self.reader.bad_ranges.is_empty()
-            && let Some(view) = catalog::load(opts, &digest)?
+            && !reader.impaired()
+            && let Some(view) = catalog::load(opts, &digest_before, region)?
         {
             let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
-            return Ok((digest, view, plan));
+            return Ok(Inventory {
+                digest: digest_before,
+                view,
+                plan,
+                resumed: false,
+            });
         }
-        let mut h = history::read_with_names(&mut self.reader, &self.fs, true)?;
-        let mut r = Recovery::new(&mut self.reader, &self.fs, &h.journal)?;
-        let mut rows = std::mem::take(&mut h.events)
-            .into_iter()
-            .map(|e| r.stream(e, &mut io::sink()))
-            .collect::<Result<Vec<_>>>()?;
+        // Checkpoints are kept only for a scan that will publish a new catalog, and never
+        // once a sector was unreadable: such a scan is repeated from the start.
+        let persist = keep != Keep::Nothing && !existing && !reader.impaired();
+        let (mut resume, saved) = if persist {
+            source.guard_catalog(&opts.catalog)?;
+            let (resume, saved) = Resume::open(&opts.catalog, &digest_before, region, &disk)?;
+            (Some(resume), saved)
+        } else {
+            (None, catalog::Saved::default())
+        };
+        let resumed = saved.journal_rows.is_some();
+        let mut h = history::read_with_names(reader, fs, true, Effort::Full, progress)?;
+        sentinel.check(reader)?;
+        let mut r = Recovery::new(reader, fs, &h.journal)?;
+        let mut rows = match saved.journal_rows {
+            // The source bytes are the same, so the earlier journal results still hold.
+            Some(rows) => {
+                h.events.clear();
+                rows
+            }
+            None => {
+                let rows = journal_rows(&mut r, &mut h, progress)?;
+                if let Some(resume) = &mut resume
+                    && !r.has_read_errors()
+                {
+                    resume.journal_done(&rows)?;
+                }
+                rows
+            }
+        };
+        sentinel.verify(|out| r.raw_read(1024, out))?;
+        let state = saved
+            .state
+            .map(|text| serde_json::from_str::<SweepState>(&text))
+            .transpose()?;
+        // Limits not named on the command line follow the interrupted scan.
+        let limits = opts.limits(state.as_ref().map(|state| state.limits));
+        if let Some(state) = &state
+            && state.limits != limits
+        {
+            return Err(Error::Invalid(format!(
+                "{} holds progress of a scan started with --max-inferred-files {} --max-inferred-bytes {}. Run with the same limits to continue it, or delete that file to start over.",
+                catalog::progress_path(&opts.catalog).display(),
+                state.limits.files,
+                state.limits.bytes
+            )));
+        }
+        if state.as_ref().map_or(0, |s| s.inferred) != saved.inferred.len() {
+            return Err(Error::Invalid(format!(
+                "{} is inconsistent. Delete it to start the scan over.",
+                catalog::progress_path(&opts.catalog).display()
+            )));
+        }
+        rows.extend(saved.inferred);
+        progress.found(rows.len());
+        let mut last = Instant::now();
+        let mut groups_done = 0;
+        #[cfg(test)]
+        let mut boundaries = 0u64;
+        let mut stopped = None;
+        let mut at_boundary = |r: &mut Recovery<'_>, boundary: &Boundary<'_>| -> Result<()> {
+            groups_done = boundary.groups_done;
+            let every_group = keep != Keep::Progress;
+            if !every_group && last.elapsed() < Duration::from_secs(CHECKPOINT_SECONDS) {
+                return Ok(());
+            }
+            last = Instant::now();
+            sentinel.verify(|out| r.raw_read(1024, out))?;
+            if let Some(resume) = &mut resume
+                && !r.has_read_errors()
+            {
+                resume.checkpoint(
+                    &serde_json::to_string(&boundary.state())?,
+                    boundary
+                        .rows
+                        .get(boundary.journal_rows..)
+                        .unwrap_or_default(),
+                    boundary.groups_done,
+                    boundary.groups_total,
+                )?;
+            }
+            #[cfg(test)]
+            if let Keep::StopAfter(limit) = keep {
+                boundaries += 1;
+                if boundaries >= limit {
+                    return Err(Error::Invalid("interrupted by the test".into()));
+                }
+            }
+            Ok(())
+        };
+        // A failed check or checkpoint ends the scan. It is not an inference limit.
+        let mut hook = |r: &mut Recovery<'_>, boundary: &Boundary<'_>| -> Result<()> {
+            at_boundary(r, boundary).map_err(|e| {
+                stopped = Some(e);
+                Error::Invalid("scan stopped at a block group boundary".into())
+            })
+        };
         // A damaged descriptor can point across groups (flex_bg). Stop inference
         // when we cannot exclude all metadata, retaining already collected evidence.
-        let warnings = match r.discover(&h.journal, &mut rows, &mut h.clues) {
-            Ok(warnings) => warnings,
+        let found = r.discover(
+            &h.journal,
+            &mut rows,
+            &mut h.clues,
+            progress,
+            Earlier {
+                resume: state,
+                quiet: quiet.as_ref(),
+                limits,
+            },
+            &mut hook,
+        );
+        if let Some(e) = stopped {
+            return Err(e);
+        }
+        let warnings = match found {
+            Ok(warnings) => {
+                groups_done = fs.groups;
+                warnings
+            }
             Err(Error::Invalid(reason)) => vec![format!("Inference incomplete: {reason}")],
             Err(e) => return Err(e),
         };
+        progress.found(rows.len());
         h.journal.warnings.extend(warnings);
         r.infer_names(&mut h.clues, &mut rows)?;
-        if self.digest()? != digest {
+        if digest(reader, progress, None)? != digest_before {
             return Err(Error::Invalid("source changed during scan".into()));
         }
-        if !self.reader.bad_ranges.is_empty() {
-            h.journal.note_read_error();
-            for row in &mut rows {
-                row.event.mark_read_error();
-            }
-        }
+        sentinel.check(reader)?;
+        mark_read_errors(reader, &mut h, &mut rows);
         let plan = prepare(
             &mut rows.iter().filter(|c| catalog::selected(opts, c)),
             &h.journal.warnings,
             (!existing).then_some((&h, rows.as_slice())),
         )?;
-        self.source.guard_catalog(&opts.catalog)?;
-        if !existing
-            && !dry_run
-            && !catalog::save(&opts.catalog, &digest, self.fs.needs_recovery, &h, &rows)?
-            && self.reader.bad_ranges.is_empty()
-            && let Some(view) = catalog::load(opts, &digest)?
-        {
-            let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
-            return Ok((digest, view, plan));
+        source.guard_catalog(&opts.catalog)?;
+        if !existing && keep != Keep::Nothing {
+            let coverage = Coverage {
+                groups_total: fs.groups,
+                groups_done,
+                resumed,
+                limits,
+            };
+            let published = catalog::save(
+                &opts.catalog,
+                &digest_before,
+                fs.needs_recovery,
+                &h,
+                &rows,
+                region,
+                coverage,
+            )?;
+            if let Some(resume) = resume {
+                resume.finish()?;
+            }
+            if !published
+                && !reader.impaired()
+                && let Some(view) = catalog::load(opts, &digest_before, region)?
+            {
+                let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
+                return Ok(Inventory {
+                    digest: digest_before,
+                    view,
+                    plan,
+                    resumed,
+                });
+            }
         }
         rows.retain(|c| catalog::selected(opts, c));
-        Ok((
-            digest,
-            Snapshot {
+        Ok(Inventory {
+            digest: digest_before,
+            view: Snapshot {
                 rows,
-                dirty: self.fs.needs_recovery,
+                dirty: fs.needs_recovery,
                 replayed: h.replayed_blocks as i64,
                 warnings: h.journal.warnings,
+                limits,
             },
             plan,
-        ))
+            resumed,
+        })
     }
 }
 
-/// Build or reopen a source-bound catalog and summarize the selected candidates.
-pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Result<()> {
-    let source = Source::resolve(&opts.source)?;
-    source.guard_catalog(&opts.catalog)?;
-    let mut input = Evidence::open(source)?;
-    let (digest, mut view, ()) = input.inventory(&opts, list, output, |_, _, _| Ok(()))?;
-    let verified = view
-        .rows
+fn mark_read_errors(reader: &BlockReader, h: &mut history::History, rows: &mut [Candidate]) {
+    if reader.impaired() {
+        if !reader.bad_ranges.is_empty() {
+            h.journal.note_read_error();
+        }
+        for row in rows {
+            row.event.mark_read_error();
+        }
+    }
+}
+
+/// Counts for one kind of journal candidate in a quick estimate.
+#[derive(serde::Serialize, Default)]
+struct KindSummary {
+    count: usize,
+    named: usize,
+    total_bytes: u64,
+    suspected_damage_count: usize,
+    suspected_damage_ratio: Option<f64>,
+    by_status: BTreeMap<String, usize>,
+}
+
+impl KindSummary {
+    fn of<'a>(rows: impl Iterator<Item = &'a Candidate>) -> Result<Self> {
+        let mut summary = Self::default();
+        for c in rows {
+            summary.count += 1;
+            summary.named += usize::from(!c.event.name_evidence.is_empty());
+            summary.total_bytes = summary
+                .total_bytes
+                .checked_add(c.event.size)
+                .ok_or_else(|| Error::Invalid("sum of candidate sizes exceeds u64".into()))?;
+            summary.suspected_damage_count += usize::from(suspected_damage(c));
+            *summary.by_status.entry(c.event.status.clone()).or_default() += 1;
+        }
+        summary.suspected_damage_ratio = (summary.count > 0)
+            .then(|| summary.suspected_damage_count as f64 / summary.count as f64);
+        Ok(summary)
+    }
+}
+
+fn suspected_damage(c: &Candidate) -> bool {
+    matches!(c.event.status.as_str(), "PARTIAL" | "TRIMMED_SUSPECT") || !c.damaged_ranges.is_empty()
+}
+
+/// The --partition, --offset and --length arguments that select the same bytes again.
+fn selection(opts: &Scan) -> String {
+    opts.region
+        .args()
         .iter()
-        .filter(|c| c.event.status == "VERIFIED")
-        .count();
+        .map(|arg| format!(" {arg}"))
+        .collect()
+}
+
+/// Codes for what a full scan left unread, taken from its inference warnings.
+fn not_examined(warnings: &[String]) -> Vec<String> {
+    let mut codes: Vec<String> = warnings
+        .iter()
+        .filter_map(|w| w.strip_prefix("Inference incomplete: "))
+        .map(|reason| {
+            match reason {
+                "free-space scan range limit" => "free_space_beyond_range_limit",
+                "candidate count limit" => "free_space_after_candidate_limit",
+                "format read limit" => "free_space_after_read_limit",
+                "time limit" => "free_space_after_time_limit",
+                "inferred output size limit" => "candidates_over_output_limit",
+                "metadata group limit" => "free_space_metadata_group_limit",
+                _ => "free_space_search_incomplete",
+            }
+            .to_string()
+        })
+        .collect();
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// Say in the warnings of a scan or dump that the geometry came from a backup
+/// superblock, so that the manifest and the log carry it as well as the inspection.
+fn note_backup(view: &mut Snapshot, fs: &Superblock) {
+    if fs.superblock_source != "primary"
+        && !view
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("BACKUP_SUPERBLOCK"))
+    {
+        view.warnings.push(format!(
+            "BACKUP_SUPERBLOCK the primary superblock is damaged; geometry was read from the {}",
+            fs.superblock_source
+        ));
+    }
+}
+
+fn metadata_view(dirty: bool) -> &'static str {
+    if dirty { "after_replay" } else { "clean" }
+}
+
+/// What a quick scan leaves unread. A full scan covers all of these.
+const QUICK_NOT_EXAMINED: [&str; 3] = ["source_hash", "orphan_map", "free_block_sweep"];
+
+pub(crate) struct Quick {
+    pub(crate) input: Evidence,
+    pub(crate) history: history::History,
+    pub(crate) rows: Vec<Candidate>,
+}
+
+/// Read the journal and its candidates from an accepted source, checking between the read
+/// phases and at the end that the source did not change. Fails without results if it did.
+pub(crate) fn quick_evidence(
+    source: Source,
+    reader: BlockReader,
+    progress: &Progress,
+) -> Result<Quick> {
+    let mut input = Evidence::open(source, reader)?;
+    let Evidence {
+        source, reader, fs, ..
+    } = &mut input;
+    let sentinel = Sentinel::new(source, reader)?;
+    let mut history = history::read_with_names(reader, fs, false, Effort::Quick, progress)?;
+    sentinel.check(reader)?;
+    let mut recovery = Recovery::new(reader, fs, &history.journal)?;
+    let mut rows = journal_rows(&mut recovery, &mut history, progress)?;
+    sentinel.check(reader)?;
+    mark_read_errors(reader, &mut history, &mut rows);
+    history.journal.warnings.extend(source.warnings());
+    Ok(Quick {
+        input,
+        history,
+        rows,
+    })
+}
+
+/// Estimate recovery from journal events and their mapped bytes, without accessing a catalog.
+/// Reads the journal, the replayed metadata it refers to and the candidates' data blocks.
+pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()> {
+    let (source, reader) = opts.region.open(&opts.source)?;
+    let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
+    let (input, history, mut rows) = (quick.input, quick.history, quick.rows);
+    rows.retain(|c| catalog::selected(&opts, c));
+    rows.sort_by(|a, b| {
+        b.event
+            .size
+            .cmp(&a.event.size)
+            .then_with(|| a.event.path.cmp(&b.event.path))
+    });
+    let all = KindSummary::of(rows.iter())?;
+    // A living file can leave earlier block maps in the journal. Those are not deletions.
+    let deleted = KindSummary::of(rows.iter().filter(|c| c.event.kind == "DELETED"))?;
+    let previous = KindSummary::of(rows.iter().filter(|c| c.event.kind != "DELETED"))?;
+    let latest = rows
+        .iter()
+        .filter(|c| c.event.kind == "DELETED")
+        .filter_map(|c| c.event.deleted_at.map(u64::from).or(c.event.commit_time))
+        .max();
+    let conclusion = if deleted.count > 0 {
+        "DELETED_FILES_IN_JOURNAL"
+    } else {
+        "NO_DELETED_FILES_IN_JOURNAL"
+    };
+    let advice = "A quick scan reads only the journal. Files whose journal records were overwritten can remain in free space. Run a full scan before concluding that nothing is recoverable.";
+    let full_scan = format!(
+        "necrofs scan --full --source {}{} --catalog {}",
+        crate::agent::quoted(&opts.source.to_string_lossy()),
+        selection(&opts),
+        crate::agent::quoted(&opts.catalog.to_string_lossy())
+    );
+    let view = metadata_view(input.fs.needs_recovery);
+    if opts.json || output.agent {
+        let largest: Vec<_> = rows
+            .iter()
+            .take(5)
+            .map(|c| json!({"path":c.event.path, "size_bytes":c.event.size, "status":c.event.status, "kind":c.event.kind}))
+            .collect();
+        return output.report(&json!({
+            "scan_kind":"quick", "estimate":true, "examined":["journal"],
+            "not_examined":QUICK_NOT_EXAMINED, "skipped":QUICK_NOT_EXAMINED,
+            "conclusion":conclusion, "advice":advice,
+            "next_actions":[{"why":"Search free space and build the catalog.","command":full_scan}],
+            "metadata_view":view,
+            "source_access":input.access.as_str(), "source_state":input.source.state(),
+            "superblock_source":input.fs.superblock_source,
+            "needs_recovery":input.fs.needs_recovery, "replayed_blocks":history.replayed_blocks,
+            "candidates":all.count, "named":all.named, "total_bytes":all.total_bytes,
+            "deleted_files":deleted, "previous_versions":previous,
+            "latest_deleted_at":latest, "largest_files":largest,
+            "suspected_damage_count":all.suspected_damage_count,
+            "suspected_damage_ratio":all.suspected_damage_ratio,
+            "warnings":history.journal.warnings
+        }));
+    }
+    for w in history.journal.warnings {
+        output.warning(&w)?;
+    }
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Quick scan: journal only ({view}). Not examined: {}.",
+        QUICK_NOT_EXAMINED.join(", ")
+    )?;
+    let line = |out: &mut io::StdoutLock<'_>, label: &str, k: &KindSummary| -> Result<()> {
+        let statuses = k
+            .by_status
+            .iter()
+            .map(|(status, n)| format!("{n} {status}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(
+            out,
+            "{label}: {} ({} with recorded names, {} bytes{}{statuses})",
+            k.count,
+            k.named,
+            k.total_bytes,
+            if statuses.is_empty() { "" } else { "; " }
+        )?;
+        Ok(())
+    };
+    line(&mut out, "Deleted files", &deleted)?;
+    line(&mut out, "Previous versions of existing files", &previous)?;
+    writeln!(
+        out,
+        "Latest deletion (Unix seconds): {}",
+        latest.map_or_else(|| "unknown".into(), |t| t.to_string())
+    )?;
+    let ratio = deleted
+        .suspected_damage_ratio
+        .map_or_else(|| "n/a".into(), |r| format!("{:.1}%", 100.0 * r));
+    writeln!(
+        out,
+        "Suspected damage among deleted files: {}/{} ({ratio})",
+        deleted.suspected_damage_count, deleted.count
+    )?;
+    if !rows.is_empty() {
+        writeln!(out, "Largest candidates (up to five):")?;
+    }
+    for c in rows.iter().take(5) {
+        writeln!(
+            out,
+            "{} bytes  {}  {}  {}",
+            c.event.size, c.event.status, c.event.kind, c.event.path
+        )?;
+    }
+    if deleted.count == 0 {
+        writeln!(out, "No deleted files were found in the journal.")?;
+    }
+    writeln!(out, "{advice}\nNext: {full_scan}")?;
+    Ok(())
+}
+
+/// A finished full scan: what was found, how far it looked and what `note` kept of the history.
+pub(crate) struct Full<T> {
+    pub(crate) input: Evidence,
+    pub(crate) digest: String,
+    pub(crate) view: Snapshot,
+    pub(crate) note: T,
+    pub(crate) resumed: bool,
+    pub(crate) limits_reached: Vec<catalog::ReachedLimit>,
+}
+
+/// Build, continue or reopen a source-bound catalog. With `list` nothing is written.
+/// `note` sees the history of a scan that was run now, and None for a reopened catalog.
+pub(crate) fn full_inventory<T>(
+    opts: &Scan,
+    list: bool,
+    progress: &Progress,
+    note: impl Fn(Option<&history::History>) -> T,
+) -> Result<Full<T>> {
+    let (source, reader) = opts.region.open(&opts.source)?;
+    source.guard_catalog(&opts.catalog)?;
+    let mut input = Evidence::open(source, reader)?;
+    let keep = if list { Keep::Nothing } else { Keep::Progress };
+    let found = input.inventory(opts, keep, progress, |_, _, pending| {
+        Ok(note(pending.map(|(h, _)| h)))
+    })?;
+    let mut view = found.view;
+    view.warnings.extend(input.source.warnings());
+    note_backup(&mut view, &input.fs);
+    let limits_reached = view.announce_limits();
+    Ok(Full {
+        input,
+        digest: found.digest,
+        view,
+        note: found.plan,
+        resumed: found.resumed,
+        limits_reached,
+    })
+}
+
+/// Build or reopen a source-bound catalog and summarize the selected candidates.
+/// A new catalog is built by a full scan that continues from its last checkpoint if interrupted.
+pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Result<()> {
+    let found = full_inventory(&opts, list, &Progress::new(output.agent), |_| ())?;
+    let (input, digest, mut view) = (found.input, found.digest, found.view);
+    let limits_reached = found.limits_reached;
+    let metadata_view = metadata_view(view.dirty);
+    let count = |status: &str| {
+        view.rows
+            .iter()
+            .filter(|c| c.event.status == status)
+            .count()
+    };
+    let verified = count("VERIFIED");
+    let skipped = not_examined(&view.warnings);
+    let coverage = json!({"scan_kind":"full","examined":["source_hash","journal","orphan_map","free_block_sweep"],
+        "not_examined":skipped,"complete":skipped.is_empty(),"resumed":found.resumed,
+        "limits":view.limits,"limits_reached":limits_reached,
+        "source_access":input.access.as_str(),"source_state":input.source.state(),
+        "superblock_source":input.fs.superblock_source});
     if list {
         view.rows.sort_by(|a, b| {
             (
@@ -152,127 +749,100 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
                     &b.content_sha256,
                 ))
         });
-        return output
-            .report(&json!({"files":view.rows,"warnings":view.warnings,"source_sha256":digest}));
+        let mut report = json!({"metadata_view":metadata_view,"files":view.rows,"warnings":view.warnings,"source_sha256":digest});
+        merge(&mut report, coverage);
+        return output.report(&report);
     }
     if opts.json || output.agent {
-        output.report(
-            &json!({"source_sha256":digest,"candidates":view.rows.len(),"verified":verified,"partial":view.rows.iter().filter(|c| c.event.status == "PARTIAL").count(),"needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings}),
-        )
+        let kind = |kind: &str| {
+            view.rows
+                .iter()
+                .filter(|c| (c.event.kind == "DELETED") == (kind == "DELETED"))
+                .filter(|c| c.event.evidence.engine == history::Engine::Journal)
+                .count()
+        };
+        let mut report = json!({"metadata_view":metadata_view,"source_sha256":digest,"candidates":view.rows.len(),
+            "verified":verified,"partial":count("PARTIAL"),
+            "deleted_files":kind("DELETED"),"previous_versions":kind("PREV_VERSION"),
+            "inferred_from_free_space":view.rows.iter().filter(|c| c.event.evidence.engine != history::Engine::Journal).count(),
+            "needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings});
+        merge(&mut report, coverage);
+        output.report(&report)
     } else {
-        for w in view.warnings {
+        for w in &view.warnings {
             eprintln!("Warning: {w}")
         }
+        let view_label = if view.dirty {
+            "journal overlaid in memory"
+        } else {
+            "clean filesystem"
+        };
+        let mut out = io::stdout().lock();
         writeln!(
-            io::stdout().lock(),
-            "{} candidates, {} verified in {}",
+            out,
+            "Full scan ({view_label}{}): {} candidates, {} verified in {}",
+            if found.resumed { ", continued" } else { "" },
             view.rows.len(),
             verified,
             opts.catalog.display()
         )?;
+        if !skipped.is_empty() {
+            writeln!(out, "Not examined: {}", skipped.join(", "))?;
+        }
+        // Said again on its own lines: a reached limit means files may be missing.
+        for limit in &limits_reached {
+            writeln!(
+                out,
+                "\n*** LIMIT REACHED: {} ({} {}). ***\n*** More deleted files may exist. Scan again with a higher {} and another --catalog. ***",
+                limit.effect, limit.option, limit.value, limit.option
+            )?;
+        }
         Ok(())
     }
 }
-fn relative_path(c: &Candidate, flat: bool, used: &mut BTreeSet<PathBuf>) -> Result<PathBuf> {
-    let raw = c
-        .event
-        .path
-        .strip_prefix('/')
-        .ok_or_else(|| Error::Invalid("catalog path is not absolute".into()))?;
-    let mut decoded = PathBuf::new();
-    for component in raw.split('/') {
-        let mut bytes = Vec::new();
-        let mut it = component.bytes();
-        while let Some(b) = it.next() {
-            if b == b'%' {
-                let mut hex = || {
-                    it.next()
-                        .and_then(|v| char::from(v).to_digit(16))
-                        .ok_or_else(|| Error::Invalid("invalid escaped filename".into()))
-                };
-                bytes.push((hex()? * 16 + hex()?) as u8);
-            } else {
-                bytes.push(b)
-            }
-        }
-        if bytes.is_empty()
-            || bytes == b"."
-            || bytes == b".."
-            || bytes.contains(&0)
-            || bytes.contains(&b'/')
-        {
-            return Err(Error::Invalid("invalid recovered path component".into()));
-        }
-        decoded.push(OsString::from_vec(bytes));
+
+fn merge(report: &mut serde_json::Value, extra: serde_json::Value) {
+    if let (Some(report), serde_json::Value::Object(extra)) = (report.as_object_mut(), extra) {
+        report.extend(extra);
     }
-    let name = decoded
-        .file_name()
-        .ok_or_else(|| Error::Invalid("missing name".into()))?;
-    let mut p = Path::new(if c.event.status == "VERIFIED" {
-        "files"
-    } else {
-        "files_partial"
-    })
-    .join(if flat { Path::new(name) } else { &decoded });
-    if !used.insert(p.clone()) {
-        let suffix = if let (Some(ino), Some(generation)) = (c.event.ino, c.event.generation) {
-            format!(".inode-{ino}-{generation}")
-        } else if let Some(run) = c.event.runs.first() {
-            format!(".block-{}", run.physical)
-        } else {
-            ".inferred".into()
-        };
-        let mut ending = suffix.clone();
-        for number in 2u64.. {
-            let bytes = name.as_bytes();
-            let limit = bytes.len().min(255 - ending.len());
-            // Preserve arbitrary Ext filename bytes and avoid splitting a UTF-8 character.
-            let mut keep = 0;
-            for chunk in bytes.utf8_chunks() {
-                let text = chunk.valid();
-                if limit - keep <= text.len() {
-                    keep += text.floor_char_boundary(limit - keep);
-                    break;
-                }
-                keep += text.len() + chunk.invalid().len().min(limit - keep - text.len());
-                if keep == limit {
-                    break;
-                }
-            }
-            let mut component = OsString::from_vec(bytes[..keep].to_vec());
-            component.push(&ending);
-            p.set_file_name(component);
-            if used.insert(p.clone()) {
-                break;
-            }
-            ending = format!("{suffix}-{number}");
-        }
-    }
-    Ok(p)
 }
 
-/// Stage a complete dump privately and publish only after checking all output and source bytes.
+/// Identity of one inventory row. Inferred rows lack an inode, so blocks and content take part.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Pick {
+    ino: Option<u32>,
+    generation: Option<u32>,
+    path: String,
+    block: Option<u64>,
+    content_sha256: String,
+}
+
+impl Pick {
+    pub(crate) fn of(c: &Candidate) -> Self {
+        Self {
+            ino: c.event.ino,
+            generation: c.event.generation,
+            path: c.event.path.clone(),
+            block: c.event.runs.first().map(|r| r.physical),
+            content_sha256: c.content_sha256.clone(),
+        }
+    }
+}
+
+/// A published dump and the manifest that describes every file in it.
+pub(crate) struct Exported {
+    pub(crate) target: PathBuf,
+    pub(crate) manifest: serde_json::Value,
+    pub(crate) files: usize,
+    limits_reached: Vec<catalog::ReachedLimit>,
+}
+
+/// Recover the selected candidates and print the plan, manifest or summary.
 pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
-    let disk = opts.target_kind != TargetKind::Directory;
-    let source = Source::resolve(&opts.scan.source)?;
-    source.guard_catalog(&opts.scan.catalog)?;
-    let destination = Destination::check(&opts, &source)?;
-    let mut input = Evidence::open(source)?;
-    let (digest, mut view, plan) = input.inventory(
-        &opts.scan,
-        opts.dry_run,
-        output,
-        |rows, warnings, pending| {
-            let catalog_bytes = pending
-                .map(|(h, all)| catalog::estimated_bytes(h, all))
-                .transpose()?
-                .unwrap_or(0);
-            destination.plan(&opts, rows, warnings, catalog_bytes)
-        },
-    )?;
-    if opts.dry_run {
-        return if opts.scan.json || output.agent {
-            output.report(&plan)
+    let progress = Progress::new(output.agent);
+    let done = export_files(&opts, None, &progress, |plan| {
+        if opts.scan.json || output.agent {
+            output.report(plan)
         } else {
             writeln!(
                 io::stdout().lock(),
@@ -283,7 +853,78 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
                 plan.size_bytes
             )?;
             Ok(())
-        };
+        }
+    })?;
+    let Some(done) = done else {
+        return Ok(());
+    };
+    if opts.scan.json || output.agent {
+        output.report(&done.manifest)
+    } else {
+        let mut out = io::stdout().lock();
+        writeln!(
+            out,
+            "{} candidates written to {}",
+            done.files,
+            done.target.display()
+        )?;
+        for limit in &done.limits_reached {
+            writeln!(
+                out,
+                "\n*** LIMIT REACHED: {} ({} {}). ***\n*** More deleted files may exist than were written. Scan again with a higher {} and another --catalog. ***",
+                limit.effect, limit.option, limit.value, limit.option
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Stage a complete dump privately and publish only after checking all output and source bytes.
+/// `picked` narrows the selection to exact rows and fails if one is missing. A dry run only calls `planned`.
+pub(crate) fn export_files(
+    opts: &Dump,
+    picked: Option<&BTreeSet<Pick>>,
+    progress: &Progress,
+    planned: impl FnOnce(&export::Plan<'_>) -> Result<()>,
+) -> Result<Option<Exported>> {
+    let wanted = |c: &Candidate| picked.is_none_or(|p| p.contains(&Pick::of(c)));
+    let disk = opts.target_kind != TargetKind::Directory;
+    let (source, reader) = opts.scan.region.open(&opts.scan.source)?;
+    source.guard_catalog(&opts.scan.catalog)?;
+    let destination = Destination::check(opts, &source)?;
+    let mut input = Evidence::open(source, reader)?;
+    let keep = if opts.dry_run {
+        Keep::Nothing
+    } else {
+        Keep::Progress
+    };
+    let found = input.inventory(&opts.scan, keep, progress, |rows, warnings, pending| {
+        let catalog_bytes = pending
+            .map(|(h, all)| catalog::estimated_bytes(h, all))
+            .transpose()?
+            .unwrap_or(0);
+        destination.plan(
+            opts,
+            &mut rows.filter(|c| wanted(c)),
+            warnings,
+            catalog_bytes,
+        )
+    })?;
+    let (digest, mut view, plan) = (found.digest, found.view, found.plan);
+    view.warnings.extend(input.source.warnings());
+    note_backup(&mut view, &input.fs);
+    let limits_reached = view.announce_limits();
+    if opts.dry_run {
+        return planned(&plan).map(|()| None);
+    }
+    if let Some(picked) = picked {
+        view.rows.retain(wanted);
+        let present: BTreeSet<_> = view.rows.iter().map(Pick::of).collect();
+        if present != *picked {
+            return Err(Error::Invalid(
+                "a marked file is missing from the catalog. Scan the source again".into(),
+            ));
+        }
     }
     if disk {
         eprintln!(
@@ -299,7 +940,7 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
             .iter()
             .any(|c| c.event.ino.is_some() && c.event.attributes.is_none())
         {
-            let history = history::read(&mut input.reader, &input.fs)?;
+            let history = history::read(&mut input.reader, &input.fs, progress)?;
             let mut attrs: std::collections::BTreeMap<_, _> = history
                 .events
                 .into_iter()
@@ -314,26 +955,31 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     }
     let target = &destination.path;
     let parent = &destination.parent;
-    let staging = tempfile::Builder::new()
-        .prefix(".necrofs-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)?;
+    let staging = crate::safety::platform::output::private_dir(parent, ".necrofs-")?;
     input.source.assert_not_on_source(staging.path())?;
     let mut formatter = disk
-        .then(|| export::Formatter::start(&destination, &opts, staging.path(), plan.size_bytes))
+        .then(|| export::Formatter::start(&destination, opts, staging.path(), plan.size_bytes))
         .transpose()?;
-    let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs)?;
+    let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, progress)?;
     let mut manifest = Vec::new();
-    let mut used = BTreeSet::new();
+    let mut names = names::Mapper::for_output(opts.portable_names);
+    let file_count = view.rows.len() as u64;
+    let mut written = progress.phase("dump_files", "Writing recovered files", file_count)?;
+    let mut checked = (!disk && !opts.no_verify_hash)
+        .then(|| progress.phase("verify_files", "Verifying recovered files", file_count))
+        .transpose()?;
     for c in view.rows {
-        let relative = relative_path(&c, opts.no_preserve_tree, &mut used)?;
-        let path = staging.path().join(&relative);
+        let mapped = names.path(&c, opts.no_preserve_tree)?;
+        let relative = &mapped.relative;
+        let path = staging.path().join(relative);
         let computed = if let Some(formatter) = &mut formatter {
-            formatter.file(&relative, c.event.size, |out| {
+            let computed = formatter.file(relative, c.event.size, |out| {
                 recovery.stream(c.event.clone(), out)
-            })?
+            })?;
+            written.advance()?;
+            computed
         } else {
-            write_directory_file(&mut recovery, &c, &path, !opts.no_verify_hash)?
+            write_directory_file(&mut recovery, &c, &path, &mut written, checked.as_mut())?
         };
         if computed.content_sha256 != c.content_sha256
             || computed.event.status != c.event.status
@@ -345,12 +991,7 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
         }
         let mut row = serde_json::to_value(&c)?;
         row["ok"] = json!(c.event.status == "VERIFIED" && !opts.no_verify_hash);
-        if let Some(s) = relative.to_str() {
-            row["output"] = json!(s);
-        } else {
-            row["output"] = json!(crate::fs_ext::escaped(relative.as_os_str().as_bytes()));
-            row["output_encoding"] = json!("percent-bytes");
-        }
+        mapped.describe(&mut row);
         manifest.push(row);
     }
     let mut log = File::create_new(staging.path().join("recovery.log"))?;
@@ -364,14 +1005,23 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
     for w in &view.warnings {
         writeln!(log, "Warning: {w}")?;
     }
-    let result = json!({"source_sha256":digest,"warnings":view.warnings,"replayed_blocks":view.replayed,"files":manifest});
+    let mut result = json!({"source_sha256":digest,"warnings":view.warnings,"replayed_blocks":view.replayed,"files":manifest});
+    // A reached limit means the folder may not hold everything that was recoverable.
+    if !limits_reached.is_empty() {
+        result["limits_reached"] = json!(limits_reached);
+    }
+    // Say what folder output cannot carry on this system instead of dropping it silently.
+    if !disk && !crate::safety::platform::output::NOT_PRESERVED.is_empty() {
+        result["not_preserved"] = json!(crate::safety::platform::output::NOT_PRESERVED);
+    }
     let mut file = File::create_new(staging.path().join("manifest.json"))?;
     serde_json::to_writer_pretty(&mut file, &result)?;
     writeln!(file)?;
-    if input.digest()? != digest {
+    if self::digest(&mut input.reader, progress, None)? != digest {
         return Err(Error::Invalid("source changed during dump".into()));
     }
-    if !input.reader.bad_ranges.is_empty() && manifest.iter().any(|row| row["ok"] == true) {
+    input.source.recheck()?;
+    if input.reader.impaired() && manifest.iter().any(|row| row["ok"] == true) {
         return Err(Error::Invalid(
             "read errors during dump invalidate verified files".into(),
         ));
@@ -403,44 +1053,44 @@ pub(crate) fn dump(opts: Dump, output: crate::agent::Output) -> Result<()> {
             },
         );
         let image = formatter.finish(staging.path())?;
-        destination.publish(&input.source, image, &expected)?;
+        destination.publish(&input.source, image, &expected, progress)?;
     } else {
         input.source.assert_not_on_source(target)?;
-        fs::rename(staging.path(), target)?;
+        // Windows cannot rename a directory while files inside it are open.
+        drop((log, file));
+        crate::safety::platform::output::publish_dir(staging.path(), target)?;
         let _published = staging.keep();
     }
-    if opts.scan.json || output.agent {
-        output.report(&result)
-    } else {
-        writeln!(
-            io::stdout().lock(),
-            "{} candidates written to {}",
-            manifest.len(),
-            target.display()
-        )?;
-        Ok(())
-    }
+    Ok(Some(Exported {
+        target: target.clone(),
+        files: manifest.len(),
+        manifest: result,
+        limits_reached,
+    }))
 }
 
 fn write_directory_file(
     recovery: &mut Recovery<'_>,
     c: &Candidate,
     path: &Path,
-    verify: bool,
+    written: &mut crate::progress::Phase<'_>,
+    verify: Option<&mut crate::progress::Phase<'_>>,
 ) -> Result<Candidate> {
     let directory = path
         .parent()
         .ok_or_else(|| Error::Invalid("missing output parent".into()))?;
     fs::create_dir_all(directory)?;
     let mut file = File::create_new(path)?;
-    let computed = recovery.stream(c.event.clone(), &mut file)?;
+    let computed = recovery.stream(c.event.clone(), &mut written.watch(&mut file))?;
     file.flush()?;
-    if verify {
+    written.advance()?;
+    if let Some(phase) = verify {
         let mut hash = Sha256::new();
-        io::copy(&mut File::open(path)?, &mut hash)?;
+        io::copy(&mut File::open(path)?, &mut phase.watch(&mut hash))?;
         if format!("{:x}", hash.finalize()) != c.content_sha256 {
             return Err(Error::Invalid("recovered output hash mismatch".into()));
         }
+        phase.advance()?;
     }
     let Some(mtime) = c.event.mtime else {
         return Ok(computed);
@@ -466,4 +1116,536 @@ fn write_directory_file(
         .ok_or_else(|| Error::Invalid("mtime out of range".into()))?;
     file.set_times(FileTimes::new().set_modified(mtime))?;
     Ok(computed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::Selection;
+    use clap::Parser;
+    use std::path::PathBuf;
+
+    /// Unpack a stored fixture image without any outside program.
+    fn fixture(dir: &Path, archive: &str) -> PathBuf {
+        use std::io::Read;
+        let image = dir.join("source.img");
+        let packed = fs::read(archive).unwrap();
+        let mut decoder = ruzstd::decoding::StreamingDecoder::new(packed.as_slice()).unwrap();
+        let mut bytes = Vec::new();
+        decoder.read_to_end(&mut bytes).unwrap();
+        fs::write(&image, bytes).unwrap();
+        image
+    }
+
+    /// Open the whole of an image the way every command does.
+    fn evidence(image: &Path) -> Result<Evidence> {
+        let (source, reader) = Selection::default().open(image)?;
+        Evidence::open(source, reader)
+    }
+
+    fn options(image: &Path, catalog: &Path) -> Scan {
+        options_with(image, catalog, &[])
+    }
+
+    fn options_with(image: &Path, catalog: &Path, extra: &[&str]) -> Scan {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            "necrofs".as_ref(),
+            "filter".as_ref(),
+            "--source".as_ref(),
+            image.as_os_str(),
+            "--catalog".as_ref(),
+            catalog.as_os_str(),
+        ];
+        args.extend(extra.iter().map(std::ffi::OsStr::new));
+        let cli = crate::cli::Cli::try_parse_from(args).ok().unwrap();
+        match cli.command {
+            crate::cli::Cmd::Filter(scan) => scan,
+            _ => unreachable!(),
+        }
+    }
+
+    fn full_scan(image: &Path, catalog: &Path, keep: Keep) -> Result<bool> {
+        let opts = options(image, catalog);
+        let mut input = evidence(image)?;
+        let found = input.inventory(&opts, keep, &Progress::new(false), |_, _, _| Ok(()))?;
+        Ok(found.resumed)
+    }
+
+    /// Everything a catalog says about the source, except whether its scan was continued.
+    fn contents(catalog: &Path) -> Vec<String> {
+        let db = rusqlite::Connection::open(catalog).unwrap();
+        let mut all = Vec::new();
+        for query in [
+            "SELECT record_json FROM candidates ORDER BY rowid",
+            "SELECT sha256||warnings||region_start||'+'||region_len FROM source",
+            "SELECT seq||' '||first_jblk||' '||n_blocks FROM journal_tx ORDER BY rowid",
+            "SELECT ino||' '||seq||' '||extents_json FROM journal_inode_versions ORDER BY rowid",
+            "SELECT dir_ino||' '||ino||' '||name FROM journal_dirents ORDER BY rowid",
+            "SELECT source||operation||target_name FROM io_edges ORDER BY 1",
+            "SELECT scan_kind||groups_total||' '||groups_done||' '||complete FROM scan_progress",
+        ] {
+            let mut q = db.prepare(query).unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            all.extend(rows.map(|row| row.unwrap()));
+            all.push("--".into());
+        }
+        all
+    }
+
+    #[test]
+    fn an_interrupted_full_scan_continues_to_the_same_catalog() {
+        // 1 KiB blocks, eight block groups: seven boundaries per search stage.
+        for archive in [
+            "tests/fixtures/images/F2/deleted.img.zst",
+            "tests/fixtures/recovery/F2-S6/deleted.img.zst",
+        ] {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let image = fixture(dir.path(), archive);
+            let whole = dir.path().join("whole.sqlite");
+            assert!(!full_scan(&image, &whole, Keep::Progress).unwrap());
+            assert!(!catalog::progress_path(&whole).exists());
+            let expected = contents(&whole);
+            assert!(
+                expected.iter().any(|row| row == "full8 8 1"),
+                "{expected:?}"
+            );
+            for stops in [
+                vec![1],
+                vec![5],
+                vec![9],
+                vec![13],
+                vec![2, 3, 4],
+                vec![7, 7],
+            ] {
+                let catalog = dir.path().join(format!("cut-{stops:?}.sqlite"));
+                for stop in &stops {
+                    let error = full_scan(&image, &catalog, Keep::StopAfter(*stop))
+                        .err()
+                        .unwrap();
+                    assert_eq!(error.to_string(), "interrupted by the test");
+                    assert!(catalog::progress_path(&catalog).exists() && !catalog.exists());
+                }
+                assert!(
+                    full_scan(&image, &catalog, Keep::Progress).unwrap(),
+                    "{stops:?}"
+                );
+                assert_eq!(contents(&catalog), expected, "{archive} {stops:?}");
+                assert!(!catalog::progress_path(&catalog).exists());
+            }
+        }
+    }
+
+    #[test]
+    fn progress_of_other_bytes_is_never_continued() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let image = fixture(dir.path(), "tests/fixtures/images/F2/deleted.img.zst");
+        let catalog = dir.path().join("case.sqlite");
+        full_scan(&image, &catalog, Keep::StopAfter(3))
+            .err()
+            .unwrap();
+        let progress = catalog::progress_path(&catalog);
+        let saved = fs::read(&progress).unwrap();
+        // One byte of unused space changes. The earlier progress describes other bytes now.
+        let mut bytes = fs::read(&image).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(&image, &bytes).unwrap();
+        let error = full_scan(&image, &catalog, Keep::Progress).err().unwrap();
+        assert!(
+            error.to_string().contains("source bytes are different"),
+            "{error}"
+        );
+        assert!(!catalog.exists());
+        assert_eq!(
+            fs::read(&progress).unwrap(),
+            saved,
+            "progress must be left for the user"
+        );
+        // The same bytes at another offset of a disk are a different selection.
+        bytes[last] ^= 1;
+        let length = bytes.len() as u64;
+        let disk = dir.path().join("disk.img");
+        fs::write(&disk, [bytes.as_slice(), bytes.as_slice()].concat()).unwrap();
+        let scan = |start, keep| {
+            let opts = options(&disk, &dir.path().join("disk.sqlite"));
+            let part = Selection {
+                offset: Some(start),
+                length: Some(length),
+                ..Selection::default()
+            };
+            let (source, reader) = part.open(&disk).unwrap();
+            let mut input = Evidence::open(source, reader).unwrap();
+            input
+                .inventory(&opts, keep, &Progress::new(false), |_, _, _| Ok(()))
+                .map(|found| found.resumed)
+        };
+        scan(0, Keep::StopAfter(2)).err().unwrap();
+        let error = scan(length, Keep::Progress).err().unwrap();
+        assert!(error.to_string().contains("another byte range"), "{error}");
+        assert!(scan(0, Keep::Progress).unwrap());
+        // The finished catalog is bound to its byte range in the same way.
+        let error = scan(length, Keep::Progress).err().unwrap();
+        assert!(error.to_string().contains("bytes 0+67108864"), "{error}");
+        fs::write(&image, &bytes).unwrap();
+        // A file that is not ours is not touched either.
+        fs::write(&progress, b"not a database").unwrap();
+        assert!(full_scan(&image, &catalog, Keep::Progress).is_err());
+        assert_eq!(fs::read(&progress).unwrap(), b"not a database");
+    }
+
+    #[test]
+    fn progress_of_a_disk_that_is_certainly_another_one_stops_at_once() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let image = fixture(dir.path(), "tests/fixtures/images/F2/deleted.img.zst");
+        let catalog = dir.path().join("case.sqlite");
+        full_scan(&image, &catalog, Keep::StopAfter(3))
+            .err()
+            .unwrap();
+        let progress = catalog::progress_path(&catalog);
+        let saved = fs::read(&progress).unwrap();
+        let original = fs::read(&image).unwrap();
+        // The progress file remembers which disk it belongs to.
+        let before = catalog::remembered_disk(&catalog).unwrap();
+        assert_eq!(before.size_bytes, original.len() as u64);
+        assert_eq!(before.sector_size, 512);
+        assert!(before.content.is_some());
+        // An image file has no model or serial number: its identity alone never says "same".
+        assert_eq!((&before.model, &before.serial), (&None, &None));
+        let refused = |why: &str| {
+            let error = full_scan(&image, &catalog, Keep::Progress).err().unwrap();
+            assert!(error.to_string().contains(why), "{error}");
+            assert!(!catalog.exists());
+            assert_eq!(fs::read(&progress).unwrap(), saved, "progress was touched");
+        };
+        // Another disk of the same size: its first megabyte holds other bytes. The
+        // identity settles it, so the answer comes before the whole source is hashed.
+        let mut other = original.clone();
+        other[100] ^= 1; // unused bytes in front of the superblock
+        fs::write(&image, &other).unwrap();
+        refused("of a different disk");
+        // A disk of another size.
+        let mut longer = original.clone();
+        longer.extend_from_slice(&[0u8; 4096]);
+        fs::write(&image, &longer).unwrap();
+        refused("of a different disk");
+        // A disk that looks the same in every sampled respect is still not continued on
+        // trust: one changed byte beyond the sample is found by the full hash.
+        let mut subtle = original.clone();
+        let last = subtle.len() - 1;
+        subtle[last] ^= 1;
+        fs::write(&image, &subtle).unwrap();
+        refused("source bytes are different");
+        // The disk itself comes back: the scan continues and finishes.
+        fs::write(&image, &original).unwrap();
+        assert!(full_scan(&image, &catalog, Keep::Progress).unwrap());
+        assert!(catalog.exists() && !progress.exists());
+        // A dry look (filter, dump --dry-run) never reads or judges a progress file.
+        let elsewhere = dir.path().join("dry.sqlite");
+        full_scan(&image, &elsewhere, Keep::StopAfter(2))
+            .err()
+            .unwrap();
+        fs::write(&image, &other).unwrap();
+        assert!(!full_scan(&image, &elsewhere, Keep::Nothing).unwrap());
+    }
+
+    #[test]
+    fn a_reached_free_space_limit_is_announced_and_raised_only_with_another_catalog() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let image = fixture(dir.path(), "tests/fixtures/images/F2/deleted.img.zst");
+        // Six one-block scripts in a block group the filesystem never used, placed the
+        // way tests/stage5_limits.py places its 4,100 (1 KiB blocks, group 3).
+        let mut bytes = fs::read(&image).unwrap();
+        let flags_at = 2048 + 64 * 3 + 18;
+        bytes[flags_at] |= 2;
+        let first = (1 + 8192 * 3 + 2048) * 1024;
+        for block in bytes[first..first + 6 * 1024].chunks_mut(1024) {
+            block.fill(0);
+            block[..9].copy_from_slice(b"print(1)\n");
+        }
+        fs::write(&image, &bytes).unwrap();
+        let scan = |catalog: &Path, extra: &[&str], keep: Keep| {
+            let opts = options_with(&image, catalog, extra);
+            let mut input = evidence(&image)?;
+            input
+                .inventory(&opts, keep, &Progress::new(false), |_, _, _| Ok(()))
+                .map(|found| found.view)
+        };
+        let inferred = |view: &Snapshot| {
+            view.rows
+                .iter()
+                .filter(|c| c.event.evidence.engine != history::Engine::Journal)
+                .count()
+        };
+        const THREE: [&str; 2] = ["--max-inferred-files", "3"];
+        const MANY: [&str; 2] = ["--max-inferred-files", "100"];
+        let small = dir.path().join("three.sqlite");
+        let mut view = scan(&small, &THREE, Keep::Progress).unwrap();
+        assert_eq!(inferred(&view), 3);
+        assert_eq!(view.limits.files, 3);
+        // The report says so in a warning of its own and names the option and its value.
+        let reached = view.announce_limits();
+        assert_eq!(reached.len(), 1);
+        assert_eq!(
+            (reached[0].option, reached[0].value),
+            ("--max-inferred-files", 3)
+        );
+        let loud: Vec<_> = view
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with("FREE_SPACE_LIMIT_REACHED LIMIT REACHED"))
+            .collect();
+        assert_eq!(loud.len(), 1, "{:?}", view.warnings);
+        assert!(loud[0].contains("--max-inferred-files 3"), "{loud:?}");
+        assert_eq!(view.announce_limits().len(), 1);
+        assert_eq!(
+            view.warnings
+                .iter()
+                .filter(|w| w.starts_with("FREE_SPACE_LIMIT_REACHED"))
+                .count(),
+            1,
+            "announced once"
+        );
+        // The same catalog answers the same or a lower limit, and says again that it stopped.
+        let mut again = scan(&small, &THREE, Keep::Progress).unwrap();
+        assert_eq!((inferred(&again), again.announce_limits().len()), (3, 1));
+        assert_eq!(inferred(&scan(&small, &[], Keep::Nothing).unwrap()), 3);
+        // A higher limit is not answered from it, and it is not replaced either.
+        let kept = fs::read(&small).unwrap();
+        let error = scan(&small, &MANY, Keep::Progress).err().unwrap();
+        assert!(
+            error.to_string().contains("--max-inferred-files 3")
+                && error.to_string().contains("another --catalog"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&small).unwrap(), kept);
+        // Another catalog with the higher limit finds the rest and reports no limit.
+        let large = dir.path().join("many.sqlite");
+        let mut all = scan(&large, &MANY, Keep::Progress).unwrap();
+        assert!(inferred(&all) >= 6, "{}", inferred(&all));
+        assert!(all.announce_limits().is_empty());
+        assert!(!all.warnings.iter().any(|w| w.contains("LIMIT REACHED")));
+        // An interrupted scan is continued only with the limits it was started with.
+        let cut = dir.path().join("cut.sqlite");
+        scan(&cut, &THREE, Keep::StopAfter(9)).err().unwrap();
+        let error = scan(&cut, &MANY, Keep::Progress).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("started with --max-inferred-files 3"),
+            "{error}"
+        );
+        assert!(!cut.exists() && catalog::progress_path(&cut).exists());
+        // Without the option the scan goes on with the limit it was started with.
+        let mut resumed = scan(&cut, &[], Keep::Progress).unwrap();
+        assert_eq!((inferred(&resumed), resumed.limits.files), (3, 3));
+        assert_eq!(resumed.announce_limits().len(), 1);
+    }
+
+    /// TESTING 7.5: flip whole blocks of fixed images and require an answer, never a panic.
+    #[test]
+    fn a_hundred_flipped_blocks_never_panic() {
+        use std::io::{Seek, SeekFrom};
+        let quiet = Progress::new(false);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            // xorshift: the same hundred variants on every run.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut answered, mut refused) = (0, 0);
+        for (archive, block) in [
+            ("tests/fixtures/images/F1/deleted.img.zst", 4096usize),
+            ("tests/fixtures/images/F4/deleted.img.zst", 4096),
+            ("tests/fixtures/recovery/F2-S4/deleted.img.zst", 1024),
+            ("tests/fixtures/stage5/S7/deleted.img.zst", 4096),
+        ] {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let image = fixture(dir.path(), archive);
+            let bytes = fs::read(&image).unwrap();
+            // Blocks that hold something: metadata, journal and file data.
+            let used: Vec<usize> = bytes
+                .chunks_exact(block)
+                .enumerate()
+                .filter(|(_, b)| b.iter().any(|x| *x != 0))
+                .map(|(i, _)| i)
+                .collect();
+            let mut file = fs::OpenOptions::new().write(true).open(&image).unwrap();
+            let mut put = |bytes: &[u8], at: usize| {
+                file.seek(SeekFrom::Start(at as u64)).unwrap();
+                file.write_all(bytes).unwrap();
+                file.flush().unwrap();
+            };
+            for round in 0..25 {
+                let victim = used[(next() % used.len() as u64) as usize];
+                let original = &bytes[victim * block..(victim + 1) * block];
+                let flipped: Vec<u8> = original.iter().map(|b| !b).collect();
+                put(&flipped, victim * block);
+                // A flipped superblock block can make the source unopenable: also an answer.
+                let outcome = Selection::default()
+                    .open(&image)
+                    .and_then(|(source, reader)| quick_evidence(source, reader, &quiet));
+                match outcome {
+                    Ok(_) => answered += 1,
+                    Err(_) => refused += 1,
+                }
+                // Every fifth variant also runs the free-space search, without a catalog.
+                if round % 5 == 0 {
+                    let opts = options(&image, &dir.path().join("unused.sqlite"));
+                    if let Ok(mut input) = evidence(&image) {
+                        let _ = input.inventory(&opts, Keep::Nothing, &quiet, |_, _, _| Ok(()));
+                    }
+                }
+                put(original, victim * block);
+            }
+        }
+        assert_eq!(answered + refused, 100);
+        assert!(answered > 0, "every variant was refused");
+    }
+
+    /// Mount states are fabricated as Linux mount tables and sysfs trees.
+    #[cfg(target_os = "linux")]
+    mod mounted {
+        use super::*;
+        use crate::safety::guard::Probe;
+        use std::{cell::RefCell, os::unix::fs::symlink, rc::Rc};
+
+        fn open(source: Source) -> Evidence {
+            let reader = BlockReader::open(&source.path, &source.metadata).unwrap();
+            Evidence::open(source, reader).unwrap()
+        }
+
+        /// A fabricated host on which `image` is attached to loop device 7:1.
+        fn loop_host(image: &Path) -> tempfile::TempDir {
+            use std::os::unix::ffi::OsStrExt;
+            let dir = tempfile::tempdir().unwrap();
+            let node = dir.path().join("class/block/loop1");
+            for part in ["holders", "slaves", "loop"] {
+                fs::create_dir_all(node.join(part)).unwrap();
+            }
+            fs::write(node.join("dev"), "7:1").unwrap();
+            fs::write(node.join("loop/backing_file"), image.as_os_str().as_bytes()).unwrap();
+            fs::write(node.join("loop/offset"), "0").unwrap();
+            fs::write(node.join("loop/sizelimit"), "0").unwrap();
+            fs::create_dir_all(dir.path().join("dev/block")).unwrap();
+            symlink(&node, dir.path().join("dev/block/7:1")).unwrap();
+            dir
+        }
+
+        const RO: &[u8] = b"30 1 7:1 / /mnt/evidence ro - ext4 /dev/loop1 ro\n";
+        const RW: &[u8] = b"30 1 7:1 / /mnt/evidence rw - ext4 /dev/loop1 rw\n";
+
+        #[test]
+        fn read_only_mount_is_scanned_with_a_warning_and_writable_is_refused() {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let image = fixture(dir.path(), "tests/fixtures/images/F1/deleted.img.zst");
+            let host = loop_host(&image);
+            let source = |text: &[u8]| {
+                let table = Rc::new(RefCell::new(text.to_vec()));
+                let source =
+                    Source::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
+                let reader = BlockReader::open(&source.path, &source.metadata).unwrap();
+                (source, reader)
+            };
+            let quiet = Progress::new(false);
+            let (ro, reader) = source(RO);
+            let quick = quick_evidence(ro, reader, &quiet).unwrap();
+            assert_eq!(quick.input.access, Access::ReadOnlyMount);
+            assert_eq!(quick.rows.len(), 9);
+            assert!(
+                quick
+                    .history
+                    .journal
+                    .warnings
+                    .iter()
+                    .any(|w| w == "READ_ONLY_MOUNT")
+            );
+            let (rw, reader) = source(RW);
+            let error = quick_evidence(rw, reader, &quiet).err().unwrap();
+            assert_eq!(error.code(), 22);
+            assert!(error.to_string().contains("/mnt/evidence"));
+            // The full scan uses the same decision and still forbids output inside the mount.
+            let catalog = dir.path().join("case.sqlite");
+            let opts = options(&image, &catalog);
+            let (ro, reader) = source(RO);
+            let mut input = Evidence::open(ro, reader).unwrap();
+            let found = input
+                .inventory(&opts, Keep::Progress, &quiet, |_, _, _| Ok(()))
+                .unwrap();
+            assert_eq!(found.view.rows.len(), 9);
+            // A directory that contains the source's mount point stays forbidden as output.
+            assert!(
+                input
+                    .source
+                    .assert_not_on_source(Path::new("/mnt"))
+                    .is_err()
+            );
+            let (rw, reader) = source(RW);
+            assert!(Evidence::open(rw, reader).is_err());
+        }
+
+        #[test]
+        fn a_source_that_becomes_writable_during_the_scan_yields_no_result() {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let image = fixture(dir.path(), "tests/fixtures/images/F2/deleted.img.zst");
+            let host = loop_host(&image);
+            let quiet = Progress::new(false);
+            // The mount table changes after the first look, before the scan re-examines it.
+            let table = Rc::new(RefCell::new(RO.to_vec()));
+            let source =
+                Source::resolve_with(&image, Probe::fixed(host.path(), table.clone())).unwrap();
+            let input = open(source);
+            *table.borrow_mut() = RW.to_vec();
+            let Evidence {
+                source,
+                mut reader,
+                fs,
+                ..
+            } = input;
+            let sentinel = Sentinel::new(&source, &mut reader).unwrap();
+            let error = sentinel.check(&mut reader).unwrap_err();
+            assert_eq!(error.code(), 22);
+            assert!(error.to_string().contains("became writable"), "{error}");
+            drop(fs);
+            // The same change in the middle of a full scan stops it at a block-group boundary.
+            *table.borrow_mut() = RO.to_vec();
+            let source =
+                Source::resolve_with(&image, Probe::fixed(host.path(), table.clone())).unwrap();
+            let catalog = dir.path().join("case.sqlite");
+            let opts = options(&image, &catalog);
+            let mut input = open(source);
+            let seen = std::cell::Cell::new(0);
+            let watched = Progress::new(false);
+            let result = input.inventory(&opts, Keep::StopAfter(u64::MAX), &watched, |_, _, _| {
+                seen.set(seen.get() + 1);
+                Ok(())
+            });
+            assert!(
+                result.is_ok() && seen.get() == 1,
+                "an unchanged read-only source completes"
+            );
+            fs::remove_file(&catalog).unwrap();
+            let flip = table.clone();
+            let source = Source::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
+            let mut input = open(source);
+            *flip.borrow_mut() = RW.to_vec();
+            let error = input
+                .inventory(&opts, Keep::Progress, &quiet, |_, _, _| Ok(()))
+                .err()
+                .unwrap();
+            assert_eq!(error.code(), 22);
+            assert!(
+                !catalog.exists(),
+                "no catalog is published for a changed source"
+            );
+            // Bytes of the superblock changing (what any read-write mount does) is caught too.
+            let (plain, mut reader) = Selection::default().open(&image).unwrap();
+            let sentinel = Sentinel::new(&plain, &mut reader).unwrap();
+            sentinel.check(&mut reader).unwrap();
+            let mut sentinel = sentinel;
+            sentinel.superblock[0x34] ^= 1; // mount count
+            assert_eq!(sentinel.check(&mut reader).unwrap_err().code(), 1);
+        }
+    }
 }

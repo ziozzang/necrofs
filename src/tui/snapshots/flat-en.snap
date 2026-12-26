@@ -1,0 +1,27 @@
+---
+source: src/tui/tests.rs
+---
+   File    Mark    View    Help                                                                                     necrofs 0.3.0
+ Target none yet. Choose a disk or an image file.
+╔════════════════════════════ Deleted: all files ════════════════════════════╗╔═════════════ Recover to: /recovery ══════════════╗
+║ Name▼                                          Size Deleted          State ║║ ..                                             up║
+║ /photos/2023/제주.jpg                          3.0M __________ _____ verif ║║                                                  ║
+║ /photos/2023/beach.jpg                         5.0M __________ _____ part  ║║                                                  ║
+║ /photos/notes.txt                               812 __________ _____ verif ║║                                                  ║
+║ /work/␛[2J.csv                                  100 -                zeros ║║                                                  ║
+║ /work/report.docx                             46.9K __________ _____ unver ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+║                                                                            ║║                                                  ║
+╟────────────────────────────────────────────────────────────────────────────╢╟──────────────────────────────────────────────────╢
+║ /photos/2023/제주.jpg                                                      ║║ F5 creates a new folder here                     ║
+║ 3,145,728 B · __________ _____ deleted                                     ║║ Free 200G (214,748,364,800 B)                    ║
+╚════════════════════════════════════════════════════════════════════════════╝╚══════════════════════════════════════════════════╝
+ Full scan · files 5 · warnings 1 (w)
+1Help        2Scan        3View        4Filter      5Rescue      6Time        7Find        8Unmark      9Menu        10Exit
