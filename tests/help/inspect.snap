@@ -10,7 +10,16 @@ Options:
           Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
 
       --source <SOURCE>
-          Filesystem image, block device or mounted directory
+          Unmounted disk, partition, whole-disk image or filesystem image. Opened read-only and parsed without the kernel's filesystem code
+
+      --partition <NUMBER>
+          Read only this partition of a whole disk or whole-disk image. The number is the one shown by necrofs devices --source, taken from the MBR or GPT on the disk itself. The operating system does not need to know the partition or the filesystem.
+
+      --offset <BYTES>
+          Read a filesystem that starts at this byte of a whole disk or whole-disk image. Use it for a filesystem found by its superblock when the partition table is missing or damaged. Bytes, or a number followed by KiB, MiB, GiB or TiB.
+
+      --length <BYTES>
+          Number of bytes to read from --offset. Defaults to the end of the filesystem found there
 
       --live-tree
           List currently reachable files and hash their mapped contents (reads file data)
@@ -19,7 +28,7 @@ Options:
           Emit machine-readable JSON
 
       --force-live
-          Permit reading a live rw mount and mark results LIVE_SOURCE
+          Legacy option without effect. A writable or undeterminable source is always refused
 
       --target <TARGET>
           Check a proposed recovery directory without creating it
@@ -46,5 +55,6 @@ Examples
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage
   20 Unsafe output or capacity   22 Writable source or safety override
+  23 Source device disconnected during a read
 
 See necrofs agent-guide safety.

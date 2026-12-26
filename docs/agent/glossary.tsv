@@ -2,7 +2,7 @@
 1	Read, format or verification failure. Check the input and diagnostic before trying again.
 2|USAGE	Review the command's --help and correct the arguments.
 20|UNSAFE_OUTPUT	Choose a safe destination with sufficient space and review overlap and overwrite checks.
-22	Use an unmounted image and separate output storage. A human must review the source and destination.
+22	Source storage is writable or undeterminable, or an agent asked for a safety override. Use the unmounted disk or an image and separate output storage. A human must review the source and destination.
 HUMAN_REQUIRED	Remove the safety override and use an unmounted copy. Refer any decision about live acquisition to a human.
 IO_ERROR	Read or output I/O failed. Check access, the selected paths and storage health.
 INVALID_INPUT	The source, catalog or recovered output failed validation. Inspect the diagnostic and keep the original evidence.
@@ -47,3 +47,15 @@ orphan_map	Location and provenance of the orphan block mapping.
 variables	Internal variable names extracted by a supported format analyzer.
 warnings	Diagnostics encountered while reading the source and inferring candidates.
 replayed_blocks	Number of committed metadata blocks applied to the virtual recovery overlay.
+23|SOURCE_GONE	The source device was unplugged or stopped answering during a read. Nothing from the missing part was reported as recovered and no catalog was written. Reconnect the disk, check it with devices --source and --same-as, then run the command again.
+REGION_REQUIRED	The source is a whole disk and no Ext filesystem starts at its first byte. Run necrofs devices --source to list its regions and add the --partition or --offset shown there.
+region	Byte range of the source that was read, when a part of a whole disk was chosen with --partition or --offset.
+output_changes	Names the output filesystem cannot hold were rewritten. Each entry gives the original name, the written name and the reasons.
+same_disk	same, different or unsure: whether the disk matches an earlier devices --source report. Treat unsure as a question for a human.
+bus|class|external|removable	How the operating system says a disk is attached, what kind of device it is, and whether it is outside the machine. Taken from system metadata, never from the device name. removable is the system flag and is often false for external disks.
+quick|scan_kind|not_examined	A quick scan reads only the journal (overlaid in memory, never written). A full scan also hashes the source and searches orphan maps and all free space. not_examined lists what a report did not read. An empty quick result is not proof that nothing is recoverable.
+offset|length|partition	--partition, or --offset with --length, selects one filesystem inside a whole disk or disk image by its byte range. Bytes outside it are never read by a scan. --offset without --length ends at the end of the filesystem found there. A catalog records the range and is refused for another one.
+resume|scan_progress	A full scan records its position at block-group boundaries in <catalog>.progress. Running the same command again continues from there when the source bytes, the byte range and the search limits are the same. A disk whose size, sector size or sampled contents differ stops the command before the source is read again. The file is never deleted for you.
+ready|not_ready	doctor diagnoses to the end and exits 0. ready is false when something stands in the way of a recovery: a source in use, a source that cannot be read, a target that cannot be written. not_ready lists each reason. Do not start a scan until ready is true.
+limits|limits_reached|max_inferred_files|max_inferred_bytes	Bounds of the free-space search: most inferred files (--max-inferred-files, default 4096) and most bytes of them in total (--max-inferred-bytes, default 1GiB). limits_reached lists every bound the search stopped at. Then more deleted files may exist than are listed: scan again with a higher value and another --catalog. Journal-backed files are never limited.
+uses|disk_offline	source_state.uses lists every mounted filesystem or volume on the source's disk: where, which device, whether it is writable and whether it can overlap the selected bytes. disk_offline (Windows) says the disk is offline, so no volume of it is exposed.

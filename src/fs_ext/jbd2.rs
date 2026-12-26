@@ -64,7 +64,7 @@ struct Ring {
     seed: u32,
 }
 fn journal_crc(previous: u32, data: &[u8]) -> u32 {
-    !crc32c::crc32c_append(!previous, data)
+    super::kernel_crc32c(previous, data)
 }
 fn valid_control(data: &[u8], offset: usize, seed: u32) -> Result<bool> {
     let expected = be32(data, offset)?;
@@ -248,9 +248,13 @@ impl Ring {
     }
 }
 
-fn locate(vol: &mut Volume<'_>, warnings: &mut Vec<String>) -> Result<Vec<mapping::Run>> {
-    let mut sb = [0; SUPER_SIZE];
-    vol.read_at(SUPER_OFFSET, &mut sb)?;
+fn locate(
+    vol: &mut Volume<'_>,
+    warnings: &mut Vec<String>,
+    effort: super::Effort,
+) -> Result<Vec<mapping::Run>> {
+    // The superblock that described the geometry, which may be a backup copy.
+    let sb = vol.fs.raw.clone();
     let map_inode = |vol: &mut Volume<'_>, ino: &[u8]| {
         let size = u64::from(le32(ino, I_SIZE_LO)?) | u64::from(le32(ino, I_SIZE_HI)?) << 32;
         let map = mapping::runs(vol, ino, size, le32(ino, I_FLAGS)?)?;
@@ -283,6 +287,11 @@ fn locate(vol: &mut Volume<'_>, warnings: &mut Vec<String>) -> Result<Vec<mappin
         warnings.push("JOURNAL_BACKUP".into());
         return Ok(map);
     }
+    if effort == super::Effort::Quick {
+        return Err(invalid(
+            "quick scan could not locate the journal from its inode or backup. Use a full scan to search for it.",
+        ));
+    }
     for n in 1..vol.fs.block_count {
         let b = vol.block(n)?;
         if be32(&b, 0)? == J_MAGIC
@@ -305,12 +314,16 @@ fn locate(vol: &mut Volume<'_>, warnings: &mut Vec<String>) -> Result<Vec<mappin
 }
 
 /// Scan all journal slots, retaining checksum failures as untrusted evidence.
-pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
+pub(super) fn scan(
+    vol: &mut Volume<'_>,
+    effort: super::Effort,
+    progress: &crate::progress::Progress,
+) -> Result<Journal> {
     if vol.fs.compat & 4 == 0 {
         return Err(invalid("filesystem has no journal"));
     }
     let mut warnings = Vec::new();
-    let map = locate(vol, &mut warnings)?;
+    let map = locate(vol, &mut warnings, effort)?;
     let sb = vol.block(physical(&map, 0)?)?;
     if be32(&sb, 0)? != J_MAGIC
         || !matches!(be32(&sb, J_KIND)?, 3 | 4)
@@ -353,25 +366,49 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
     let start = be32(&sb, J_START)?;
     let mut heads = BTreeMap::new();
     let mut orphans = BTreeMap::new();
-    for pos in first..end {
-        let b = ring.block(vol, pos)?;
-        if be32(&b, 0)? == J_MAGIC && matches!(be32(&b, J_KIND)?, 1 | 2 | 5) {
-            heads.insert(pos, (be32(&b, J_SEQ)?, be32(&b, J_KIND)?));
-        } else if super::dirent::entries(
-            &b,
-            vol.fs.block_size,
-            vol.fs.incompat & 2 != 0,
-            vol.fs.inodes,
-        )
-        .is_ok_and(|v| !v.is_empty())
+    let mut slots = progress.phase(
+        "journal_blocks",
+        "Reading journal blocks",
+        u64::from(end - first),
+    )?;
+    // Read the ring front to back in large pieces: one read per contiguous megabyte.
+    let block_bytes = vol.fs.block_size as usize;
+    let per_read = ((1 << 20) / block_bytes).max(1) as u32;
+    let mut pos = first;
+    while pos < end {
+        let start = physical(&ring.map, pos)?;
+        let mut count = 1;
+        while pos + count < end
+            && count < per_read
+            && physical(&ring.map, pos + count)? == start + u64::from(count)
         {
-            orphans.insert(pos, "directory");
-        } else if b.chunks_exact(usize::from(vol.fs.inode_size)).any(|i| {
-            matches!(le16(i, I_MODE).map(|m| m & 0xf000), Ok(0x4000 | 0x8000))
-                && le16(i, I_LINKS).is_ok_and(|n| n > 0)
-        }) {
-            orphans.insert(pos, "possible_inode_table");
+            count += 1;
         }
+        let mut piece = vec![0; count as usize * block_bytes];
+        let at = vol.offset(start)?;
+        vol.read_at(at, &mut piece)?;
+        for (i, b) in piece.chunks_exact(block_bytes).enumerate() {
+            let pos = pos + i as u32; // Bounded by count.
+            if be32(b, 0)? == J_MAGIC && matches!(be32(b, J_KIND)?, 1 | 2 | 5) {
+                heads.insert(pos, (be32(b, J_SEQ)?, be32(b, J_KIND)?));
+            } else if super::dirent::entries(
+                b,
+                vol.fs.block_size,
+                vol.fs.incompat & 2 != 0,
+                vol.fs.inodes,
+            )
+            .is_ok_and(|v| !v.is_empty())
+            {
+                orphans.insert(pos, "directory");
+            } else if b.chunks_exact(usize::from(vol.fs.inode_size)).any(|i| {
+                matches!(le16(i, I_MODE).map(|m| m & 0xf000), Ok(0x4000 | 0x8000))
+                    && le16(i, I_LINKS).is_ok_and(|n| n > 0)
+            }) {
+                orphans.insert(pos, "possible_inode_table");
+            }
+            slots.advance()?;
+        }
+        pos += count;
     }
     let mut claimed = BTreeSet::new();
     let mut transactions = Vec::new();
@@ -399,8 +436,14 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
             .unwrap_or(first)
     };
     let mut remaining = MAX_EVIDENCE_BYTES;
+    let mut headers = progress.phase(
+        "journal_transaction_headers",
+        "Checking journal transaction headers",
+        heads.len() as u64,
+    )?;
     for (&pos, &(seq, _)) in heads.range(boundary..).chain(heads.range(..boundary)) {
         if claimed.contains(&pos) {
+            headers.advance()?;
             continue;
         }
         match ring.transaction(vol, pos, seq, &mut claimed, &mut remaining) {
@@ -411,6 +454,7 @@ pub(super) fn scan(vol: &mut Volume<'_>) -> Result<Journal> {
             }
             Err(e) => return Err(e),
         }
+        headers.advance()?;
     }
     transactions.sort_by_key(|t| t.seq.wrapping_sub(sequence) as i32);
     if vol.has_read_errors() {

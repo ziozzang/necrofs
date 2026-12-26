@@ -31,8 +31,18 @@ def main(binary):
         assert "marked in use" in run("debugfs","-R",f"testb {first}",image)
         digest=sha(image)
         try:
+            args = ["--source", image, "--catalog", tmp/"catalog", "--json"]
+            estimate = json.loads(run(binary, "scan", "--quick", *args))
+            assert not (tmp/"catalog").exists()
             report=json.loads(run(binary,"scan","--source",image,"--catalog",tmp/"catalog","--json"))
+            assert report["metadata_view"] == "after_replay"
             assert report["replayed_blocks"] and report["verified"]==len(gold["files"])
+            # The quick scan replays the same committed blocks in memory. Reading the stale
+            # home bitmap instead reported all nine intact files as damaged (DECISIONS D48).
+            assert estimate["metadata_view"] == "after_replay"
+            assert estimate["replayed_blocks"] == report["replayed_blocks"]
+            assert estimate["suspected_damage_count"] == 0
+            assert estimate["deleted_files"]["by_status"] == {"VERIFIED": len(gold["files"])}
             print("Dirty home bitmap marks a deleted block in use; committed overlay verifies all nine files.")
         finally:
             assert sha(image)==digest

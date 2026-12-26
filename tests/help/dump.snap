@@ -10,7 +10,16 @@ Options:
           Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
 
       --source <SOURCE>
-          Unmounted filesystem evidence. Opened read-only
+          Unmounted disk, partition or image. Opened read-only
+
+      --partition <NUMBER>
+          Read only this partition of a whole disk or whole-disk image. The number is the one shown by necrofs devices --source, taken from the MBR or GPT on the disk itself. The operating system does not need to know the partition or the filesystem.
+
+      --offset <BYTES>
+          Read a filesystem that starts at this byte of a whole disk or whole-disk image. Use it for a filesystem found by its superblock when the partition table is missing or damaged. Bytes, or a number followed by KiB, MiB, GiB or TiB.
+
+      --length <BYTES>
+          Number of bytes to read from --offset. Defaults to the end of the filesystem found there
 
       --catalog <CATALOG>
           Persistent SQLite catalog bound to the source SHA-256
@@ -34,6 +43,12 @@ Options:
 
       --filter <EXPR>
           Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell.
+
+      --max-inferred-files <COUNT>
+          Most files a full scan infers from free space (default 4096). When the limit is reached the search stops, the report says LIMIT REACHED and lists it under limits_reached, and more deleted files may remain unlisted. Raise it for a large disk that was in use for a long time, with a new --catalog. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited.
+
+      --max-inferred-bytes <BYTES>
+          Most bytes of files inferred from free space, in total, and most bytes read to test file formats there (default 1GiB). When the limit is reached the report says LIMIT REACHED and lists it under limits_reached. Bytes, or a number followed by KiB, MiB, GiB or TiB. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited.
 
       --target-kind <TARGET_KIND>
           Output format. Directory keeps the existing new-or-empty directory behavior
@@ -67,6 +82,9 @@ Options:
       --no-verify-hash
           Human mode only: skip rereading directory output files for hash verification
 
+      --portable-names
+          Directory output only. Write names that every desktop system can hold, for a target such as an exFAT or NTFS drive. Characters Windows forbids, device names such as CON, trailing dots and names that differ only in letter case are rewritten. Each rewritten name is listed in the manifest with the original and the reason. Always on when necrofs itself runs on Windows.
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -80,5 +98,6 @@ Examples
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage
   20 Unsafe output or capacity   22 Writable source or safety override
+  23 Source device disconnected during a read
 
 See necrofs agent-guide outputs.

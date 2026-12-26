@@ -1,0 +1,5 @@
+# The same bytes on every system: tests compare recorded text and hash stored images.
+* text=auto eol=lf
+*.zst binary
+*.png binary
+*.ps1 text eol=lf

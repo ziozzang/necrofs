@@ -6,7 +6,8 @@ Inspect and recover Ext3/Ext4 files from read-only evidence
 Usage: necrofs [OPTIONS] <COMMAND>
 
 Commands:
-  devices      List Linux block inputs and partitions as JSON for selection with --source
+  tui          Open the two-panel screen to choose a disk, scan, trace and recover files
+  devices      List disks, or the regions inside one disk or disk image, as JSON for --source
   inspect      Inspect geometry, features and risks without creating output files
   journal      Inspect historical transactions, metadata block copies and checksums
   timeline     List historical file versions and deletion evidence
@@ -31,15 +32,16 @@ Options:
           Print version
 
 Workflow
-  1. Stop writes and acquire an unmounted image.
+  1. Stop writes. Do not mount the disk. List disks with devices, and the
+     regions inside one with devices --source. Prefer working on an image.
   2. Record its SHA-256 and run doctor.
-  3. Inspect geometry and review plan.
+  3. Inspect geometry and review plan. For a whole disk add --partition or --offset.
   4. Scan and review the deletion timeline.
   5. Filter candidates and dump to separate storage.
   6. Check manifest hashes against independent evidence and rehash the source.
 
 Safety
-  Work on an unmounted copy.
+  Work on the unmounted disk or a copy. Mounting is never required.
   Keep the source read-only.
   Store catalogs and output on separate media.
   Review damaged ranges before using recovered data.
@@ -48,5 +50,6 @@ Safety
 Exit codes
   0 Completed   1 Read, format or verification error   2 Usage
   20 Unsafe destination or capacity   22 Writable source or agent safety override
+  23 Source device disconnected during a read
 
 AI agents should start with necrofs agent-guide.

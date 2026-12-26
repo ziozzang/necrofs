@@ -1,34 +1,40 @@
-//! Build an unmounted Ext filesystem privately, verify it, then publish to the chosen target.
-mod archive;
+//! Plan where recovered files go, and check what was written before calling it done.
+//!
+//! Directory output needs nothing but this program. Writing a new Ext image or an Ext
+//! block device also needs the Linux tools mke2fs and debugfs, and lives behind
+//! `safety::platform::image_export`. Other systems refuse those two target kinds by name.
+pub(crate) mod names;
 use crate::{
     cli::{Dump, TargetKind},
     error::{Error, Result},
     fs_ext::{attributes::Attributes, live, recovery::Candidate, superblock::Superblock},
-    safety::{guard::Source, reader::BlockReader},
+    safety::{
+        guard::Source,
+        platform::{Identify, image_export, output},
+        reader::BlockReader,
+    },
 };
-pub(crate) use archive::Formatter;
+pub(crate) use image_export::Formatter;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{self, Seek, SeekFrom, Write},
-    os::fd::AsRawFd,
-    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 use tempfile::NamedTempFile;
 
 const MIB: u64 = 1 << 20;
 
+// The anchor and the mkfs arguments are consumed by image output, which exists only on Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Destination {
     pub path: PathBuf,
+    /// Path of the staging parent that keeps naming the directory checked here.
     pub parent: PathBuf,
-    parent_handle: File,
-    block: Option<Source>,
-    mkfs_args: Vec<String>,
+    pub(crate) anchor: output::Anchor,
+    pub(crate) block: Option<Source>,
+    pub(crate) mkfs_args: Vec<String>,
 }
-
 #[derive(Serialize)]
 pub(crate) struct Plan<'a> {
     pub target: &'a Path,
@@ -67,6 +73,7 @@ impl Destination {
         {
             return Err(Error::Output("incompatible destination options".into()));
         }
+        image_export::supported(kind)?;
         let mut block = None;
         let catalog = std::path::absolute(&opts.scan.catalog)?;
         let parent = if kind == TargetKind::Block {
@@ -92,10 +99,10 @@ impl Destination {
         }
         .ok_or_else(|| Error::Output("missing staging parent".into()))?
         .canonicalize()?;
-        let parent_handle = File::open(&parent)?;
         // Use this open directory for staging and publication, even if a
         // symlink in the supplied path is retargeted during a long recovery.
-        let anchored = PathBuf::from(format!("/proc/self/fd/{}", parent_handle.as_raw_fd()));
+        let anchor = output::Anchor::open(&parent)?;
+        let anchored = anchor.path().to_path_buf();
         if kind != TargetKind::Directory {
             src.guard_image_parent(&anchored)?;
             if let Some(target) = &block {
@@ -131,7 +138,7 @@ impl Destination {
         Ok(Self {
             path,
             parent: anchored,
-            parent_handle,
+            anchor,
             block,
             mkfs_args,
         })
@@ -151,8 +158,8 @@ impl Destination {
             let parent = catalog
                 .parent()
                 .ok_or_else(|| Error::Output("missing catalog parent".into()))?;
-            if fs::metadata(parent)?.dev() != self.parent_handle.metadata()?.dev() {
-                ensure_space(available_bytes(parent)?, catalog_bytes)?;
+            if !output::same_filesystem(parent, &self.parent)? {
+                ensure_space(output::available_bytes(parent)?, catalog_bytes)?;
                 shared_catalog = 0;
             }
         }
@@ -161,7 +168,7 @@ impl Destination {
             rows,
             warnings,
             shared_catalog,
-            available_bytes(&self.parent)?,
+            output::available_bytes(&self.parent)?,
         )
     }
 
@@ -219,8 +226,7 @@ impl Destination {
             )));
         }
         if let Some(t) = &self.block {
-            let capacity =
-                crate::safety::platform::linux::exclusive_capacity(&t.path, &t.metadata)?;
+            let capacity = image_export::exclusive_capacity(t)?;
             if capacity < size {
                 return Err(Error::Output(format!(
                     "target has {capacity} bytes, need {size}"
@@ -240,128 +246,20 @@ impl Destination {
         })
     }
 
-    /// Format only a private file. An exclusive device handle is acquired only after the image passes verification.
-    pub fn publish(&self, src: &Source, mut image: NamedTempFile, files: &Expected) -> Result<()> {
-        let size = image.as_file().metadata()?.len();
-        let entries = read_tree(image.path(), &image.as_file().metadata()?, false)?;
-        let mut script = tempfile::tempfile_in(&self.parent)?;
-        for e in entries {
-            if let Some(ExpectedFile {
-                attributes: Some(a),
-                ..
-            }) = files.get(&e.path)
-            {
-                let ino = e.inode;
-                for (key, value) in [("mode", u32::from(a.mode)), ("uid", a.uid), ("gid", a.gid)] {
-                    writeln!(script, "sif <{ino}> {key} {value}")?;
-                }
-                for (key, stamp) in [
-                    ("atime", Some(&a.atime)),
-                    ("mtime", Some(&a.mtime)),
-                    ("ctime", Some(&a.ctime)),
-                    ("crtime", a.crtime.as_ref()),
-                ] {
-                    if let Some(t) = stamp {
-                        writeln!(script, "sif <{ino}> {key} @{}", t.seconds_low)?;
-                        writeln!(script, "sif <{ino}> {key}_extra {}", t.extra)?;
-                    }
-                }
-            }
-        }
-        script.rewind()?;
-        let (mut debugfs, pinned) = archive::image_tool("/usr/sbin/debugfs", image.as_file());
-        let output = debugfs
-            .args(["-w", "-f", "-"])
-            .arg(pinned)
-            .stdin(script)
-            .stdout(Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(Error::Invalid(format!(
-                "debugfs: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        image.as_file().sync_all()?;
-        verify(image.path(), &image.as_file().metadata()?, files)?;
-        let fresh = Source::resolve(&src.path)?;
-        if fresh.mounted_rw || !src.same_storage(&fresh) {
-            return Err(Error::Output(
-                "source identity or mount state changed during dump".into(),
-            ));
-        }
-        if let Some(planned) = &self.block {
-            let current = fresh.guard_block(&self.path)?;
-            if !current.same_storage(planned) || current.path != planned.path {
-                return Err(Error::Output("block target changed".into()));
-            }
-            let mut device = OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&current.path)
-                .map_err(|e| Error::Output(format!("cannot claim exclusive block target: {e}")))?;
-            let meta = device.metadata()?;
-            if !meta.file_type().is_block_device()
-                || meta.rdev() != planned.metadata.rdev()
-                || meta.ino() != planned.metadata.ino()
-                || device.seek(SeekFrom::End(0))? < size
-            {
-                return Err(Error::Output("block identity or capacity changed".into()));
-            }
-            if !fresh.guard_block(&self.path)?.same_storage(planned) {
-                return Err(Error::Output(
-                    "block backing store changed before writing".into(),
-                ));
-            }
-            device.rewind()?;
-            image.as_file_mut().rewind()?;
-            if io::copy(image.as_file_mut(), &mut device)? != size {
-                return Err(Error::Invalid("incomplete filesystem transfer".into()));
-            }
-            device.sync_all()?;
-            // SAFETY: BLKFLSBUF has no pointer argument. This exclusive descriptor
-            // still identifies the checked output device, never the source.
-            if unsafe {
-                libc::ioctl(
-                    device.as_raw_fd(),
-                    linux_raw_sys::ioctl::BLKFLSBUF.into(),
-                    0,
-                )
-            } < 0
-            {
-                return Err(Error::Invalid(format!(
-                    "cannot invalidate block target cache before readback: {}",
-                    io::Error::last_os_error()
-                )));
-            }
-            verify(&current.path, &meta, files)?;
-        } else {
-            src.assert_not_on_source(&self.path)?;
-            src.guard_image_parent(&self.parent)?;
-            let parent = self
-                .path
-                .parent()
-                .ok_or_else(|| Error::Output("missing image parent".into()))?
-                .metadata()?;
-            let anchor = self.parent_handle.metadata()?;
-            if (parent.dev(), parent.ino()) != (anchor.dev(), anchor.ino()) {
-                return Err(Error::Output("image parent changed".into()));
-            }
-            let name = self
-                .path
-                .file_name()
-                .ok_or_else(|| Error::Output("missing image filename".into()))?;
-            let published = image
-                .persist_noclobber(self.parent.join(name))
-                .map_err(|e| Error::Output(e.error.to_string()))?;
-            BlockReader::open(&self.path, &published.metadata()?)?;
-            self.parent_handle.sync_all()?;
-        }
-        Ok(())
+    /// Verify a formatted image and publish it to the image path or block device.
+    pub fn publish(
+        &self,
+        src: &Source,
+        image: NamedTempFile,
+        files: &Expected,
+        progress: &crate::progress::Progress,
+    ) -> Result<()> {
+        image_export::publish(self, src, image, files, progress)
     }
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct ExpectedFile {
     #[serde(rename = "content_sha256")]
     pub hash: String,
@@ -406,19 +304,36 @@ pub(crate) fn manifest_files(rows: &[serde_json::Value]) -> Result<Expected> {
     Ok(files)
 }
 
-fn read_tree(path: &Path, meta: &fs::Metadata, hashes: bool) -> Result<Vec<live::Entry>> {
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn read_tree(
+    path: &Path,
+    meta: &impl Identify,
+    hashes: bool,
+    phase: Option<&mut crate::progress::Phase<'_>>,
+) -> Result<Vec<live::Entry>> {
     let mut reader = BlockReader::open(path, meta)?;
     let fs = Superblock::read(&mut reader)?;
-    let entries = live::walk_entries(&mut reader, &fs, hashes)?;
+    let entries = live::walk_entries(&mut reader, &fs, hashes, phase)?;
     if !reader.bad_ranges.is_empty() {
         return Err(Error::Invalid("read errors on new filesystem".into()));
     }
     Ok(entries)
 }
 
-fn verify(path: &Path, meta: &fs::Metadata, files: &Expected) -> Result<()> {
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn verify(
+    path: &Path,
+    meta: &impl Identify,
+    files: &Expected,
+    progress: &crate::progress::Progress,
+) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
-    for entry in read_tree(path, meta, true)? {
+    let mut phase = progress.phase(
+        "verify_files",
+        "Verifying exported files",
+        files.len() as u64,
+    )?;
+    for entry in read_tree(path, meta, true, Some(&mut phase))? {
         if entry.kind == "directory" {
             continue;
         }
@@ -453,23 +368,19 @@ fn ensure_space(available: u64, required: u64) -> Result<()> {
     Ok(())
 }
 
+/// Free bytes for an unprivileged writer on the filesystem holding `parent`.
 pub(crate) fn available_bytes(parent: &Path) -> Result<u64> {
-    let directory = File::open(parent)?;
-    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: fd remains open; fstatvfs initializes one aligned statvfs on success.
-    let status = unsafe { libc::fstatvfs(directory.as_raw_fd(), stat.as_mut_ptr()) };
-    if status < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    // SAFETY: the call succeeded and initialized the structure.
-    let stat = unsafe { stat.assume_init() };
-    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    output::available_bytes(parent)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::FileExt;
+    use std::{
+        fs::{File, OpenOptions},
+        os::unix::fs::FileExt,
+        process::Command,
+    };
 
     fn plan_empty(kind: &str, available: u64, catalog_bytes: u64) -> Result<u64> {
         plan_case(kind, available, catalog_bytes, None, &[])
@@ -488,7 +399,7 @@ mod tests {
         let dest = Destination {
             path: dir.path().join("out"),
             parent: dir.path().into(),
-            parent_handle: File::open(dir.path()).unwrap(),
+            anchor: output::Anchor::open(dir.path()).unwrap(),
             block: None,
             mkfs_args: Vec::new(),
         };
@@ -594,7 +505,13 @@ mod tests {
                 },
             );
         }
-        verify(&image, &meta, &expected).unwrap();
+        verify(
+            &image,
+            &meta,
+            &expected,
+            &crate::progress::Progress::new(false),
+        )
+        .unwrap();
         let row = &oracle["files"][0];
         let offset = row["runs"][0]["physical"].as_u64().unwrap() * 4096;
         let file = OpenOptions::new()
@@ -606,7 +523,13 @@ mod tests {
         file.read_exact_at(&mut byte, offset).unwrap();
         file.write_all_at(&[byte[0] ^ 1], offset).unwrap();
         file.sync_all().unwrap();
-        let error = verify(&image, &meta, &expected).unwrap_err();
+        let error = verify(
+            &image,
+            &meta,
+            &expected,
+            &crate::progress::Progress::new(false),
+        )
+        .unwrap_err();
         assert_eq!(error.code(), 1);
         assert!(error.to_string().contains(row["path"].as_str().unwrap()));
     }

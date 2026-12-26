@@ -1,8 +1,24 @@
 # 이미지 작업 절차
 
-Linux에서는 `necrofs devices --usb`로 USB 디스크와 파티션을, `necrofs devices`로 접근 가능한 블록 장치 목록을 봅니다. 목록은 커널이 제공하는 정보로 작성합니다. Ext 파일시스템이 들어 있는 마운트 해제된 파티션의 `source` 값을 골라 `necrofs inspect --source /dev/sdX1 --json`의 예시 경로를 바꾸세요. Ext가 디스크의 첫 바이트에서 시작하면 디스크 전체를 고릅니다. 다시 연결한 뒤에는 장치 이름이 달라지거나 재사용될 수 있으므로 목록을 새로 확인하세요. 원본은 읽기 전용으로 엽니다. macOS와 Windows에는 읽기 전용 블록 접근을 위한 자리만 마련했습니다. 현재 장치 목록과 복구 명령은 Linux에서 동작합니다.
+사람은 `necrofs tui`로 같은 일을 두 칸 화면에서 할 수 있다. 터미널이 필요하며 에이전트 모드에서는 거부한다. 화면 언어는 보고서와 파일을 바꾸지 않는다.
 
-원본의 쓰기를 멈추고 언마운트한 사본의 SHA-256을 기록한다. 별도 저장소에 복구한다. doctor로 권한과 공간을 점검하고 inspect로 원본을 확인한다. plan으로 명령을 검토하고 scan, timeline, filter, dump 순서로 진행한다. 출력 해시를 삭제 전 자료와 비교하고 원본 해시를 다시 확인한다.
+복구할 디스크는 보통 마운트되어 있지 않고, necrofs도 마운트를 요구하지 않는다. 디스크의 바이트를 직접 읽으며, 운영체제가 Ext나 그 파티션을 알고 있을 필요가 없다. Linux, macOS, Windows에서 같은 방식으로 동작한다.
+
+1. `necrofs devices`(또는 `necrofs devices --usb`)로 디스크 목록을 본다. 목록은 운영체제가 제공하는 정보로 만들며 아무 장치도 열지 않는다. 각 줄에 `source` 경로, `bus`(usb, sata, nvme 등), `class`, `external`, 모델, 일련번호, 크기가 있다. 이 값은 이름의 모양이 아니라 운영체제 정보에서 온다. Linux의 `sdX`는 USB일 수도 SATA나 SAS일 수도 있다. `necrofs devices --watch`는 디스크를 꽂거나 뺄 때마다 한 줄씩 알린다.
+2. `necrofs devices --source disk.img`로 디스크나 디스크 전체 이미지의 안쪽을 본다. 읽기 전용으로 열어 파티션 표(MBR 또는 GPT)와 파일시스템 표지를 디스크 자체의 바이트에서 읽는다. 각 구간에 `fs`(ext2, ext3, ext4, lvm, raid, encrypted, 그 밖의 이름, unknown), `start`, `length`, 그리고 그 구간을 고르는 인자 `select`가 있다. 표가 없거나 깨졌으면 슈퍼블록으로 Ext 파일시스템을 찾는다. 디스크 전체를 찾으려면 `--deep-search`를 붙인다.
+3. 고른 구간을 모든 명령에 그대로 준다. `necrofs inspect --source disk.img --partition 2 --json` 또는 `necrofs scan --quick --source disk.img --offset 2097152`. 파일시스템 하나만 담은 이미지는 고를 필요가 없다. 디스크 전체를 구간 없이 주면 REGION_REQUIRED로 끝나며 고를 수 있는 구간을 알려 준다.
+
+장치 경로: Linux는 `/dev/sdb`나 `/dev/disk/by-id/...` 링크, macOS는 `/dev/disk4`나 `/dev/rdisk4`(같은 디스크이며 raw 장치로 읽는다. sudo 필요), Windows는 관리자 터미널에서 `\\.\PhysicalDrive1` 또는 `E:` 같은 드라이브 문자(디스크와 시작 위치로 바꿔 읽는다). 다시 꽂으면 장치 이름과 번호가 바뀌므로 목록을 새로 본다. 다시 꽂은 디스크가 전에 본 디스크인지는 보고서를 저장해 두고 `necrofs devices --source disk.img --same-as report.json`으로 확인한다. same, different, unsure 중 하나로 답한다. macOS와 Windows의 장치 직접 읽기는 새 기능이다. 같은 종류의 기계에서 확인하기 전에는 이미지로 작업하기를 권한다.
+
+읽는 도중 디스크가 빠지면 종료 코드 23으로 멈추고, 읽지 못한 부분을 복구했다고 보고하지 않는다. 다시 연결하고 같은 명령을 다시 실행한다. 원본은 읽기 전용으로만 연다.
+
+원본의 쓰기를 멈추고 디스크를 마운트하지 않은 채로 둔다. 디스크를 직접 읽거나 이미지를 읽고, 이미지라면 SHA-256을 기록한다. 전체 디스크 안의 파일시스템 하나는 바이트 구간으로 고른다. 예: `necrofs scan --quick --source disk.img --offset 1048576 --length 67108864`. 전체 검사가 끊기면 같은 바이트에 같은 명령을 다시 실행할 때 `<카탈로그>.progress`에서 이어 간다. 크기·섹터 크기·내용이 다른 디스크면 그 명령이 바로 멈추고, 같아 보이는 디스크도 전체 해시가 맞아야 이어 간다. 진행 파일을 도구가 대신 지우는 일은 없다. 디스크가 빠지면 종료 23(SOURCE_GONE)으로 끝나고 배드 섹터로 기록하지 않는다. 별도 저장소에 복구한다. doctor로 권한과 공간을 점검하고, 보고가 `ready: true`일 때만 다음으로 간다. 원본이 쓰이는 중이면 `ready: false`와 이유(`not_ready`)가 나오며 doctor는 그래도 0으로 끝난다. inspect로 원본을 확인한다. plan으로 명령을 검토하고 scan, timeline, filter, dump 순서로 진행한다. 출력 해시를 삭제 전 자료와 비교하고 원본 해시를 다시 확인한다.
+
+먼저 훑어보려면 `necrofs scan --quick --source copy.img --json`을 실행한다. 빠른 검사는 저널과 저널이 가리키는 메타데이터, 후보의 내용만 읽는다. 마운트하지 않은 원본은 저널이 아직 반영되지 않은 상태가 정상이다. 커밋된 블록을 메모리에서만 겹쳐 읽고 원본에는 아무것도 쓰지 않는다. 카탈로그를 열거나 만들지 않는다. 결과의 `scan_kind`는 `quick`이고 `not_examined`에 보지 않은 것(원본 해시, 고아 지도, 빈 공간 탐색)이 나온다. 이것까지 보는 것이 기본값인 `necrofs scan --full --source copy.img --catalog case.sqlite`다. 빠른 검사에서 삭제 파일이 0개여도 복구할 것이 없다는 뜻이 아니다. `next_actions`에 나온 전체 검사를 실행한다.
+
+전체 검사는 빈 공간에서 파일을 많아야 4096개, 합계 1 GiB까지 추정한다. 보고에 LIMIT REACHED가 나오거나 `limits_reached`가 차 있거나 FREE_SPACE_LIMIT_REACHED 경고가 있으면 전부를 나열한 것이 아니다. `--max-inferred-files`나 `--max-inferred-bytes`를 올리고 다른 `--catalog`로 다시 검사한다. 예: `necrofs scan --source copy.img --catalog case2.sqlite --max-inferred-files 100000 --max-inferred-bytes 64GiB`. 저널로 뒷받침되는 파일에는 한도가 없다.
+
+결과는 `deleted_files`(삭제된 파일)와 `previous_versions`(지금도 있는 파일의 옛 블록 지도)를 따로 센다. 각각 이름이 남은 수, 합계 바이트, 상태별 개수, 손상 의심 수가 나온다. 최근 삭제 시각(유닉스 초)과 용량 상위 5개도 나온다. 손상 의심 비율은 할당 충돌이나 0으로 비워진 흔적이 있는 후보의 비율이다. 후보가 없으면 비율과 삭제 시각은 `null`이다. 일반 실행의 진행률은 표준 오류에, `--agent`의 진행 사건은 표준 출력에 기록된다.
 
 에이전트 모드에서는 표준 출력의 JSON을 한 줄씩 읽고 마지막 result의 ok와 exit_code를 확인한다. 각 파일의 ok는 manifest에서 별도로 확인한다. plan은 파일을 만들지 않는다. 검토한 steps의 argv를 셸 없이 그대로 전달할 수 있다. --force-live, --allow-same-device, --no-verify-hash, --i-understand-this-erases는 종료 22와 needs_human으로 거절한다.
 
@@ -12,7 +28,7 @@ necrofs --agent plan --source copy.img --target restored
 necrofs filter --source copy.img --catalog case.sqlite --filter status:partial
 ```
 
-`necrofs inspect --source copy.img --json`으로 구조와 위험 신호를 읽는다. inspect는 표준 출력과 오류 출력만 사용한다. --target, --catalog, --log, --plugin-work-dir로 예정된 경로를 검사한다. SQLite 부속 파일도 검사한다. 종료 20이면 저장 위치를 바꾼다. 종료 22는 원본이 쓰기 가능하게 마운트된 상태다. 언마운트 사본을 우선 사용한다. 사람이 --force-live를 지정하면 LIVE_SOURCE 경고와 함께 읽는다. 일반 이미지에는 원래 하드웨어 정보가 없으므로 discard 지원 여부는 알 수 없음으로 표시한다.
+`necrofs inspect --source copy.img --json`으로 구조와 위험 신호를 읽는다. inspect는 표준 출력과 오류 출력만 사용한다. --target, --catalog, --log, --plugin-work-dir로 예정된 경로를 검사한다. SQLite 부속 파일도 검사한다. 종료 20이면 저장 위치를 바꾼다. 쓰기 가능하거나 상태를 판단할 수 없는 원본은 종료 코드 22로 끝나며, 메시지에 마운트마다 이유와 사용자가 할 수 있는 일이 나온다. 이미 읽기 전용으로 마운트된 파일시스템은 READ_ONLY_MOUNT 경고와 함께 읽는다. 일반 이미지에는 원래 하드웨어 정보가 없으므로 discard 지원 여부는 알 수 없음으로 표시한다.
 
 현재 트리와 외부 목록을 대조하려면 `necrofs inspect --source before.img --live-tree --json`을 사용한다. inode 크기까지 내용을 읽어 해시하고 빈 구간과 미기록 extent는 0으로 처리한다. 경로의 비ASCII·제어·퍼센트 바이트는 %HH로 표현한다. 시각은 유닉스 초다. 읽기 오류가 있으면 해시가 없을 수 있다. 대형 이미지에서 구조 정보만 보려면 --live-tree를 생략한다.
 

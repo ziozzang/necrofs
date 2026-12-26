@@ -1,0 +1,388 @@
+//! The screen's only door to the rest of the program and to the operating system. Reading a
+//! source, judging it, scanning, exporting and every platform function are called from here and
+//! nowhere else in `tui`, so a change on the other side is followed by changing this file alone.
+use super::{
+    lang::Lang,
+    model::{Depth, Trace},
+    text,
+};
+use crate::{
+    catalog,
+    cli::{Dump, Scan},
+    disk::{self, Selection},
+    error::{Error, Result},
+    export::Destination,
+    fs_ext::{
+        history::{self, Event},
+        recovery::{Candidate, Recovery},
+    },
+    progress::Progress,
+    recover::{self, Evidence, Pick},
+    safety::{
+        guard::Source,
+        platform::{self, console, identity},
+    },
+};
+use std::{
+    cmp::Ordering,
+    collections::BTreeSet,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+pub(super) use console::{
+    Elevation, UNICODE, letter_keys, plain_lines, preferred_languages, stop_requests,
+};
+pub(super) use disk::{FsKind, Origin, Region};
+/// What a disk looked like when it was chosen, to recognize it after it was unplugged. Names
+/// change when a disk is plugged in again, so they take no part.
+pub(super) use identity::{DiskIdentity as Seen, Sameness as Match, same_disk as compare};
+pub(super) use platform::{output::available_bytes, watch::INTERVAL};
+
+/// Start and length of the chosen part of a source. None reads the whole source.
+pub(super) type Range = Option<(u64, u64)>;
+
+/// An interrupted full scan of the same bytes goes on where it stopped.
+pub(super) const RESUMES: bool = true;
+
+/// A connected disk as the system describes the hardware. It is not opened for this list.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct DiskRow {
+    pub path: PathBuf,
+    pub model: Option<String>,
+    pub serial: Option<String>,
+    /// How it is attached, in capitals. Empty when the system does not say.
+    pub bus: String,
+    pub external: bool,
+    pub size: u64,
+    /// Whether this process may read it. None when only opening it would tell.
+    pub readable: Option<bool>,
+    /// Whether some part of it is mounted. None until checked.
+    pub in_use: Option<bool>,
+    /// Why the system could not describe it completely, such as an empty card reader.
+    pub problem: Option<String>,
+}
+
+/// List whole disks. A disk that cannot be read or fully described is still listed.
+pub(super) fn disks() -> Result<Vec<DiskRow>> {
+    let shown = |s: String| text::show(s.trim().as_bytes());
+    let mut rows: Vec<DiskRow> = platform::devices(false)?
+        .into_iter()
+        .filter(|d| d.kind == "disk")
+        // Compressed memory never held a filesystem to recover.
+        .filter(|d| d.class != "memory")
+        .map(|d| DiskRow {
+            model: d.model.map(shown).filter(|m| !m.is_empty()),
+            serial: d.serial,
+            bus: match d.bus {
+                "unknown" => String::new(),
+                bus => bus.to_uppercase(),
+            },
+            external: d.external == Some(true),
+            size: d.size_bytes,
+            readable: console::can_read(&d.source),
+            in_use: None,
+            problem: d.problem.map(shown),
+            path: d.source,
+        })
+        .collect();
+    rows.sort_by(|a, b| natural(&a.path.to_string_lossy(), &b.path.to_string_lossy()));
+    Ok(rows)
+}
+
+/// Whether some part of a disk is mounted in a way that forbids scanning it.
+pub(super) fn in_use(disk: &Path) -> bool {
+    matches!(allowed(disk, None), Err(Error::Live(_)))
+}
+
+/// Ask the engine whether a range is free to scan, looking at every use of the whole disk.
+fn allowed(disk: &Path, range: Range) -> Result<()> {
+    let mut source = Source::resolve(disk)?;
+    if let Some((start, length)) = range {
+        source.select(start, length)?;
+    }
+    source.access().map(|_| ())
+}
+
+fn selection(range: Range) -> Selection {
+    Selection {
+        partition: None,
+        offset: range.map(|r| r.0),
+        length: range.map(|r| r.1),
+    }
+}
+
+/// Options that select every candidate in one range of a source.
+pub(super) fn everything(source: &Path, range: Range, catalog: &Path) -> Scan {
+    Scan {
+        source: source.into(),
+        catalog: catalog.into(),
+        json: false,
+        deleted_after: None,
+        deleted_before: None,
+        uid: None,
+        path_prefix: None,
+        predicates: Vec::new(),
+        region: selection(range),
+        max_inferred_files: None,
+        max_inferred_bytes: None,
+    }
+}
+
+/// The ranges a disk or image describes in its own bytes.
+pub(super) struct Layout {
+    pub size: u64,
+    pub regions: Vec<Region>,
+    /// Why a range cannot be chosen, in the same order.
+    pub refused: Vec<Option<Error>>,
+    pub notes: Vec<String>,
+}
+
+/// Read the tables of a disk or image, or search all of it for filesystems no table lists.
+pub(super) fn layout(path: &Path, deep: bool, progress: &Progress) -> Result<Layout> {
+    let (_, reader) = Selection::open_all(path)?;
+    let mut options = disk::Options::default();
+    if deep {
+        options.search_bytes = u64::MAX;
+        options.always_search = true;
+    }
+    let mut phase = progress.phase(
+        "superblock_search",
+        "Searching for filesystems",
+        reader.length,
+    )?;
+    let layout = disk::layout(&reader, &options, &mut |done, _| phase.set(done))?;
+    let range = |r: &Region| Some((r.start, r.len));
+    Ok(Layout {
+        size: reader.length,
+        refused: layout
+            .regions
+            .iter()
+            .map(|r| allowed(path, range(r)).err())
+            .collect(),
+        regions: layout.regions,
+        notes: layout.notes,
+    })
+}
+
+/// Describe a disk or image by its hardware and its first bytes. Reads about a mebibyte.
+pub(super) fn look(path: &Path, range: Range) -> Result<Seen> {
+    let (source, reader) = Selection::open_all(path)?;
+    let content = identity::content(&reader, Some(range.map_or(0, |r| r.0)))?;
+    Ok(identity::describe(
+        &source.path,
+        reader.source_length(),
+        reader.sector_size(),
+        Some(content),
+    ))
+}
+
+/// Open a range for reading only, through the same door as the commands.
+fn evidence(path: &Path, range: Range) -> Result<Evidence> {
+    let (source, reader) = selection(range).open(path)?;
+    Evidence::open(source, reader)
+}
+
+/// A range that passed the engine's checks.
+pub(super) struct Opened {
+    pub block_size: u32,
+    pub warnings: Vec<String>,
+}
+
+/// Where the source is stored, to tell at once whether a folder can take recovered files.
+pub(super) struct Storage(Source);
+
+impl Storage {
+    /// Reads mounts and device relations only.
+    pub(super) fn of(path: &Path, range: Range) -> Result<Self> {
+        let mut source = Source::resolve(path)?;
+        if let Some((start, length)) = range {
+            source.select(start, length)?;
+        }
+        Ok(Self(source))
+    }
+
+    /// Whether a file may be written there without touching the source's storage.
+    pub(super) fn accepts(&self, output: &Path) -> bool {
+        self.0.assert_not_on_source(output).is_ok()
+    }
+}
+
+pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
+    allowed(path, range)?;
+    let e = evidence(path, range)?;
+    let mut warnings: Vec<String> = e.fs.warnings().into_iter().map(Into::into).collect();
+    warnings.extend(e.source.warnings());
+    if e.source.discard == Some(true) {
+        warnings.push("DISCARD_SUPPORTED".into());
+    }
+    if !e.reader.bad_ranges.is_empty() {
+        warnings.push("BAD_RANGES".into());
+    }
+    Ok(Opened {
+        block_size: e.fs.block_size,
+        warnings,
+    })
+}
+
+/// Everything one scan found.
+pub(super) struct Scanned {
+    pub rows: Vec<Candidate>,
+    pub warnings: Vec<String>,
+    pub trace: Trace,
+    /// The scan went on from an interrupted one.
+    pub resumed: bool,
+    /// Options to raise because the free-space search stopped at them.
+    pub limits: Vec<String>,
+}
+
+pub(super) fn scan(
+    path: &Path,
+    range: Range,
+    catalog: &Path,
+    depth: Depth,
+    progress: &Progress,
+) -> Result<Scanned> {
+    let options = everything(path, range, catalog);
+    if depth == Depth::Quick {
+        let (source, reader) = options.region.open(path)?;
+        let quick = recover::quick_evidence(source, reader, progress)?;
+        return Ok(Scanned {
+            trace: Trace::collect(&quick.history),
+            rows: quick.rows,
+            warnings: quick.history.journal.warnings,
+            resumed: false,
+            limits: Vec::new(),
+        });
+    }
+    let full = recover::full_inventory(&options, false, progress, |h| h.map(Trace::collect))?;
+    // A reopened catalog holds the files. Read the journal again for their history.
+    let trace = match full.note {
+        Some(trace) => trace,
+        None => {
+            let mut e = evidence(path, range)?;
+            Trace::collect(&history::read(&mut e.reader, &e.fs, progress)?)
+        }
+    };
+    Ok(Scanned {
+        rows: full.view.rows,
+        warnings: full.view.warnings,
+        trace,
+        resumed: full.resumed,
+        limits: full
+            .limits_reached
+            .iter()
+            .map(|l| format!("{} {}", l.option, l.value))
+            .collect(),
+    })
+}
+
+/// Whether an interrupted full scan left its progress beside this catalog.
+pub(super) fn unfinished(catalog: &Path) -> bool {
+    catalog::progress_path(catalog)
+        .try_exists()
+        .unwrap_or(false)
+}
+
+/// Write one file as an export would, into `out`. Returns the hash of the whole file once every
+/// byte was accepted.
+pub(super) fn stream(
+    path: &Path,
+    range: Range,
+    event: Event,
+    out: &mut impl Write,
+    progress: &Progress,
+) -> Result<String> {
+    let mut e = evidence(path, range)?;
+    let mut recovery = Recovery::for_dump(&mut e.reader, &e.fs, progress)?;
+    Ok(recovery
+        .stream(event, &mut progress.watch(out))?
+        .content_sha256)
+}
+
+/// Bytes an export needs and bytes free at its destination. Creates nothing.
+pub(super) fn preflight(
+    options: &Dump,
+    rows: &mut dyn Iterator<Item = &Candidate>,
+) -> Result<(u64, u64)> {
+    let (source, _) = options.scan.region.open(&options.scan.source)?;
+    source.access()?;
+    source.guard_catalog(&options.scan.catalog)?;
+    let destination = Destination::check(options, &source)?;
+    if !platform::output::can_write_dir(&destination.parent)? {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    }
+    let available = available_bytes(&destination.parent)?;
+    let plan = destination.plan(options, rows, &[], 0)?;
+    Ok((plan.required_bytes, available))
+}
+
+/// Recover exactly these rows. Returns the folder and its manifest.
+pub(super) fn export<'a>(
+    options: &Dump,
+    rows: impl Iterator<Item = &'a Candidate>,
+    progress: &Progress,
+) -> Result<(PathBuf, serde_json::Value)> {
+    let picks: BTreeSet<Pick> = rows.map(Pick::of).collect();
+    let done = recover::export_files(options, Some(&picks), progress, |_| Ok(()))?
+        .ok_or_else(|| Error::Invalid("nothing was written".into()))?;
+    Ok((done.target, done.manifest))
+}
+
+/// The name people use for a disk or image: sdb, disk2, "Disk 1" or a file name.
+pub(super) fn name(path: &Path, l: Lang) -> String {
+    match console::drive_number(&path.to_string_lossy()) {
+        Some(n) => format!("{} {n}", l.t("Disk")),
+        None => text::show(console::short_name(path).as_bytes()),
+    }
+}
+
+/// How to get permission, and the command to run.
+pub(super) fn elevated(source: &Path, l: Lang) -> (Elevation, String) {
+    // Tests run under another name, which would only confuse in recorded screens.
+    let program = std::env::current_exe()
+        .ok()
+        .filter(|_| !cfg!(test))
+        .map_or_else(|| "necrofs".into(), |p| p.to_string_lossy().into_owned());
+    let (how, command) = console::elevated(
+        &program,
+        &source.to_string_lossy(),
+        (l != Lang::EN).then(|| l.code()),
+    );
+    (how, text::show(command.as_bytes()))
+}
+
+/// Order names so that disk 10 follows disk 9.
+fn natural(a: &str, b: &str) -> Ordering {
+    let split = |s: &str| {
+        let digits = s.len() - s.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let (head, number) = s.split_at(s.len() - digits);
+        (head.to_owned(), number.parse::<u64>().unwrap_or(0))
+    };
+    split(a).cmp(&split(b)).then_with(|| a.cmp(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disks_are_named_as_their_system_names_them() {
+        let drive = Path::new(r"\\.\PhysicalDrive1");
+        assert_eq!(name(drive, Lang::KO), "디스크 1");
+        assert_eq!(name(drive, Lang::EN), "Disk 1");
+        assert_eq!(name(Path::new("/dev/sdb"), Lang::KO), "sdb");
+        let raw = name(Path::new("/dev/rdisk2"), Lang::KO);
+        assert_eq!(
+            raw,
+            if cfg!(target_os = "macos") {
+                "disk2"
+            } else {
+                "rdisk2"
+            }
+        );
+        let mut order = vec!["d10", "d9", "a", "d1"];
+        order.sort_by(|a, b| natural(a, b));
+        assert_eq!(order, ["a", "d1", "d9", "d10"]);
+    }
+}

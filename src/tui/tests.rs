@@ -1,0 +1,983 @@
+//! Drawing and keys without a terminal, so that they run on every system. Rows are made up.
+use super::{
+    app::{Action, App, Dialog, Place, Side},
+    engine::{Disk, Exported, Preflight, Probe, Reply, Slice, Target, Task, Trouble},
+    lang::Lang,
+    link::{DiskRow, Match, Opened, Seen},
+    model::{Depth, Entry, Findings, Item, Listing, SortKey, Trace, Transaction, Version},
+    preview::Preview,
+    region::{FsKind, Origin, Region},
+    screen::{CUT, Charset, Screen},
+    view,
+};
+use crate::{error::Error, fs_ext::recovery::Candidate};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use std::path::{Path, PathBuf};
+
+const MIB: u64 = 1 << 20;
+
+fn candidate(i: u32, path: &str, size: u64, status: &str, seq: Option<u32>) -> Candidate {
+    serde_json::from_value(serde_json::json!({
+        "ino": 12 + i, "generation": 7, "size": size, "mtime": 1_700_000_000, "uid": 1000 + i % 2,
+        "deleted_at": seq.map(|s| 1_700_000_000 + s * 60), "deleted_seq": seq,
+        "name": "x", "path": path, "name_evidence": [path],
+        "runs": [{"logical": 0, "physical": 500 + i, "length": size.div_ceil(4096), "unwritten": false}],
+        "kind": "DELETED", "status": status, "trusted": status == "VERIFIED",
+        "engine": "journal", "name_status": "verified", "free_block_ratio": 1.0,
+        "damaged_ranges": if status == "PARTIAL" { vec![[4096, 8192]] } else { vec![] },
+        "content_sha256": format!("{i:064x}")
+    }))
+    .unwrap()
+}
+
+fn sample() -> Vec<Candidate> {
+    vec![
+        candidate(
+            0,
+            "/photos/2023/%EC%A0%9C%EC%A3%BC.jpg",
+            3 * MIB,
+            "VERIFIED",
+            Some(4),
+        ),
+        candidate(1, "/photos/2023/beach.jpg", 5 * MIB, "PARTIAL", Some(4)),
+        candidate(2, "/photos/notes.txt", 812, "VERIFIED", Some(2)),
+        candidate(3, "/work/report.docx", 48_000, "UNVERIFIED", Some(9)),
+        candidate(4, "/work/%1B[2J.csv", 100, "TRIMMED_SUSPECT", None),
+    ]
+}
+
+fn findings(rows: Vec<Candidate>, depth: Depth) -> Findings {
+    let transactions = [2, 4, 9]
+        .map(|seq| Transaction {
+            seq,
+            block: seq * 10,
+            time: Some(1_700_000_000 + u64::from(seq) * 60),
+            committed: true,
+            copies: 3,
+            bad_copies: 0,
+        })
+        .into();
+    let trace = Trace {
+        transactions,
+        ..Trace::default()
+    };
+    Findings::new(depth, rows, vec!["OLDER_INODE_COPY 13 seq 4".into()], trace)
+}
+
+fn disk(name: &str, model: &str, bus: &str, size: u64) -> DiskRow {
+    DiskRow {
+        path: PathBuf::from(name),
+        model: Some(model.into()),
+        serial: None,
+        bus: bus.into(),
+        external: bus == "USB",
+        size,
+        readable: Some(true),
+        in_use: Some(false),
+        problem: None,
+    }
+}
+
+fn app(lang: Lang) -> App {
+    // An empty folder, so that nothing on this machine reaches the snapshots.
+    let mut app = App::new(lang, true, Path::new("no-such-folder"));
+    app.letters = false;
+    settle(&mut app);
+    app
+}
+
+/// Show an empty folder that does not depend on this machine.
+fn settle(app: &mut App) {
+    for folder in [&mut app.folder, &mut app.images] {
+        folder.path = PathBuf::from("/recovery");
+        folder.error = None;
+        folder.free = Some(200 << 30);
+    }
+}
+
+/// Two disks, with the USB one opened to show its ranges.
+fn picking(lang: Lang) -> App {
+    let mut app = app(lang);
+    let mut system = disk("/dev/nvme0n1", "Fast SSD 1TB", "", 1000 << 30);
+    system.in_use = Some(true);
+    app.reply(Reply::Disks(Ok(vec![
+        system,
+        disk("/dev/sdb", "Portable T7 Touch", "USB", 500 << 30),
+    ])));
+    press(&mut app, KeyCode::End);
+    let region = |start: u64, len: u64, n, label: Option<&str>, fs| Region {
+        start: start * MIB,
+        len: len * MIB,
+        origin: Origin::Gpt(n),
+        label: label.map(Into::into),
+        fs,
+    };
+    app.reply(Reply::Opened(
+        PathBuf::from("/dev/sdb"),
+        Ok(Disk {
+            path: PathBuf::from("/dev/sdb"),
+            size: 500 << 30,
+            regions: vec![
+                region(1, 512, 1, Some("EFI"), FsKind::Other("fat")),
+                region(513, 400 << 10, 2, Some("사진"), FsKind::Ext4),
+                region(513 + (400 << 10), 50 << 10, 3, None, FsKind::Encrypted),
+            ],
+            refused: vec![None, None, None],
+            notes: Vec::new(),
+            deep: false,
+        }),
+    ));
+    app
+}
+
+fn browsing(lang: Lang) -> App {
+    let mut app = app(lang);
+    app.reply(Reply::Scanned(Box::new(Ok(findings(
+        sample(),
+        Depth::Full,
+    )))));
+    press(&mut app, KeyCode::Enter);
+    app
+}
+
+/// A chosen partition of a stand-in file. Nothing reads its contents.
+fn probe(path: &Path, partition: u32) -> Probe {
+    Probe {
+        target: Target {
+            path: path.into(),
+            region: Region {
+                start: 513 * MIB,
+                len: 400 << 30,
+                origin: Origin::Gpt(partition),
+                label: Some("Photos".into()),
+                fs: FsKind::Ext4,
+            },
+        },
+        seen: Seen {
+            model: None,
+            serial: None,
+            size_bytes: 500 << 30,
+            sector_size: 512,
+            content: None,
+        },
+        opened: Opened {
+            block_size: 4096,
+            warnings: Vec::new(),
+        },
+    }
+}
+
+fn press(app: &mut App, code: KeyCode) {
+    app.key(KeyEvent::from(code));
+}
+
+fn show(app: &mut App, w: usize, h: usize) -> String {
+    let mut s = Screen::new(w, h, app.charset);
+    view::draw(app, &mut s);
+    s.text()
+}
+
+fn snapshot(name: &str, text: &str) {
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_path("snapshots");
+    settings.set_prepend_module_to_snapshot(false);
+    settings.set_omit_expression(true);
+    settings.bind(|| insta::assert_snapshot!(name, text));
+}
+
+/// Times are shown in local time, which differs between machines.
+fn without_times(text: &str) -> String {
+    let mut out = String::new();
+    for word in text.split_inclusive(' ') {
+        let bare = word.trim_end();
+        let date = bare.len() == 10 && bare.starts_with("2023-11-");
+        let time = bare.len() >= 5
+            && bare.bytes().all(|b| b.is_ascii_digit() || b == b':')
+            && bare.contains(':');
+        if date || time {
+            out.push_str(&"_".repeat(bare.len()));
+            out.push_str(&word[bare.len()..]);
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
+#[test]
+fn main_screens_look_as_recorded() {
+    snapshot("pick-en", &show(&mut picking(Lang::EN), 80, 24));
+    snapshot("pick-ko", &show(&mut picking(Lang::KO), 80, 24));
+    let mut app = browsing(Lang::KO);
+    press(&mut app, KeyCode::Enter);
+    snapshot("files-ko", &without_times(&show(&mut app, 80, 24)));
+    let mut app = browsing(Lang::EN);
+    app.act(Action::Shape);
+    snapshot("flat-en", &without_times(&show(&mut app, 130, 24)));
+    app.act(Action::Help);
+    snapshot("help-en", &without_times(&show(&mut app, 80, 40)));
+    press(&mut app, KeyCode::Esc);
+    app.act(Action::Menu);
+    snapshot("menu-en", &without_times(&show(&mut app, 80, 16)));
+    press(&mut app, KeyCode::Esc);
+    app.act(Action::Filter);
+    snapshot("filter-en", &without_times(&show(&mut app, 80, 24)));
+}
+
+#[test]
+fn names_are_readable_and_cannot_control_the_terminal() {
+    let mut app = browsing(Lang::KO);
+    app.act(Action::Shape);
+    let text = show(&mut app, 100, 24);
+    assert!(text.contains("/photos/2023/제주.jpg"));
+    assert!(text.contains("␛[2J.csv") && !text.contains('\x1b'));
+}
+
+#[test]
+fn every_function_key_has_a_letter_and_an_escape_digit() {
+    use super::{app::KEYS, view::LETTERS};
+    for (i, letter) in LETTERS.iter().enumerate() {
+        let state = |prepare: &dyn Fn(&mut App)| {
+            let mut app = browsing(Lang::EN);
+            prepare(&mut app);
+            show(&mut app, 90, 30)
+        };
+        let function = state(&|a| press(a, KeyCode::F(i as u8 + 1)));
+        let by_letter = state(&|a| press(a, KeyCode::Char(letter.chars().next().unwrap())));
+        assert_eq!(function, by_letter, "{:?}", KEYS[i].0);
+        let digit = char::from_digit((i as u32 + 1) % 10, 10).unwrap();
+        let escaped = state(&|a| {
+            press(a, KeyCode::Esc);
+            press(a, KeyCode::Char(digit));
+        });
+        assert_eq!(function, escaped, "{:?}", KEYS[i].0);
+        // Some terminals send Escape and the digit as one Alt key.
+        let alt = state(&|a| a.key(KeyEvent::new(KeyCode::Char(digit), KeyModifiers::ALT)));
+        assert_eq!(function, alt, "{:?}", KEYS[i].0);
+    }
+    let mut app = browsing(Lang::EN);
+    app.letters = true;
+    let last = show(&mut app, 80, 24).lines().last().unwrap().to_owned();
+    assert!(
+        last.starts_with("?Help") && last.contains("xRescue"),
+        "{last}"
+    );
+}
+
+#[test]
+fn the_selected_file_and_marks_survive_every_view() {
+    let mut app = browsing(Lang::EN);
+    let found = |app: &App| app.found.as_ref().unwrap().path(app.current().unwrap());
+    press(&mut app, KeyCode::Char('/'));
+    for c in "beach".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(found(&app), "/photos/2023/beach.jpg");
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Up);
+    for action in [
+        Action::Times,
+        Action::Times,
+        Action::Shape,
+        Action::Shape,
+        Action::Language,
+    ] {
+        app.act(action);
+        assert_eq!(found(&app), "/photos/2023/beach.jpg", "{action:?}");
+        assert_eq!(app.list.as_ref().unwrap().marked, 1);
+    }
+    // A full scan replaces a quick one without losing the marks or the place.
+    app.reply(Reply::Scanned(Box::new(Ok(findings(
+        sample(),
+        Depth::Full,
+    )))));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(found(&app), "/photos/2023/beach.jpg");
+    assert_eq!(app.list.as_ref().unwrap().marked_bytes, 5 * MIB);
+}
+
+#[test]
+fn folders_filters_and_order() {
+    let mut app = browsing(Lang::EN);
+    // Marking a folder marks everything below it.
+    press(&mut app, KeyCode::Char(' '));
+    let list = |a: &App| -> Vec<String> {
+        let (f, l) = (a.found.as_ref().unwrap(), a.list.as_ref().unwrap());
+        l.items
+            .iter()
+            .map(|i| match i {
+                Item::Folder(n) => format!(
+                    "{}/ {} {}",
+                    f.folders[*n].name, f.folders[*n].count, f.folders[*n].marked
+                ),
+                Item::File(n) => f.names[*n].clone(),
+                _ => "..".into(),
+            })
+            .collect()
+    };
+    assert_eq!(list(&app), ["photos/ 3 3", "work/ 2 0"]);
+    // Damaged files only: folders that show nothing disappear, marks stay.
+    press(&mut app, KeyCode::F(4));
+    for code in [
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Char(' '),
+    ] {
+        press(&mut app, code);
+    }
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Right);
+        if let Some(Dialog::Form(_)) = app.dialogs.last() {}
+    }
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(list(&app), ["photos/ 1 1"]);
+    assert_eq!(app.list.as_ref().unwrap().marked, 3);
+    press(&mut app, KeyCode::F(8));
+    assert_eq!(app.list.as_ref().unwrap().marked, 0);
+
+    let mut found = findings(sample(), Depth::Full);
+    let mut l = Listing::new(&mut found);
+    (l.flat, l.sort, l.descending) = (true, SortKey::Size, true);
+    l.arrange(&found);
+    let sizes: Vec<u64> = l
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::File(n) => Some(found.rows[*n].event.size),
+            _ => None,
+        })
+        .collect();
+    assert!(sizes.windows(2).all(|w| w[0] >= w[1]) && sizes.len() == 5);
+    // Oldest deletion first, and an unknown time last in either direction.
+    let order = |l: &Listing| -> Vec<usize> {
+        l.times
+            .iter()
+            .filter_map(|i| {
+                if let Item::File(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    assert_eq!(order(&l), [2, 0, 1, 3, 4]);
+    l.newest_first = true;
+    l.arrange_times(&found);
+    assert_eq!(order(&l), [3, 0, 1, 2, 4]);
+}
+
+#[test]
+fn a_bad_date_keeps_the_filter_dialog_open() {
+    let mut app = browsing(Lang::EN);
+    press(&mut app, KeyCode::F(4));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Enter);
+    let text = show(&mut app, 80, 24);
+    assert!(text.contains("write a date like 2026-01-31"), "{text}");
+    assert!(!app.list.as_ref().unwrap().filter.active());
+}
+
+#[test]
+fn only_visible_rows_are_formatted() {
+    let rows = (0..100_000)
+        .map(|i| {
+            candidate(
+                i,
+                &format!("/d{}/f{i}.dat", i % 100),
+                10,
+                "VERIFIED",
+                Some(i % 50),
+            )
+        })
+        .collect();
+    let mut app = app(Lang::EN);
+    app.reply(Reply::Scanned(Box::new(Ok(findings(rows, Depth::Full)))));
+    press(&mut app, KeyCode::Enter);
+    app.act(Action::Shape);
+    press(&mut app, KeyCode::End);
+    view::FORMATTED.set(0);
+    let text = show(&mut app, 100, 40);
+    assert!(view::FORMATTED.get() < 80, "{} rows", view::FORMATTED.get());
+    assert!(
+        text.contains("f99999.dat") || text.contains("f99"),
+        "{text}"
+    );
+}
+
+#[test]
+fn plugging_a_disk_in_keeps_the_cursor_on_the_same_disk() {
+    let mut app = picking(Lang::KO);
+    app.side = Side::Left;
+    let at = app.disk_cursor.at;
+    let mut rows = app.disks.as_ref().unwrap().as_ref().unwrap().clone();
+    rows.insert(1, disk("/dev/sda", "Stick", "USB", 32 << 30));
+    app.reply(Reply::Disks(Ok(rows.clone())));
+    assert_eq!(app.disk_cursor.at, at + 1);
+    let text = show(&mut app, 100, 24);
+    assert!(text.contains("새 디스크가 연결되었습니다: sda"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.contains("Stick") && l.contains("새로")),
+        "{text}"
+    );
+    // Unplugging the opened disk closes its ranges.
+    rows.retain(|r| r.path != Path::new("/dev/sdb"));
+    app.reply(Reply::Disks(Ok(rows)));
+    assert!(app.disk.is_none());
+    assert!(show(&mut app, 100, 24).contains("디스크가 빠졌습니다: sdb"));
+}
+
+#[test]
+fn a_disk_without_permission_stays_listed_with_the_command_to_run() {
+    let mut app = picking(Lang::KO);
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let trouble = Trouble::from(Error::Io(denied));
+    app.reply(Reply::Opened(PathBuf::from("/dev/sdb"), Err(trouble)));
+    let text = show(&mut app, 120, 30);
+    assert!(
+        text.contains("관리자 권한이 필요합니다") && text.contains("sdb"),
+        "{text}"
+    );
+    let steps = app.permission_steps(Path::new("/dev/sdb"));
+    assert!(steps[1].ends_with(" tui --lang ko --source /dev/sdb"));
+    assert_eq!(steps[1].starts_with("sudo "), cfg!(unix));
+}
+
+#[test]
+fn windows_disk_paths_are_shown_as_numbers() {
+    let mut app = app(Lang::KO);
+    app.reply(Reply::Disks(Ok(vec![disk(
+        r"\\.\PhysicalDrive1",
+        "Portable",
+        "USB",
+        1 << 40,
+    )])));
+    let text = show(&mut app, 100, 24);
+    assert!(
+        text.contains("디스크 1") && text.contains("Portable") && text.contains("USB"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_older_console_gets_plain_lines_but_keeps_hangul() {
+    let mut app = browsing(Lang::KO);
+    app.charset = Charset::PlainLines;
+    let text = show(&mut app, 80, 24);
+    assert!(text.contains("지워진 파일") && text.contains("+---"));
+    assert!(
+        !text.contains(['═', '║', '╔', '─', '·', '►', '█']),
+        "{text}"
+    );
+}
+
+#[test]
+fn every_size_can_be_drawn() {
+    for (w, h) in (1..150)
+        .step_by(13)
+        .flat_map(|w| (1..50).step_by(7).map(move |h| (w, h)))
+    {
+        let mut a = picking(Lang::KO);
+        show(&mut a, w, h);
+        let mut b = browsing(Lang::EN);
+        for action in [Action::Times, Action::Filter, Action::Help, Action::Menu] {
+            b.act(action);
+            show(&mut b, w, h);
+        }
+    }
+}
+
+#[test]
+fn the_mouse_reaches_rows_keys_and_menus() {
+    let mut app = browsing(Lang::EN);
+    let click = |app: &mut App, needle: &str| {
+        let text = show(app, 100, 24);
+        let (y, line) = text
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(needle))
+            .unwrap();
+        let x = super::text::width(&line[..line.find(needle).unwrap()]);
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x as u16,
+            row: y as u16,
+            modifiers: KeyModifiers::NONE,
+        });
+    };
+    click(&mut app, "work");
+    click(&mut app, "work");
+    assert!(show(&mut app, 100, 24).contains("Deleted: /work"));
+    click(&mut app, "Time");
+    assert_eq!(app.place, Place::Times);
+    click(&mut app, "View");
+    click(&mut app, "Tree / flat");
+    assert!(show(&mut app, 100, 24).contains("all files"));
+}
+
+#[test]
+fn a_different_disk_never_continues_the_work() {
+    // Without a lost disk an answer about recognition changes nothing.
+    let mut app = browsing(Lang::EN);
+    app.reply(Reply::Recognized(
+        PathBuf::from("/dev/sdc"),
+        Ok(Match::Same),
+    ));
+    assert!(app.lost.is_none() && app.task().is_none() && app.dialogs.is_empty());
+}
+
+#[test]
+fn no_wording_is_cut_on_a_standard_screen() {
+    let found = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    for l in Lang::all() {
+        let check = |app: &mut App, what: &str| {
+            CUT.with_borrow_mut(Vec::clear);
+            show(app, 80, 24);
+            let cut = CUT.with_borrow(Clone::clone);
+            let line = |text| format!("{} {what}: {text}", l.name());
+            found.borrow_mut().extend(cut.into_iter().map(line));
+        };
+        let mut empty = app(l);
+        check(&mut empty, "start");
+        let mut p = picking(l);
+        check(&mut p, "ranges");
+        for code in [KeyCode::Up, KeyCode::End] {
+            press(&mut p, code);
+            check(&mut p, "range notes");
+        }
+        p.side = Side::Left;
+        for _ in 0..4 {
+            check(&mut p, "disk");
+            press(&mut p, KeyCode::Up);
+        }
+        press(&mut p, KeyCode::Down);
+        press(&mut p, KeyCode::Enter);
+        check(&mut p, "path");
+        let mut denied = picking(l);
+        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        denied.reply(Reply::Opened(
+            PathBuf::from("/dev/sdb"),
+            Err(Error::Io(error).into()),
+        ));
+        check(&mut denied, "permission");
+        for error in [
+            Error::Live("/dev/sdb1 is mounted at /media/disk and can be written to. Run: umount /media/disk".into()),
+            Error::Output("x".into()),
+            Error::Invalid("catalog belongs to different source bytes".into()),
+            Error::Invalid("missing Ext signature at 0x438".into()),
+            Error::ResourceLimit("x"),
+        ] {
+            let mut a = browsing(l);
+            a.reply(Reply::Probed(Box::new(Err(error.into()))));
+            check(&mut a, "refusal");
+        }
+        for depth in [Depth::Quick, Depth::Full] {
+            let mut a = app(l);
+            a.reply(Reply::Scanned(Box::new(Ok(findings(sample(), depth)))));
+            check(&mut a, "scan finished");
+            press(&mut a, KeyCode::Enter);
+            for action in [
+                Action::Shape,
+                Action::Times,
+                Action::Help,
+                Action::Filter,
+                Action::Sort,
+                Action::Find,
+                Action::MarkSome,
+                Action::UnmarkSome,
+                Action::Quit,
+                Action::Warnings,
+            ] {
+                a.act(action);
+                check(&mut a, &format!("{action:?}"));
+                a.dialogs.clear();
+            }
+            press(&mut a, KeyCode::Tab);
+            check(&mut a, "trace");
+            press(&mut a, KeyCode::Esc);
+            check(&mut a, "escape hint");
+            a.act(Action::Menu);
+            for _ in 0..4 {
+                check(&mut a, "menu");
+                press(&mut a, KeyCode::Right);
+            }
+        }
+    }
+    assert!(found.borrow().is_empty(), "{:#?}", found.borrow());
+}
+
+/// A result worth looking at: one folder with files in every state, and their history.
+fn showcase(depth: Depth) -> Findings {
+    let rows = [
+        ("budget-2026.xlsx", 48_211, "VERIFIED"),
+        ("field-notes.txt", 7_040, "VERIFIED"),
+        ("interview-03.wav", 41 * MIB, "PARTIAL"),
+        ("map.png", 2_310_004, "VERIFIED"),
+        ("measurements.csv", 912_377, "VERIFIED"),
+        ("measurements-old.csv", 640_112, "UNVERIFIED"),
+        ("slides.pdf", 6_120_448, "VERIFIED"),
+        ("thesis-draft.docx", 1_204_551, "VERIFIED"),
+    ];
+    let candidates = (0..).zip(rows).map(|(i, (name, size, status))| {
+        let seq = Some(if i % 3 == 0 { 4 } else { 9 });
+        candidate(i, &format!("/research/2026/{name}"), size, status, seq)
+    });
+    let mut found = findings(candidates.collect(), depth);
+    found.warnings.clear();
+    for ino in 12..20 {
+        let version = |seq, size, links, dtime| Version {
+            seq,
+            generation: 7,
+            size,
+            mtime: 1_700_000_000,
+            links,
+            dtime,
+            checksum: Some(true),
+            trusted: true,
+        };
+        let versions = vec![
+            version(2, 5_200, 1, 0),
+            version(4, 48_211, 1, 0),
+            version(4, 0, 0, 1_700_000_240),
+        ];
+        found.trace.versions.insert(ino, versions);
+        let entry = Entry {
+            seq: 2,
+            directory: 2049,
+            name: found.names[ino as usize - 12].clone(),
+            checksum: Some(true),
+        };
+        found.trace.names.insert(ino, vec![entry]);
+    }
+    found
+}
+
+/// Save every screen in every language, with colors, for people to look at. Runs only when
+/// NECROFS_SHOTS names a directory. The README pictures are not from here: they show the
+/// real program on the stored test images.
+#[test]
+fn pictures_of_every_screen() {
+    use KeyCode::{Char, Down, Enter, Up};
+    let Some(root) = std::env::var_os("NECROFS_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = folder.path().join("sdb");
+    std::fs::write(&stand_in, b"stands in for a disk").unwrap();
+    for l in Lang::all() {
+        let dir = root.join(l.code());
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |app: &mut App, name: &str, w: usize, h: usize| {
+            let mut s = Screen::new(w, h, app.charset);
+            view::draw(app, &mut s);
+            let mut bytes = Vec::new();
+            s.flush(&mut bytes, None).unwrap();
+            let mut terminal = vt100::Parser::new(h as u16, w as u16, 0);
+            terminal.process(&bytes);
+            let mut colored = Vec::new();
+            for row in terminal.screen().rows_formatted(0, w as u16) {
+                colored.extend(b"\x1b[0m");
+                colored.extend(row);
+                colored.push(b'\n');
+            }
+            std::fs::write(dir.join(format!("{name}.ansi")), colored).unwrap();
+            std::fs::write(dir.join(format!("{name}.txt")), s.text()).unwrap();
+        };
+        let ready = |color: bool| {
+            let mut a = picking(l);
+            a.theme = super::theme::Theme::new(color);
+            a.probe = Some(probe(&stand_in, 2));
+            a
+        };
+        let with_result = |color: bool| {
+            let mut a = ready(color);
+            a.reply(Reply::Scanned(Box::new(Ok(showcase(Depth::Full)))));
+            press(&mut a, Enter);
+            let mark = Char(' ');
+            for key in [mark, mark, Down, mark, Up, Up] {
+                press(&mut a, key);
+            }
+            a
+        };
+
+        save(&mut picking(l), "01-target", 100, 28);
+        let mut a = picking(l);
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let denied = Trouble::from(Error::Io(denied));
+        a.reply(Reply::Opened(PathBuf::from("/dev/sdb"), Err(denied)));
+        save(&mut a, "02-permission", 100, 28);
+        let mut a = picking(l);
+        a.reply(Reply::Probed(Box::new(Err(Error::Live(
+            "/dev/sdb1 is mounted at /media/disk and can be written to. Run: umount /media/disk"
+                .into(),
+        )
+        .into()))));
+        save(&mut a, "03-in-use", 100, 28);
+
+        let mut a = ready(true);
+        // Only the wording is drawn here. Nothing opens this path.
+        a.probe.as_mut().unwrap().target.path = PathBuf::from("/dev/sdb");
+        a.catalog = PathBuf::from("/recovery/sdb-p2.necrofs.sqlite");
+        a.act(Action::Scan);
+        save(&mut a, "04-confirm", 80, 24);
+        a.dialogs.clear();
+        a.probe = Some(probe(&stand_in, 2));
+        a.engine.pretend(Task::Scan(Depth::Full), |progress| {
+            for name in ["journal_blocks", "metadata_groups"] {
+                progress.phase(name, "", 1).unwrap().advance().unwrap();
+            }
+            progress.found(8);
+            progress.unreadable(2);
+            let mut phase = progress.phase("free_block_sweep", "", 100_000).unwrap();
+            for step in 0..15 {
+                phase.set(50_000 + step * 800).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        for _ in 0..12 {
+            a.tick();
+            std::thread::sleep(std::time::Duration::from_millis(110));
+        }
+        save(&mut a, "05-progress", 80, 24);
+        a.engine.job = None;
+        for (depth, name) in [
+            (Depth::Quick, "06-quick-finished"),
+            (Depth::Full, "07-full-finished"),
+        ] {
+            let mut a = ready(true);
+            a.reply(Reply::Scanned(Box::new(Ok(showcase(depth)))));
+            save(&mut a, name, 80, 24);
+        }
+
+        let mut a = with_result(true);
+        save(&mut a, "08-files", 100, 28);
+        save(&mut a, "09-files-80x24", 80, 24);
+        save(&mut a, "10-files-wide", 140, 30);
+        save(&mut a, "11-files-narrow", 50, 16);
+        press(&mut a, KeyCode::Tab);
+        save(&mut a, "12-folder-narrow", 50, 16);
+        press(&mut a, KeyCode::Tab);
+        for (action, name) in [
+            (Action::Filter, "13-filter"),
+            (Action::Sort, "14-sort"),
+            (Action::Find, "15-find"),
+            (Action::Menu, "16-menu"),
+            (Action::Help, "17-help"),
+            (Action::Quit, "18-quit"),
+        ] {
+            a.act(action);
+            save(&mut a, name, 80, 24);
+            a.dialogs.clear();
+        }
+        let page = "Station 7, 14:20\nwater level 1.42 m, clear\n\tsample A\u{2} kept cold\n";
+        for (hex, name) in [(false, "19-preview-text"), (true, "20-preview-hex")] {
+            let path = "/research/2026/interview-03.wav".to_owned();
+            let mut p = Preview::new(2, path, l.state("PARTIAL").to_owned());
+            p.hex = Some(hex);
+            a.preview = Some(p);
+            let bytes = page.repeat(400).into_bytes();
+            a.reply(Reply::Read(Ok(Slice {
+                row: 2,
+                start: 0,
+                size: bytes.len() as u64,
+                bytes,
+                damaged: vec![[96, 200]],
+                holes: vec![[320, 400]],
+                matches: Some(true),
+            })));
+            save(&mut a, name, 80, 24);
+        }
+        a.preview = None;
+        a.act(Action::Times);
+        save(&mut a, "21-timeline", 100, 28);
+        save(&mut a, "22-timeline-80x24", 80, 24);
+        press(&mut a, KeyCode::Tab);
+        save(&mut a, "23-trace-narrow", 50, 16);
+        press(&mut a, KeyCode::Tab);
+        a.act(Action::Times);
+        a.act(Action::Recover);
+        let answer = Preflight {
+            required: 9_800_000,
+            available: 200 << 30,
+        };
+        a.reply(Reply::Checked(a.check.ticket, Ok(answer)));
+        save(&mut a, "24-recover", 80, 24);
+        a.dialogs.clear();
+        let manifest = serde_json::json!({"files": [
+            {"status": "VERIFIED", "ok": true},
+            {"status": "VERIFIED", "ok": true},
+            {"status": "PARTIAL", "ok": false},
+        ]});
+        a.reply(Reply::Exported(Ok(Exported {
+            folder: PathBuf::from("/recovery/recovered"),
+            manifest,
+        })));
+        settle(&mut a);
+        save(&mut a, "25-recovered", 80, 24);
+
+        let mut a = ready(true);
+        a.lose_with(Some(Depth::Full));
+        save(&mut a, "26-disconnected", 80, 24);
+        a.reply(Reply::Recognized(
+            PathBuf::from("/dev/sdc"),
+            Ok(Match::Unsure),
+        ));
+        save(&mut a, "27-same-disk", 80, 24);
+        save(&mut with_result(false), "28-no-color", 80, 24);
+        let mut a = with_result(true);
+        a.charset = Charset::PlainLines;
+        save(&mut a, "29-plain-lines", 80, 24);
+        let mut a = ready(true);
+        a.reply(Reply::Scanned(Box::new(Ok(findings(
+            Vec::new(),
+            Depth::Full,
+        )))));
+        save(&mut a, "30-nothing-found", 80, 24);
+    }
+}
+
+/// Hand replies to the screen until no job is left.
+fn wait(app: &mut App) {
+    while app.task().is_some() {
+        let reply = app
+            .engine
+            .replies
+            .recv_timeout(std::time::Duration::from_secs(120));
+        app.reply(reply.expect("the job answers"));
+    }
+}
+
+#[test]
+fn an_unplugged_disk_stops_the_scan_and_continues_only_after_a_check() {
+    use super::region::images::unpack;
+    let dir = tempfile::tempdir().unwrap();
+    // Image files play the disks. Their names change as real ones do when plugged in again.
+    let path = |name: &str| dir.path().join(name);
+    unpack("images/F1/deleted.img.zst", &path("first"));
+    let row = |name: &str| disk(path(name).to_str().unwrap(), "Portable", "USB", 64 * MIB);
+    let mut app = App::new(Lang::EN, true, dir.path());
+    app.reply(Reply::Disks(Ok(vec![row("first")])));
+    app.engine.open(path("first"), false);
+    wait(&mut app);
+    press(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    assert!(show(&mut app, 80, 24).contains("Confirm target and scan"));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.task(), Some(Task::Scan(Depth::Full)));
+
+    app.reply(Reply::Disks(Ok(Vec::new())));
+    let text = show(&mut app, 80, 24);
+    assert!(
+        text.contains("disconnected") && app.lost.is_some(),
+        "{text}"
+    );
+    wait(&mut app);
+    assert!(
+        app.found.is_none(),
+        "an interrupted scan must not show results"
+    );
+    assert!(show(&mut app, 80, 24).contains("Plug it in again to continue"));
+
+    // Another disk of the same size is refused, and the wait goes on.
+    unpack("images/F2/deleted.img.zst", &path("other"));
+    app.reply(Reply::Disks(Ok(vec![row("other")])));
+    wait(&mut app);
+    assert!(show(&mut app, 80, 24).contains("A different disk"));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.lost.is_some());
+    app.reply(Reply::Disks(Ok(vec![row("other")])));
+    assert!(
+        app.task().is_none(),
+        "the same wrong disk is not examined again"
+    );
+
+    // The right contents under a new name: no serial number proves it, so the user decides.
+    std::fs::copy(path("first"), path("second")).unwrap();
+    app.reply(Reply::Disks(Ok(vec![row("other"), row("second")])));
+    wait(&mut app);
+    assert!(show(&mut app, 80, 24).contains("Is this the same disk?"));
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    assert!(show(&mut app, 80, 24).contains("Full scan finished"));
+    assert_eq!(app.found.as_ref().unwrap().rows.len(), 9);
+    assert_eq!(app.probe.as_ref().unwrap().target.path, path("second"));
+    assert!(app.lost.is_none());
+}
+
+#[test]
+fn a_stopped_full_scan_is_offered_again_and_goes_on() {
+    use super::region::images::unpack;
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("disk.img");
+    unpack("images/F1/deleted.img.zst", &image);
+    let mut app = App::new(Lang::EN, true, dir.path());
+    app.engine.open(image.clone(), false);
+    wait(&mut app);
+    press(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    // The journal has been read and saved when the search of free space begins.
+    let monitor = std::sync::Arc::clone(&app.engine.job.as_ref().unwrap().monitor);
+    *monitor.stop_at.lock().unwrap() = Some("orphan_map_blocks");
+    wait(&mut app);
+    let text = show(&mut app, 80, 24);
+    assert!(
+        text.contains("Progress is kept") && app.found.is_none(),
+        "{text}"
+    );
+    // The next dialog says so and offers the full scan first.
+    press(&mut app, KeyCode::F(2));
+    let text = show(&mut app, 80, 30);
+    assert!(
+        text.contains("An earlier full scan was interrupted"),
+        "{text}"
+    );
+    assert!(text.contains("(*) Full scan"), "{text}");
+    press(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    let text = show(&mut app, 80, 24);
+    assert!(
+        text.contains("Continued from the interrupted scan"),
+        "{text}"
+    );
+    assert_eq!(app.found.as_ref().unwrap().rows.len(), 9);
+    assert!(!super::link::unfinished(&app.catalog));
+}
+
+#[test]
+fn progress_shows_speed_and_unreadable_ranges() {
+    let mut app = browsing(Lang::EN);
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("disk"), b"x").unwrap();
+    app.probe = Some(probe(&folder.path().join("disk"), 1));
+    app.engine.pretend(Task::Scan(Depth::Full), |progress| {
+        progress.unreadable(3);
+        let mut phase = progress.phase("source_hash_bytes", "", 100 * MIB).unwrap();
+        for done in 0..12 {
+            phase.set(done * MIB).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    });
+    let mut text = String::new();
+    for _ in 0..15 {
+        app.tick();
+        text = show(&mut app, 80, 24);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let speed = app.speed().expect("a measured speed");
+    assert!((MIB..20 * MIB).contains(&speed), "{speed}");
+    assert!(
+        text.contains("Speed ") && text.contains("Unreadable ranges 3"),
+        "{text}"
+    );
+}

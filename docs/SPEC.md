@@ -9,7 +9,7 @@ These corrections take precedence. Experimental observations, documented values 
 - A block node's st_dev identifies devtmpfs. Compare its st_rdev with the output's st_dev (recalled, requires L3).
 - Treat a regular file with ext magic 0xEF53 at 0x438 as ImageFile. Scanning its host disk would select the wrong source.
 - Apply the target guard to catalog, WAL, logs and plugin workspace. A violation exits 20. The default relative necrofs_catalog.sqlite could otherwise write to the source.
-- Refuse rw-mounted sources with exit 22 by default. Only explicit --force-live permits a human to proceed. Label the output LIVE_SOURCE.
+- Refuse evidence that is writable or whose state cannot be determined with exit 22. Reading an unmounted disk directly is the default; a filesystem mounted read-only in its super options is the only accepted exception (6.11).
 - On EIO, zero-fill the affected range, record it in bad_ranges and continue.
 
 ### 4.2 Ext structures
@@ -64,7 +64,9 @@ This chapter overrides v0.1 and chapter 4 in case of conflict.
 
 ### 6.1 Safety layer
 
-Recognize BlockDevice, ImageFile and MountedPath, preferring an image, then an unmounted device, then a mounted path. BlockReader is the sole source I/O boundary. Open O_RDONLY | O_CLOEXEC. Route target, catalog, WAL, log and plugin workspace through guard::assert_not_on_source(). For an image, detect output on a loop mount of that image. Read sequentially in 1–4 MiB chunks where possible. Inspect reports rw mounts, needs_recovery, discard capability, fast_commit, inline_data, bigalloc, meta_bg, external journal and encryption.
+The source is read as an unmounted disk, byte by byte, on Linux, macOS and Windows. Recovery must not rely on kernel filesystem code or on the filesystem type the kernel reports (D36). A target is a disk or whole-disk image plus a start byte and a length, chosen with `--partition` or `--offset` and `--length` from the regions that `devices --source` reads from the disk itself. Operating-system code is confined to `safety::platform` (docs/PLATFORMS.md). A device that disappears ends the command with exit code 23 and is never treated as a bad sector.
+
+Recognize BlockDevice, ImageFile and, on Linux as an exception, MountedPath, preferring an image, then an unmounted device. BlockReader is the sole source I/O boundary. Open O_RDONLY | O_CLOEXEC. Route target, catalog, WAL, log and plugin workspace through guard::assert_not_on_source(). For an image, detect output on a loop mount of that image. Read sequentially in 1–4 MiB chunks where possible. Inspect reports rw mounts, needs_recovery, discard capability, fast_commit, inline_data, bigalloc, meta_bg, external journal and encryption.
 
 ### 6.2 Journal engine (fs_ext/jbd2.rs and journal/)
 
@@ -133,7 +135,7 @@ Find block-leading zlib headers 78 01, 78 9C or 78 DA. Inflate Git objects with 
 
 ### 6.8 Catalog
 
-Extend candidates with engine, status, ino, generation, uid, mtime, deleted_at, deleted_seq, size_exact (0/1), free_block_ratio, damaged_ranges_json and content_sha256. Add journal_tx(seq, first_jblk, commit_time, n_blocks, csum_ok), journal_inode_versions(ino, seq, jblk, generation, mode, uid, size, mtime, ctime, dtime, links, flags, extents_json, csum_ok), and journal_dirents(dir_fs_block, dir_ino, seq, ino, name, file_type). Store per-block-group checkpoints in scan_progress to resume large scans.
+Extend candidates with engine, status, ino, generation, uid, mtime, deleted_at, deleted_seq, size_exact (0/1), free_block_ratio, damaged_ranges_json and content_sha256. Add journal_tx(seq, first_jblk, commit_time, n_blocks, csum_ok), journal_inode_versions(ino, seq, jblk, generation, mode, uid, size, mtime, ctime, dtime, links, flags, extents_json, csum_ok), and journal_dirents(dir_fs_block, dir_ino, seq, ino, name, file_type). Store per-block-group checkpoints in scan_progress to resume large scans (6.11). Catalog version 15 records the byte range (region_start, region_len) in source and the scan kind, group counts, completeness, and whether the scan was continued in scan_progress, and the limits of the free-space search in scan_limits(max_inferred_files, max_inferred_bytes).
 
 ### 6.9 Dump
 
@@ -176,3 +178,34 @@ Failure results carry ok:false, exit_code, error.code, error.message, error.reme
 Use clap about/long_about and help/long_help for one-screen -h and full --help. Top-level after_long_help includes a six-step workflow, five safety rules, exit-code table and instruction for AI agents to start with agent-guide. Subcommand help gives purpose, reads/writes, prerequisites, defaults and units, ≥3 examples, exit codes and guide topics. Explain option ranges and pitfalls, e.g. --max-data-size in bytes, zero unlimited. No arguments prints a summary and guide hint and exits 2.
 
 Snapshot every command's help with insta. Parse all manual examples. Check explain coverage for every exit code, status and event code. Run plan's commands to successful recovery on S1.
+
+### 6.11 Source selection, scan kinds and resuming (new)
+
+**Reading an unmounted disk directly is the default.** A partition that needs recovery normally starts unmounted. The tool parses the bytes itself and relies neither on the kernel's filesystem code nor on the filesystem type the kernel reports. It never asks for or recommends a mount. A journal that was never replayed is the normal state with the most traces. Committed journal blocks are overlaid in memory only; nothing is written to the source.
+
+- A target is "disk (or whole-disk image) + first byte + length": `--source <disk or image> --partition <number>`, or `--offset <bytes> [--length <bytes>]`. There is one way to open it, `disk::Selection::open`. The range opens without a partition device node and with a damaged partition table. `--offset` without `--length` ends at the end of the filesystem that starts there. A scan never reads bytes outside the range. Catalogs and progress files record the range and are refused for another one.
+- Safety looks at every use of the whole disk (Linux: partitions, the parent disk, dm, md, loop; macOS: every mounted medium of the disk, including APFS volumes held by one of its partitions; Windows: every volume with a piece on the disk). Another part of the same disk that is in use is accepted only when device facts prove it cannot overlap the range, and reported as `SAME_DISK_IN_USE`. An unknown relation counts as an overlap. Output to another partition of the same disk follows the same test and is reported as `SAME_DISK_OUTPUT`.
+- A mounted source is the exception path. It is accepted only when the filesystem itself is read-only (`ro` in the Linux mountinfo super options, the read-only mount flag on macOS, the read-only volume flag on Windows). A mount point that is merely a read-only view (read-only bind) is refused. If anything is writable, a record is unreadable, or the kernel has a filesystem active that this process cannot see mounted, the command exits with 22 and says where, why and what the user can do. The tool never unmounts or remounts. An accepted read-only mount carries the `READ_ONLY_MOUNT` warning: mounting may have replayed the journal and reduced the traces.
+- Between read phases and at the end the source is looked at again (identity, size, mount state, raw bytes of the primary superblock). Any change stops the run without a result. A full scan also compares full hashes taken at its start and end.
+- The decision uses types that no operating system owns (`safety::access`: `Use`, `Writable`, `Access`, `judge`, `recheck`, `warnings`). The Linux, macOS and Windows layers only list what uses the storage, and the same rule and wording apply on all three. Reports carry the list as `source_state.uses`.
+- `doctor` diagnoses to the end. With a source that is in use it exits 0 and reports `ready: false` with the reasons in `not_ready`; every other command refuses such a source with exit 22.
+- `scan --quick` reads only the journal. `scan --full` (the default) hashes the source, reads the journal and searches orphan maps and all free space. They exclude each other. Reports carry `scan_kind` and `not_examined`. An empty quick result is not "nothing to recover" and names the full scan command.
+- A full scan records its search state at every block-group boundary in `scan_progress` of `<catalog>.progress`. The file also remembers the disk: model, serial number, size, sector size and a hash of the first megabyte of the range. Running the same command again stops at once when the disk is certainly another one, and otherwise continues only when the source bytes (full SHA-256), the range and the search limits are the same. It stops and names the file in every other case and never deletes it. An interrupted and a single-run scan must produce the same catalog. There is no wall-clock limit.
+- The free-space search infers at most `--max-inferred-files` files (default 4096) and `--max-inferred-bytes` bytes (default 1 GiB). Reaching a limit is announced in the warnings (`FREE_SPACE_LIMIT_REACHED`), in `limits_reached` of the reports and the manifest, and on the terminal. The catalog records the limits (table `scan_limits`: `max_inferred_files`, `max_inferred_bytes`). A catalog whose search stopped at a limit is neither reused nor replaced when a higher limit is asked for; the command asks for another catalog.
+- A damaged primary superblock is replaced by a backup superblock and damaged group descriptors by backup descriptors; the report says what was used. A filesystem that `devices --source` located only from its backups (`PRIMARY_SUPERBLOCK_MISSING`) is read the same way with the `--offset` and `--length` it lists. Backup descriptors can hold stale allocation flags, so no file is then reported as verified.
+- A failed chunk is read again sector by sector, each sector a fixed number of times; what stays unreadable is recorded and the scan continues. No file is reported as verified once such a range exists. A device that went away is not recorded as bad sectors: the read stops with `SOURCE_GONE` and exit code 23. After every failed read the device is asked whether it is still there, on all three systems. A reconnected disk is recognised by its identity and content (full hash and range), not by name.
+
+### 6.12 Terminal screen
+
+`necrofs tui [--source SOURCE] [--lang auto|en|ko]`, or `necrofs` without arguments on a terminal, opens a two-panel screen. It is refused in agent mode and without a terminal.
+
+1. **Target.** The left panel lists connected disks with model, size and USB, and opens image files or a typed path. The right panel lists the ranges read from the chosen disk itself, unlisted Ext filesystems and unused space. Nothing is mounted. A disk in use, or one that needs more rights, stays listed with the reason and the next step. New disks appear without moving the cursor.
+2. **Scan.** Quick reads the journal, full also reads free space and hashes the source. The screen shows the phase, progress, elapsed time, speed, files found and unreadable ranges. A remaining time appears only for steady sequential phases. Escape stops the work after a question.
+3. **Files.** Deleted files as folders or a flat list, beside the recovery folder. Mark, sort, find and filter by time, owner, state, method and name. States are words, not only colors.
+4. **Trace.** Deletions in journal order, with older copies, name evidence, damaged ranges and disk location of the selected file. Selection and marks are shared with the file list.
+5. **Preview.** Text or hexadecimal, with damaged and zero-filled ranges marked. Control characters never reach the terminal.
+6. **Recovery.** Only after a full scan, only to a new or empty directory. The result counts verified, partial and unverified files separately and names the manifest.
+
+If the disk is unplugged, work stops, unread data never enters a result, and the screen waits for the same disk (D85). The current target is visible on every screen. Function keys, a letter for each, and Escape followed by a digit do the same. The terminal is restored after errors, signals and crashes.
+
+The screen language follows the system and falls back to English. It never changes reports or files (D88, D89).

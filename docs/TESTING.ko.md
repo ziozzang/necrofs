@@ -160,3 +160,17 @@ F1~F4에 각각 before.img.zst, deleted.img.zst와 expected.json이 있다. 정�
 `cargo test --locked --test stage8`로 이름 복구를 검사한다. 두 판을 비교할 때는 `2c80c32`에서 빌드한 실행 파일을 `python3 tests/stage8_names.py target/release/necrofs --baseline 기존판경로`에 넘긴다. 두 실행 파일은 같은 읽기 전용 이미지와 각각 빈 출력 폴더·별도 카탈로그를 쓴다. 시험은 출력 바이트의 해시가 맞는 파일끼리 이름을 비교하고, 성공 표시마다 원래 경로와 해시를 확인한다. 원본 해시도 전후 대조한다. 커널이 삭제한 고정 S3는 그대로 쓴다. 대량 삭제·번호가 붙은 이웃·통째 삭제는 복사본에서 debugfs로 단서를 남긴 조건 실험이다. F3 사본에서는 저널에 기록된 디렉터리 항목 한 개를 앞 항목의 길이에 포함시켜 이름 잔여만 남긴다.
 
 F1은 리눅스에서 실제 rm으로 삭제한 고정 이미지다. 파일 9개의 삭제 시각, 크기 0, 빈 블록 목록을 확인하고 원래 경로와 출력 해시를 대조한다. 별도의 이미지에서는 파일 번호 재사용과 재삭제, 이름 단서의 충돌, 같은 추정 이름을 가진 두 파일의 출력을 검사한다. 손상된 64 KiB 디렉터리 블록은 단위 시험에서 검사한다.
+
+## 디스크 전체와 다른 운영체제
+
+`cargo test --locked --test portable`은 Linux, macOS, Windows에서 그대로 돌며 Python, zstd, e2fsprogs가 필요 없다. 저장된 시험 자료를 Rust 해제기로 풀고, 메모리에서 디스크 전체 이미지(GPT, 논리 파티션이 있는 MBR, 표가 사라진 디스크, 앞 1 MiB를 잃어 백업 슈퍼블록으로 읽는 파일시스템)를 만들어, 빈 PATH로 실제 실행 파일을 돌리고, 복구한 모든 파일을 삭제 전에 기록한 SHA-256과 비교한다. Linux에서는 시험 하나가 /proc/filesystems에 Ext가 없고 커널 모듈이 없고 /usr/sbin이 빈 격리된 마운트 이름공간에서도 같은 흐름을 돌리고, 그때 이미지 출력이 없는 도구의 이름을 대는지 확인한다. 이름공간을 만들 수 없으면 시스템 호출을 추적한다. 둘 다 안 되면 아무것도 확인하지 못한 것이므로 실패한다.
+
+`cargo test --locked --bin necrofs disk::`는 한 바이트씩 만든 이미지로 표와 슈퍼블록 해석기를 시험하며, 정해진 순서의 손상 1,500회를 포함한다. 장치 이름과 사용 중 판단은 운영체제별로 꾸며 낸 자료로 시험한다: Linux는 sysfs와 마운트 표, macOS는 레지스트리와 마운트 기록, Windows는 드라이버와 볼륨의 응답. macOS와 Windows의 규칙은 시스템 호출이 필요 없어서(`safety/platform/macos/rules.rs`, `windows/rules.rs`) 그 시험은 어느 운영체제에서든, Linux 개발 기계에서도 `cargo test --bin necrofs`로 돈다. 진짜 자료를 모으는 호출은 macOS와 Windows에서만 돈다.
+
+`cargo test --locked --bin necrofs recover::`는 전체 검사를 블록 그룹 경계에서 끊었다가 이어 가고, 끝나지 않은 검사 밑의 디스크를 바꿔 보고, 고정 이미지의 블록 100개를 뒤집는다. 이 시험들은 Rust 해제기로 고정 이미지를 풀며 세 운영체제에서 모두 돈다. `recover::tests::mounted`의 시험과 doctor 시험은 Linux 마운트 표를 꾸며 내므로 Linux에서만 돈다. `tests/scan_modes.py`(Linux, Python)는 디스크 전체 이미지의 구간을 파티션 이미지와 비교하고, 모든 읽기가 고른 바이트 안에 머무는지 추적하며, 검사를 강제로 끝냈다가 이어 간다.
+
+`.github/workflows/portable.yml`은 ubuntu-latest, macos-latest, windows-latest에서 빌드, 시험, 휴대용 흐름을 돌린 뒤, 그 자리에서 만든 가상 디스크(Windows는 VHD, macOS는 `hdiutil`로 붙인 이미지, Linux는 읽기 전용 루프 장치)를 붙여 실제 장치 경로로 복구하고, 해시와 가상 디스크의 전후를 비교한다. 파티션 표도 첫 슈퍼블록도 없는 디스크로 같은 일을 한다. 다른 단계는 검사 도중 디스크를 떼어 종료 코드 23을 기대하고, 다시 붙여 다시 검사한 뒤, 검사가 진행을 남기기 시작한 다음에 한 번 더 떼고 다음 실행이 거기서 이어 가는지 본다. macOS와 Windows에서는 `doctor`가 그 기계의 시스템 디스크를 쓰이는 중이라고 판단해야 하며, 그 디스크의 바이트는 읽지 않는다. macOS에서는 가상 터미널로 화면도 움직여 본다. 장치 스크립트는 `NECROFS_DEVICE_TEST=throwaway-machine`이 없으면 실행을 거부한다. Mac에서 손으로 하는 짧은 확인은 `sh scripts/mac_check.sh`다. 거기서 통과한 것은 docs/PLATFORMS.ko.md에 표시했다. 무엇을 어디서 실행했는지는 docs/PLATFORMS.ko.md의 표에 있다.
+
+## 두 칸 화면
+
+`cargo test --bin necrofs tui`는 터미널 없이 모든 화면을 그리고 키와 마우스를 넣어 보므로 리눅스·맥·윈도에서 돈다. 주요 화면을 `src/tui/snapshots`에 글로 남기고, 어느 언어에서나 80×24에서 잘리는 글이 없는지, 시스템 언어의 경우마다 맞게 켜지는지 확인한다. `cargo test --test tui`는 가상 터미널로 실제 실행 파일을 띄워(유닉스만) 전체 디스크 이미지에서 복구한 파일의 해시까지 대조한다. 고정 이미지로 MBR·GPT 디스크를 바이트 단위로 만들고, 표를 지우고, 검사를 멈추고, 신호를 보내고, 비정상 종료를 일으킨다. 장치는 열지 않는다. `NECROFS_SHOTS`에 폴더를 주면 화면을 글과 색으로 남긴다.

@@ -2,8 +2,7 @@ use crate::agent::Output;
 use crate::cli::{Cli, Cmd, Inspect};
 use crate::error::{Error, Result};
 use crate::fs_ext::superblock::Superblock;
-use crate::safety::{guard::Source, reader::BlockReader};
-use crate::{agent, cli, fs_ext, recover, safety, schema};
+use crate::{agent, cli, disk, fs_ext, recover, safety, schema};
 use clap::{CommandFactory, FromArgMatches};
 use serde::Serialize;
 use std::{
@@ -14,18 +13,30 @@ use std::{
 #[derive(Serialize)]
 struct Report<'a> {
     source_kind: &'a str,
+    mounted: bool,
     mounted_rw: bool,
+    source_access: &'a str,
+    source_state: serde_json::Value,
     discard_supported: Option<bool>,
     #[serde(flatten)]
     filesystem: &'a Superblock,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_tree: Option<Vec<fs_ext::live::Entry>>,
+    /// Byte range of the source that was read, when a part of a disk was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<RegionReport>,
     warnings: Vec<&'a str>,
     bad_ranges: &'a [safety::reader::BadRange],
 }
 
+#[derive(Serialize)]
+struct RegionReport {
+    start: u64,
+    length: u64,
+}
+
 fn inspect(opts: Inspect, output: Output) -> Result<()> {
-    let src = Source::resolve(&opts.source)?;
+    let (src, mut reader) = opts.region.open(&opts.source)?;
     for path in [&opts.target, &opts.log, &opts.plugin_work_dir]
         .into_iter()
         .flatten()
@@ -35,19 +46,15 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if let Some(path) = &opts.catalog {
         src.guard_catalog(path)?;
     }
-    if src.mounted_rw && !opts.force_live {
-        return Err(Error::Live);
-    }
-    let mut reader = BlockReader::open(&src.path, &src.metadata)?;
+    let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
         .live_tree
         .then(|| fs_ext::live::walk(&mut reader, &fs))
         .transpose()?;
+    let attached = src.warnings();
     let mut warnings = fs.warnings();
-    if src.mounted_rw {
-        warnings.push("LIVE_SOURCE");
-    }
+    warnings.extend(attached.iter().map(String::as_str));
     if src.discard == Some(true) {
         warnings.push("DISCARD_SUPPORTED");
     }
@@ -56,10 +63,16 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     }
     let report = Report {
         source_kind: src.kind,
+        mounted: src.mounted(),
         mounted_rw: src.mounted_rw,
+        source_access: access.as_str(),
+        source_state: src.state(),
         discard_supported: src.discard,
         filesystem: &fs,
         live_tree,
+        region: src
+            .region()
+            .map(|(start, length)| RegionReport { start, length }),
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
@@ -76,8 +89,9 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         writeln!(out, "Features: {}", fs.features.join(" "))?;
         writeln!(
             out,
-            "Read-write mount: {}. Discard support: {}.",
-            src.mounted_rw,
+            "Source access: {}, offset {}. Discard support: {}.",
+            access.as_str(),
+            src.region().map_or(0, |(start, _)| start),
             match src.discard {
                 Some(true) => "yes",
                 Some(false) => "no",
@@ -103,14 +117,17 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     Ok(())
 }
 
-fn history(path: &std::path::Path, check_survival: bool) -> Result<fs_ext::history::History> {
-    let src = Source::resolve(path)?;
-    if src.mounted_rw {
-        return Err(Error::Live);
-    }
-    let mut reader = BlockReader::open(&src.path, &src.metadata)?;
+fn history(
+    input: &cli::JournalArgs,
+    check_survival: bool,
+    progress: &crate::progress::Progress,
+) -> Result<fs_ext::history::History> {
+    let (src, mut reader) = input.region.open(&input.source)?;
+    src.access()?;
     let fs = Superblock::read(&mut reader)?;
-    let mut history = fs_ext::history::read(&mut reader, &fs)?;
+    let sentinel = recover::Sentinel::new(&src, &mut reader)?;
+    let mut history = fs_ext::history::read(&mut reader, &fs, progress)?;
+    sentinel.check(&mut reader)?;
     if check_survival {
         let mut recovery = fs_ext::recovery::Recovery::new(&mut reader, &fs, &history.journal)?;
         for event in &mut history.events {
@@ -120,12 +137,16 @@ fn history(path: &std::path::Path, check_survival: bool) -> Result<fs_ext::histo
                 .status;
         }
     }
-    if !reader.bad_ranges.is_empty() {
-        history.journal.note_read_error();
+    if reader.impaired() {
+        if !reader.bad_ranges.is_empty() {
+            history.journal.note_read_error();
+        }
         for event in &mut history.events {
             event.mark_read_error();
         }
     }
+    sentinel.check(&mut reader)?;
+    history.journal.warnings.extend(src.warnings());
     Ok(history)
 }
 pub(crate) fn json(value: &impl Serialize) -> Result<()> {
@@ -135,7 +156,7 @@ pub(crate) fn json(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
-    let h = history(&opts.source, false)?;
+    let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
         return output.report(&h.journal);
     }
@@ -166,7 +187,11 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     Ok(())
 }
 fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
-    let mut h = history(&opts.input.source, true)?;
+    let mut h = history(
+        &opts.input,
+        true,
+        &crate::progress::Progress::new(output.agent),
+    )?;
     h.events
         .retain(|e| e.deleted_seq.is_some() && e.kind == "DELETED");
     let order: std::collections::HashMap<_, _> = h
@@ -214,19 +239,57 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
 
 fn execute(cmd: Cmd, output: Output) -> Result<()> {
     match cmd {
-        Cmd::Devices { usb } => {
+        Cmd::Tui { .. } if output.agent => Err(Error::Usage(
+            "the screen needs a person at a terminal. Use scan, filter and dump with --agent"
+                .into(),
+        )),
+        Cmd::Tui { source, lang } => crate::tui::run(source, &lang),
+        Cmd::Devices {
+            source: Some(source),
+            deep_search,
+            same_as,
+            ..
+        } => output.report(&disk::report::regions(
+            &source,
+            deep_search,
+            same_as.as_deref(),
+        )?),
+        Cmd::Devices {
+            usb, watch: true, ..
+        } => disk::report::watch(usb, output),
+        Cmd::Devices { usb, .. } => {
             output.report(&serde_json::json!({"devices": safety::platform::devices(usb)?}))
         }
         Cmd::Inspect(o) => inspect(o, output),
         Cmd::Journal(o) => journal(o, output),
         Cmd::Timeline(o) => timeline(o, output),
-        Cmd::Scan(o) => recover::scan(o, output, false),
+        Cmd::Scan {
+            options,
+            quick: true,
+            ..
+        } => recover::quick_scan(options, output),
+        // --full names the default and is rejected together with --quick by the parser.
+        Cmd::Scan {
+            options,
+            quick: false,
+            ..
+        } => recover::scan(options, output, false),
         Cmd::Filter(o) => recover::scan(o, output, true),
         Cmd::Dump(o) => recover::dump(o, output),
-        Cmd::Plan { source, target } => output.report(&agent::plan(&source, target.as_deref())?),
-        Cmd::Doctor { source, target } => {
-            output.report(&agent::doctor(source.as_deref(), target.as_deref())?)
-        }
+        Cmd::Plan {
+            source,
+            region,
+            target,
+        } => output.report(&agent::plan(&source, &region, target.as_deref())?),
+        Cmd::Doctor {
+            source,
+            region,
+            target,
+        } => output.report(&agent::doctor(
+            source.as_deref(),
+            &region,
+            target.as_deref(),
+        )?),
         Cmd::AgentGuide { topic, all, ko } => {
             output.text(&agent::guide(topic.as_deref(), all, ko)?)
         }
@@ -283,6 +346,7 @@ pub(crate) fn run() -> ExitCode {
                 execute(cli.command, output)
             }
             Err(e) if e.exit_code() == 0 => output.text(&e.to_string()),
+            Err(_) if args.len() == 1 && crate::tui::available() => crate::tui::run(None, "auto"),
             Err(e) if args.len() == 1 => Err(Error::Usage(format!(
                 "{e}\nStart with necrofs agent-guide."
             ))),

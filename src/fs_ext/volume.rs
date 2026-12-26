@@ -24,6 +24,12 @@ pub(super) struct Volume<'a> {
     overlay: BTreeMap<u64, Vec<u8>>,
     group: Option<Group>,
     bitmap: Option<(u64, Vec<u8>)>,
+    /// What was substituted for damaged metadata, for the report.
+    notes: Vec<String>,
+    /// Groups whose descriptor failed its check. Their allocation state cannot verify a file.
+    doubtful: std::collections::BTreeSet<u64>,
+    /// A doubtful group was consulted since the flag was last cleared.
+    consulted_doubtful: bool,
 }
 
 impl<'a> Volume<'a> {
@@ -62,6 +68,9 @@ impl<'a> Volume<'a> {
             overlay: BTreeMap::new(),
             group: None,
             bitmap: None,
+            notes: Vec::new(),
+            doubtful: Default::default(),
+            consulted_doubtful: false,
         })
     }
 
@@ -87,7 +96,96 @@ impl<'a> Volume<'a> {
     }
     /// Report whether the reader substituted zeros for an unreadable sector.
     pub fn has_read_errors(&self) -> bool {
-        !self.reader.bad_ranges.is_empty()
+        self.reader.impaired()
+    }
+    /// Forget that a doubtful group was consulted. Call before judging one file.
+    pub(super) fn clear_doubt(&mut self) {
+        self.consulted_doubtful = false;
+    }
+    /// Report whether a group with a damaged descriptor was consulted since `clear_doubt`.
+    pub(super) fn doubted(&self) -> bool {
+        self.consulted_doubtful
+    }
+    /// Take the notes about substituted metadata collected so far.
+    pub(super) fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+    fn descriptor_at(&mut self, table: u64, number: u64) -> Result<Vec<u8>> {
+        let stride = u64::from(self.fs.descriptor_size);
+        let at = number
+            .checked_mul(stride)
+            .and_then(|o| self.offset(table).ok()?.checked_add(o))
+            .ok_or_else(|| invalid("group descriptor offset overflow"))?;
+        let mut b = vec![0; stride as usize];
+        self.read_at(at, &mut b)?;
+        Ok(b)
+    }
+    /// Check a descriptor's checksum when the filesystem has one. `None` means there is none.
+    fn descriptor_checksum(&self, number: u64, b: &[u8]) -> Result<Option<bool>> {
+        let stored = le16(b, BG_CHECKSUM)?;
+        let head = b
+            .get(..BG_CHECKSUM)
+            .ok_or_else(|| invalid("short group descriptor"))?;
+        let tail = b.get(BG_CHECKSUM + 2..).unwrap_or_default();
+        let group = (number as u32).to_le_bytes(); // Bounded by the validated group count.
+        if self.fs.ro_compat & 0x400 != 0 {
+            let seed = self
+                .fs
+                .checksum_seed
+                .unwrap_or_else(|| super::kernel_crc32c(u32::MAX, &self.fs.uuid));
+            let mut sum = super::kernel_crc32c(seed, &group);
+            sum = super::kernel_crc32c(sum, head);
+            sum = super::kernel_crc32c(sum, &[0, 0]);
+            sum = super::kernel_crc32c(sum, tail);
+            return Ok(Some(sum & 0xffff == u32::from(stored)));
+        }
+        if self.fs.ro_compat & 0x10 != 0 {
+            let mut sum = super::kernel_crc16(u16::MAX, &self.fs.uuid);
+            sum = super::kernel_crc16(sum, &group);
+            sum = super::kernel_crc16(sum, head);
+            if self.fs.incompat & 0x80 != 0 {
+                sum = super::kernel_crc16(sum, tail);
+            }
+            return Ok(Some(sum == stored));
+        }
+        Ok(None)
+    }
+    fn decode_descriptor(&self, number: u64, b: &[u8]) -> Result<Group> {
+        let address = |field| -> Result<u64> {
+            let high = if b.len() >= 64 {
+                le32(b, field + BG_HIGH_DELTA)?
+            } else {
+                0
+            };
+            Ok((u64::from(high) << 32) | u64::from(le32(b, field)?))
+        };
+        Ok(Group {
+            number,
+            inode_table: address(BG_INODE_TABLE)?,
+            inode_bitmap: address(BG_INODE_BITMAP)?,
+            block_bitmap: address(BG_BLOCK_BITMAP)?,
+            flags: le16(b, BG_FLAGS)?,
+        })
+    }
+    /// Require the three metadata locations to lie inside the filesystem.
+    fn plausible(&self, g: &Group) -> bool {
+        let table = (u64::from(self.fs.inodes_per_group) * u64::from(self.fs.inode_size))
+            .div_ceil(u64::from(self.fs.block_size));
+        let inside = |block: u64, len: u64| {
+            block != 0
+                && block
+                    .checked_add(len)
+                    .is_some_and(|end| end <= self.fs.block_count)
+        };
+        inside(g.block_bitmap, 1) && inside(g.inode_bitmap, 1) && inside(g.inode_table, table)
+    }
+    /// Report whether a journal copy replaces any block in `start..end`.
+    pub(super) fn overlaid(&self, start: u64, end: u64) -> bool {
+        self.overlay.range(start..end).next().is_some()
+    }
+    /// Read source bytes as they are on disk, ignoring the in-memory journal overlay.
+    pub(super) fn raw_read(&mut self, at: u64, out: &mut [u8]) -> Result<()> {
+        self.reader.read(at, out)
     }
     /// Read a range within the filesystem boundary, including images with trailing bytes.
     pub fn read_at(&mut self, at: u64, out: &mut [u8]) -> Result<()> {
@@ -121,6 +219,9 @@ impl<'a> Volume<'a> {
         Ok(())
     }
     pub(super) fn group(&mut self, number: u64) -> Result<Group> {
+        if !self.doubtful.is_empty() && self.doubtful.contains(&number) {
+            self.consulted_doubtful = true;
+        }
         if let Some(g) = self.group
             && g.number == number
         {
@@ -129,29 +230,61 @@ impl<'a> Volume<'a> {
         if number >= self.fs.groups {
             return Err(invalid("group out of range"));
         }
-        let table = self.offset(u64::from(self.fs.first_data_block) + 1)?;
-        let stride = u64::from(self.fs.descriptor_size);
-        let at = number
-            .checked_mul(stride)
-            .and_then(|o| table.checked_add(o))
-            .ok_or_else(|| invalid("group descriptor offset overflow"))?;
-        let mut b = vec![0; stride as usize];
-        self.read_at(at, &mut b)?;
-        let address = |field| -> Result<u64> {
-            let high = if stride >= 64 {
-                le32(&b, field + BG_HIGH_DELTA)?
-            } else {
-                0
-            };
-            Ok((u64::from(high) << 32) | u64::from(le32(&b, field)?))
-        };
-        let g = Group {
-            number,
-            inode_table: address(BG_INODE_TABLE)?,
-            inode_bitmap: address(BG_INODE_BITMAP)?,
-            block_bitmap: address(BG_BLOCK_BITMAP)?,
-            flags: le16(&b, BG_FLAGS)?,
-        };
+        let primary_table = u64::from(self.fs.first_data_block) + 1;
+        let bytes = self.descriptor_at(primary_table, number)?;
+        let mut g = self.decode_descriptor(number, &bytes)?;
+        let sound = self.descriptor_checksum(number, &bytes)? != Some(false);
+        if !(sound && self.plausible(&g)) {
+            // Continue from a backup copy of the descriptor table. A backup holds the layout
+            // from the last resize, but stale allocation flags. If its locations agree with
+            // a plausible primary, only other fields are damaged and the primary stays.
+            let plausible = self.plausible(&g);
+            let mut replacement = None;
+            let per = u64::from(self.fs.blocks_per_group);
+            for backup in (1..self.fs.groups).filter(|n| self.fs.has_backup(*n)) {
+                let Some(table) = backup
+                    .checked_mul(per)
+                    .and_then(|n| n.checked_add(primary_table))
+                    .filter(|n| *n < self.fs.block_count)
+                else {
+                    break;
+                };
+                let Ok(copy) = self.descriptor_at(table, number) else {
+                    continue;
+                };
+                let candidate = self.decode_descriptor(number, &copy)?;
+                if self.descriptor_checksum(number, &copy)? != Some(false)
+                    && self.plausible(&candidate)
+                {
+                    replacement = Some((backup, candidate));
+                    break;
+                }
+            }
+            self.doubtful.insert(number);
+            self.consulted_doubtful = true;
+            match replacement {
+                Some((_, copy))
+                    if plausible
+                        && (copy.inode_table, copy.inode_bitmap, copy.block_bitmap)
+                            == (g.inode_table, g.inode_bitmap, g.block_bitmap) =>
+                {
+                    self.notes.push(format!(
+                        "GROUP_DESCRIPTOR_CHECKSUM group {number} has a bad checksum; its locations match the backup"
+                    ))
+                }
+                Some((backup, copy)) => {
+                    g = copy;
+                    self.notes.push(format!(
+                        "BACKUP_GROUP_DESCRIPTOR group {number} read from the backup in group {backup}"
+                    ));
+                }
+                // No copy is sound. Go on with what is stored: a location outside the
+                // filesystem fails where it is used, and the rest stays readable.
+                None => self.notes.push(format!(
+                    "GROUP_DESCRIPTOR_CHECKSUM group {number} is damaged and has no valid backup"
+                )),
+            }
+        }
         self.group = Some(g);
         Ok(g)
     }

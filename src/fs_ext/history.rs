@@ -546,27 +546,44 @@ fn events(
 }
 
 /// Read historical metadata and resolve candidates without modifying source blocks.
-pub(crate) fn read(reader: &mut BlockReader, fs: &Superblock) -> Result<History> {
-    read_with_names(reader, fs, false)
+pub(crate) fn read(
+    reader: &mut BlockReader,
+    fs: &Superblock,
+    progress: &crate::progress::Progress,
+) -> Result<History> {
+    read_with_names(reader, fs, false, super::Effort::Full, progress)
 }
 
-/// Optionally collect name clues while visiting the replayed directory tree for a scan.
+/// Resolve journal events against the replayed metadata and optionally collect inference clues.
+/// A quick read stops when the journal holds no committed transaction.
 pub(crate) fn read_with_names(
     reader: &mut BlockReader,
     fs: &Superblock,
     scan_names: bool,
+    effort: super::Effort,
+    progress: &crate::progress::Progress,
 ) -> Result<History> {
     let mut vol = Volume::bootstrap(reader, fs)?;
     let mut journal = if fs.compat & 4 == 0 && !fs.needs_recovery {
         Journal::absent()
     } else {
-        jbd2::scan(&mut vol)?
+        jbd2::scan(&mut vol, effort, progress)?
     };
-    let overlay = journal.overlay(fs.needs_recovery)?;
-    let replayed_blocks = overlay.len();
-    vol.install(overlay);
+    if effort == super::Effort::Quick && !journal.transactions.iter().any(|t| t.committed) {
+        // No committed records can yield a candidate. Avoid walking unrelated directories.
+        return Ok(History {
+            journal,
+            replayed_blocks: 0,
+            events: Vec::new(),
+            names: Vec::new(),
+            versions: Vec::new(),
+            clues: Default::default(),
+        });
+    }
+    let replayed_blocks = super::install_replay(&mut vol, &journal)?;
     let mut tables = BTreeMap::new();
     let mut bitmaps = BTreeMap::new();
+    let mut groups = progress.phase("metadata_groups", "Reading metadata groups", fs.groups)?;
     for number in 0..fs.groups {
         let g = vol.group(number)?;
         let first = number
@@ -578,7 +595,10 @@ pub(crate) fn read_with_names(
         }
         bitmaps.insert(g.block_bitmap, "block_bitmap");
         bitmaps.insert(g.inode_bitmap, "inode_bitmap");
+        groups.set(number + 1)?;
     }
+    // Every descriptor was read once. Report the backup copies that stood in for damage.
+    journal.warnings.extend(vol.take_notes());
     let mut clues = super::naming::Clues::default();
     let mut warnings = Vec::new();
     let (current, owners) = current_dirs(&mut vol, &mut clues, scan_names, &mut warnings)?;
@@ -844,7 +864,7 @@ mod tests {
             offset: block * u64::from(fs.block_size),
             length: 512,
         });
-        let history = read(&mut reader, &fs).unwrap();
+        let history = read(&mut reader, &fs, &crate::progress::Progress::new(false)).unwrap();
         assert!(!history.events.is_empty());
         assert!(history.events.iter().all(|e| !e.trusted));
         assert!(history.journal.warnings.iter().any(|w| w == "BAD_RANGES"));

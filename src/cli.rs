@@ -1,3 +1,4 @@
+use crate::disk::Selection;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -6,15 +7,16 @@ use std::path::PathBuf;
     version,
     about = "Inspect and recover Ext3/Ext4 files from read-only evidence",
     after_long_help = "Workflow
-  1. Stop writes and acquire an unmounted image.
+  1. Stop writes. Do not mount the disk. List disks with devices, and the
+     regions inside one with devices --source. Prefer working on an image.
   2. Record its SHA-256 and run doctor.
-  3. Inspect geometry and review plan.
+  3. Inspect geometry and review plan. For a whole disk add --partition or --offset.
   4. Scan and review the deletion timeline.
   5. Filter candidates and dump to separate storage.
   6. Check manifest hashes against independent evidence and rehash the source.
 
 Safety
-  Work on an unmounted copy.
+  Work on the unmounted disk or a copy. Mounting is never required.
   Keep the source read-only.
   Store catalogs and output on separate media.
   Review damaged ranges before using recovered data.
@@ -23,6 +25,7 @@ Safety
 Exit codes
   0 Completed   1 Read, format or verification error   2 Usage
   20 Unsafe destination or capacity   22 Writable source or agent safety override
+  23 Source device disconnected during a read
 
 AI agents should start with necrofs agent-guide."
 )]
@@ -40,11 +43,32 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
-    /// List Linux block inputs and partitions as JSON for selection with --source.
+    /// Open the two-panel screen to choose a disk, scan, trace and recover files.
+    Tui {
+        /// Skip the disk list and open this disk, partition or image.
+        #[arg(long)]
+        source: Option<PathBuf>,
+        /// Language of the screen. auto follows the system language and falls back to English. Reports and files do not change.
+        #[arg(long, default_value = "auto", value_parser = clap::builder::PossibleValuesParser::new(crate::tui::languages()))]
+        lang: String,
+    },
+    /// List disks, or the regions inside one disk or disk image, as JSON for --source.
     Devices {
         /// List only devices connected through USB, including their partitions.
         #[arg(long)]
         usb: bool,
+        /// Show the partitions and filesystems inside this disk or whole-disk image.
+        #[arg(long, conflicts_with_all = ["usb", "watch"])]
+        source: Option<PathBuf>,
+        /// With --source, search the whole disk for Ext filesystems instead of the first 64 MiB.
+        #[arg(long, requires = "source")]
+        deep_search: bool,
+        /// Keep running and print one JSON line when a disk is plugged in or pulled out.
+        #[arg(long)]
+        watch: bool,
+        /// With --source, compare the disk with an earlier devices --source report saved in this file.
+        #[arg(long, value_name = "REPORT", requires = "source")]
+        same_as: Option<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -53,7 +77,16 @@ pub(crate) enum Cmd {
     /// List historical file versions and deletion evidence.
     Timeline(Timeline),
     /// Catalog journal evidence, orphan maps and files inferred from free blocks.
-    Scan(Scan),
+    Scan {
+        #[command(flatten)]
+        options: Scan,
+        /// Quick scan: read only the journal, replayed in memory. Skips the source hash, orphan maps and the free-space search. No catalog is read or saved. Finding nothing does not mean nothing is recoverable.
+        #[arg(long, conflicts_with = "full")]
+        quick: bool,
+        /// Full scan (the default): hash the source, read the journal, then search orphan maps and all free space. Builds the catalog and resumes an interrupted scan of the same source.
+        #[arg(long)]
+        full: bool,
+    },
     /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),
     /// List matching candidates without writing a catalog or recovering files.
@@ -73,6 +106,8 @@ pub(crate) enum Cmd {
     Plan {
         #[arg(long)]
         source: PathBuf,
+        #[command(flatten)]
+        region: Selection,
         /// Proposed directory on recovery storage. Defaults to ./recovered.
         #[arg(long)]
         target: Option<PathBuf>,
@@ -85,6 +120,8 @@ pub(crate) enum Cmd {
     Doctor {
         #[arg(long)]
         source: Option<PathBuf>,
+        #[command(flatten)]
+        region: Selection,
         /// Proposed recovery directory. Defaults to the working directory.
         #[arg(long)]
         target: Option<PathBuf>,
@@ -93,16 +130,18 @@ pub(crate) enum Cmd {
 
 #[derive(clap::Args)]
 pub(crate) struct Inspect {
-    /// Filesystem image, block device or mounted directory.
+    /// Unmounted disk, partition, whole-disk image or filesystem image. Opened read-only and parsed without the kernel's filesystem code.
     #[arg(long)]
     pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
     /// List currently reachable files and hash their mapped contents (reads file data).
     #[arg(long)]
     pub live_tree: bool,
     /// Emit machine-readable JSON.
     #[arg(long)]
     pub json: bool,
-    /// Permit reading a live rw mount and mark results LIVE_SOURCE.
+    /// Legacy option without effect. A writable or undeterminable source is always refused.
     #[arg(long)]
     pub force_live: bool,
     /// Check a proposed recovery directory without creating it.
@@ -121,9 +160,11 @@ pub(crate) struct Inspect {
 
 #[derive(clap::Args)]
 pub(crate) struct JournalArgs {
-    /// Read an unmounted Ext filesystem image or block device.
+    /// Unmounted disk, partition or image holding an Ext filesystem. Opened read-only.
     #[arg(long)]
     pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
     /// Emit the complete machine-readable report.
     #[arg(long)]
     pub json: bool,
@@ -152,10 +193,13 @@ fn instant(s: &str) -> Result<i64, String> {
 }
 
 #[derive(clap::Args)]
+#[group(id = "ScanOptions")]
 pub(crate) struct Scan {
-    /// Unmounted filesystem evidence. Opened read-only.
+    /// Unmounted disk, partition or image. Opened read-only.
     #[arg(long)]
     pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
     /// Persistent SQLite catalog bound to the source SHA-256.
     #[arg(long, default_value = "necrofs_catalog.sqlite")]
     pub catalog: PathBuf,
@@ -181,6 +225,36 @@ pub(crate) struct Scan {
         long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell."
     )]
     pub predicates: Vec<Predicate>,
+    /// Most files a full scan infers from free space before it stops looking (default 4096).
+    #[arg(
+        long,
+        value_name = "COUNT",
+        hide_short_help = true,
+        long_help = "Most files a full scan infers from free space (default 4096). When the limit is reached the search stops, the report says LIMIT REACHED and lists it under limits_reached, and more deleted files may remain unlisted. Raise it for a large disk that was in use for a long time, with a new --catalog. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited."
+    )]
+    pub max_inferred_files: Option<usize>,
+    /// Most bytes of files inferred from free space, in total (default 1GiB). Accepts KiB, MiB, GiB, TiB.
+    #[arg(
+        long,
+        value_name = "BYTES",
+        value_parser = capacity,
+        hide_short_help = true,
+        long_help = "Most bytes of files inferred from free space, in total, and most bytes read to test file formats there (default 1GiB). When the limit is reached the report says LIMIT REACHED and lists it under limits_reached. Bytes, or a number followed by KiB, MiB, GiB or TiB. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited."
+    )]
+    pub max_inferred_bytes: Option<u64>,
+}
+
+impl Scan {
+    /// The bounds of the free-space search: what the command line asks for, otherwise
+    /// what `earlier` work (a catalog or an interrupted scan) was made with, otherwise
+    /// the defaults.
+    pub(crate) fn limits(&self, earlier: Option<crate::fs_ext::Limits>) -> crate::fs_ext::Limits {
+        let base = earlier.unwrap_or_default();
+        crate::fs_ext::Limits {
+            files: self.max_inferred_files.unwrap_or(base.files),
+            bytes: self.max_inferred_bytes.unwrap_or(base.bytes),
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub(crate) enum TargetKind {
@@ -243,6 +317,13 @@ pub(crate) struct Dump {
     /// Human mode only: skip rereading directory output files for hash verification.
     #[arg(long, hide_short_help = true)]
     pub no_verify_hash: bool,
+    /// Write only names that Windows and macOS can also hold. Renamed files are listed in the manifest.
+    #[arg(
+        long,
+        hide_short_help = true,
+        long_help = "Directory output only. Write names that every desktop system can hold, for a target such as an exFAT or NTFS drive. Characters Windows forbids, device names such as CON, trailing dots and names that differ only in letter case are rewritten. Each rewritten name is listed in the manifest with the original and the reason. Always on when necrofs itself runs on Windows."
+    )]
+    pub portable_names: bool,
 }
 
 #[derive(Clone)]
@@ -308,12 +389,20 @@ macro_rules! entry {
 }
 const HELP: &[ManualEntry] = &[
     entry!(
+        "tui",
+        "Needs an interactive terminal. Running necrofs without arguments in a terminal opens the same screen. Reads disks and images directly and read-only, without mounting them. Writes a catalog for a full scan and one new recovery folder, both at paths you confirm. Never writes to a block device. Refused with --agent.",
+        "workflow",
+        "",
+        "--source disk.img",
+        "--source /dev/sdX"
+    ),
+    entry!(
         "devices",
-        "Lists kernel device metadata without opening disks. Pass a listed source path to inspect or scan. Choose the Ext partition on a partitioned USB disk.",
+        "Lists disks from operating system metadata without opening them: path, bus, model, serial, size. With --source, opens that one disk or image read-only and lists the partitions and Ext filesystems found in its own bytes, so the operating system need not know them. Pass --partition or --offset from that list to inspect or scan.",
         "workflow",
         "",
         "--usb",
-        "--usb --agent"
+        "--source disk.img"
     ),
     entry!(
         "inspect",
@@ -341,10 +430,10 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "scan",
-        "Reads an unmounted source. Builds a new source-bound SQLite catalog or reads the matching one. Selection applies to the report. Use an existing parent on recovery storage.",
+        "Reads the source read-only. A full scan (default, --full) builds or opens a matching SQLite catalog. A quick scan (--quick) reads only the journal, replayed in memory, and leaves the catalog untouched. Each report names its scan_kind and what was not_examined. A full scan that is interrupted continues from <catalog>.progress when the same command runs again on the same disk. LIMIT REACHED and limits_reached mean the free-space search stopped at --max-inferred-files or --max-inferred-bytes. Selection applies to the report. Use an existing parent on recovery storage.",
         "filters",
         "--source copy.img --catalog case.sqlite",
-        "--source copy.img --filter engine:journal",
+        "--quick --source copy.img --json",
         "--source copy.img --filter status:verified --json"
     ),
     entry!(
@@ -397,7 +486,7 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "doctor",
-        "Checks effective access permissions and free bytes at the proposed destination. Specify a source to inspect its mount state. Reports optional disk export tools at the paths used by dump. Default target is the working directory. Creates no files.",
+        "Checks effective access permissions and free bytes at the proposed destination. Specify a source to learn what uses its storage. Diagnoses to the end and exits 0 even when the source is in use: the report then says ready false and lists the reasons in not_ready. Reports optional disk export tools at the paths used by dump. Default target is the working directory. Creates no files.",
         "troubleshooting",
         "",
         "--source copy.img",
@@ -418,7 +507,7 @@ pub(crate) fn with_help(mut command: clap::Command) -> clap::Command {
             .collect::<Vec<_>>()
             .join("\n");
         let detail = format!(
-            "{}\n\nExamples\n{examples}\n\nExit codes\n  0 Completed   1 I/O, format or verification error   2 Usage\n  20 Unsafe output or capacity   22 Writable source or safety override\n\nSee necrofs agent-guide {}.",
+            "{}\n\nExamples\n{examples}\n\nExit codes\n  0 Completed   1 I/O, format or verification error   2 Usage\n  20 Unsafe output or capacity   22 Writable source or safety override\n  23 Source device disconnected during a read\n\nSee necrofs agent-guide {}.",
             e.scope, e.topic
         );
         command = command.mut_subcommand(e.name, |cmd| cmd.after_long_help(detail));

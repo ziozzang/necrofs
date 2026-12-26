@@ -457,3 +457,223 @@ PASS: listed read-only loop selected and inspected; detached; backing SHA-256 un
 cargo check --locked --bin necrofs --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.12s
 ```
+
+## 마운트하지 않은 원본의 빠른 복구 추정
+
+64 MiB 시험 이미지에서 빠른 스캔이 이름이 남은 파일 9개(2,129,330바이트)를 0.077초에 찾았다. 새 전수 카탈로그를 만드는 실행은 3.086초였다. 재생 전후의 할당 기록이 다른 이미지에서는 빠른 스캔에서 9개 모두 손상 의심으로 나왔고 전수 스캔에서 9개 모두 검증됐다. 저널 흔적이 사라진 별도 이미지에서는 빠른 스캔 0개, 전수 스캔 9개였다. 시험에 실제 장치를 사용하지 않았다.
+
+| 검사 | 결과 |
+|---|---|
+| 수정 전 전체 시험 | 90개 통과, 1개 실패, 306.84초 |
+| 수정 후 전체 시험 | 92개 통과, 1개 실패, 320.63초 |
+| 마운트 기록, 저널 재생 전후 비교, 카탈로그 격리, 해시 두 번과 진행 출력 | 통과 |
+| 형식 검사와 Clippy 경고 검사 | 통과 |
+
+전후 모두 동일한 기존 시험에서 실행 환경이 시스템 호출 추적을 거부했다. 별도 시험에서는 잘못된 해시를 주자 되읽기 불일치가 검출되고 최종 출력 디렉터리가 생성되지 않았다.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.00s
+cargo test --workspace --no-fail-fast (exit 101)
+strace: test_ptrace_get_syscall_info: PTRACE_TRACEME: Operation not permitted
+test dump_rejects_unsafe_targets_and_checks_written_bytes ... FAILED
+error: 1 target failed:
+    `--test stage7`
+```
+
+## Raw disks on Linux, macOS and Windows
+
+necrofs now reads an unmounted disk byte by byte on all three systems. Regions are found in the disk's own partition table or by Ext superblocks, chosen with `--partition` or `--offset`, and everything that depends on the operating system sits behind one module. Decisions D36 to D47. What was run where is in docs/PLATFORMS.md.
+
+Measured on the Linux development machine. Nothing was run on macOS or Windows, and no real device under /dev was opened.
+
+| Check | Result |
+|---|---|
+| Existing suite after the change (`cargo test --locked --no-fail-fast`) | 145 passed, 0 failed, 0 ignored across 18 test binaries. The help snapshots were updated for the new options. The system-call tracing test also passed in this run |
+| Unit tests (`cargo test --bin necrofs`) | 105 passed |
+| `cargo test --test portable` | 8 passed: a GPT disk image (regions, inspect, quick and full scan, filter, timeline, journal, plan, doctor, folder dump), an MBR logical partition, a disk whose table was wiped, a filesystem that lost its first megabyte, same-disk judgment. 9 of 9 recovered files matched their recorded SHA-256 in every dump |
+| No kernel Ext, no Ext tools | In a private mount namespace with no Ext in /proc/filesystems, no kernel modules and an empty /usr/sbin, the folder dump gave the same 9 hashes. Image output there ended with exit 20 and named mke2fs |
+| Lints | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean for x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu and aarch64-apple-darwin |
+| Builds | Linux glibc, Linux static musl (one recovery was run with it), Windows x86_64 gnu (linked). macOS was type-checked only |
+| Device list on this machine | one NVMe disk and one USB disk, listed as nvme and as usb, external, `removable` 0. Not opened |
+| Release sizes with SQLite compiled in | Linux 5,619,664 bytes, static 5,687,504 bytes, Windows 7,320,689 bytes |
+
+Found while testing: the journal of the 1 KiB-block fixture holds copies of the primary superblock, which made a second filesystem appear inside the first when no partition table exists. Such copies are now ignored, with a test.
+
+Not done here: running anything on macOS or Windows, reading a real USB disk, measuring speed, the GitHub workflow and the attach and unplug scripts (never executed), continuing a scan after a reconnect, tar output.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0, no output, three targets)
+cargo test --locked --bin necrofs
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --test portable
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --no-fail-fast
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+145 passed, 0 failed, 0 ignored (18 test binaries combined, including the 8 portable tests)
+
+## Reading raw disks, the read-only exception, quick and full scans, resuming
+
+The engine follows the direction the user set anew: reading an unmounted disk directly is the default, and a target is disk + first byte + length. Nothing was checked with real devices, real mounts or real USB hardware. Tests use the fixed images, whole-disk images built by the tests, fabricated mountinfo and sysfs text, and a simulated reader.
+
+| Item | What was checked |
+|---|---|
+| PR #4 defect 1 | On a crash image with stale home metadata the quick scan reported four of nine files, all damaged. Quick and full scans now both verify nine. Before the fix `tests/scan_modes.py` failed at its `metadata_view` assertion. |
+| PR #4 defect 2 | An image without deletions showed "4 candidates, 100% damaged". Deleted files (0) and earlier versions (4) are now counted apart and the full scan is named. |
+| Existing results | Full-scan catalogs of all 21 fixture images (candidate records, warnings, row counts per table) equal the PR #4 build. |
+| Disk ranges | On MBR, GPT and broken-table disk images, scan, journal, timeline, inspect and filter of each of two partitions equal the partition image; so does the source hash. Nine files recovered through a range match the oracle hashes. All 588 disk reads seen by strace stayed inside the range. A catalog for another range is refused. |
+| Read-only exception | A read-only filesystem is accepted with `READ_ONLY_MOUNT`. A writable one, a read-only view only (bind), a damaged record and a filesystem active only in another namespace end with exit 22 and where, why and what to do. Becoming writable or getting mounted during the run ends with 22 and no result; changed superblock bytes end with 1. |
+| Other parts of the same disk | A writable sibling partition is accepted with a warning only when it cannot overlap the range. Touching ranges do not overlap. An unknown position is refused. |
+| Resuming | Two images with eight block groups, interrupted in six ways (boundary 1, 5, 9, 13, three times in a row, twice in a row) and continued, give the catalog of a single run. Progress for other bytes, another range or a foreign file is left alone and the scan stops. |
+| Backup metadata | Primary superblock erased: nine files verified from the backup in group 1. Descriptor table overwritten: nine files with correct contents from the backup table and no success mark. All copies erased: exit 1. One expectation of an existing test (`stage5_limits`, F2) changed because the backup is now used (D55). |
+| Read errors and removal | Simulated device: three attempts per sector before recording, neighbours merged into one range, nothing recorded when the second attempt reads, a slow device gives the same result. A removed device ends with `SOURCE_DETACHED` and no bad-sector record. |
+| Robustness (TESTING 7.5) | 100 non-empty blocks of four fixed images were inverted one at a time under the quick scan (20 of them also under the free-space search) with no panic. |
+| Cross checks | `cargo check --target x86_64-pc-windows-gnu` and `aarch64-apple-darwin` pass. On those targets only the error type and the safety layer (decision types, read window, read pacing) are compiled. |
+
+### Still open in the specification
+
+| Item | State |
+|---|---|
+| 6.8 resuming by block group | done here |
+| 7.5 one hundred flipped blocks | done here (fixed seed, no extra library) |
+| `--partition <n>` and partition tables (`src/disk/`) | done since, see the merge below |
+| macOS and Windows device reading, device list, in-use detection | done since, see the merge below |
+| The screen (`ui`) | done since, see the two-panel screen below |
+| 7.5 cargo-fuzz targets | open |
+| Plugin runner | open (separate scope since D32) |
+| fast_commit contents, bigalloc, meta_bg, inline_data, external journal, encryption | detected and warned only (deferred by the specification) |
+| L3 tests with real loops and mounts (`scripts/test_loop_safety.sh` and others) | adapted to the new decision, not run because they need sudo |
+| Separate read and parse threads for the free-space search; never reading a place twice | open. The two full hashes use a reading thread and the journal is read in large pieces. The orphan-map search and the free-block search still each read free space |
+| Recognising the same disk by serial number or model; noticing a reconnect | open. Sameness is decided by full hash and range only |
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+cargo test --locked --no-fail-fast (exit 0)
+test result: ok. 76 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 181.52s
+109 passed, 0 failed, 0 ignored (all test binaries combined)
+cargo check --target x86_64-pc-windows-gnu
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo check --target aarch64-apple-darwin
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+```
+
+### Measurements on large images
+
+The PR #4 build and the new build, both optimized, on regular image files on the same machine (a busy shared host; times vary by about 20%). Not measured on a real USB device.
+
+| Image | Build | Scan | Seconds | Read (GiB) | Read calls | Peak memory (MiB) |
+|---|---|---|---:|---:|---:|---:|
+| 10 GiB sparse ext4 | PR #4 | full | 33.1 | 39.55 | 57,242 | 6 |
+| 10 GiB sparse ext4 | new | full | 26.4 | 20.07 | 13,479 | 27 |
+| 4 GiB filled (0xFF) ext4 | PR #4 | full | 11.9 | 15.77 | 32,738 | 6 |
+| 4 GiB filled (0xFF) ext4 | new | full | 10.9 | 15.78 | 14,605 | 17 |
+| 4 GiB filled ext4 | PR #4 | quick | 0.10 | 0.06 | 16,448 | 4 |
+| 4 GiB filled ext4 | new | quick | 0.05 | 0.00 | 5 | 6 |
+
+A full scan passes over the source four times (first hash, orphan-map search, free-block search, last hash). During the first hash the new build marks blocks the searches cannot act on (first 128 bytes zero, no HDF5 signature) and does not read stretches of only such blocks again. On an empty disk that halves the bytes read; free space filled with non-zero bytes is unchanged. Memory grew by the read-ahead buffers of the reading thread (at most 4 MiB times 6) and the one-bit-per-block map. The repository's 10 GiB performance test (`tests/stage7_performance.py`, 512 MiB address-space limit) passed in 16.3 s.
+
+A full scan of the 4 GiB image was killed with SIGKILL at 45% and 60% of its run time and the same command was run again. Both runs continued (`resumed: true`), produced the catalog of a single run and removed the progress file.
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo test --locked --no-fail-fast (exit 0)
+test result: ok. 77 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 143.12s
+110 passed, 0 failed, 0 ignored (all test binaries combined)
+```
+
+## Merge: the portable layer and the scan engine in one program
+
+The two branches that both started from `c92de3b` were merged: the portable layer (disk regions, Linux, macOS and Windows) is the base and the scan engine (quick and full scans, resuming, backup metadata, the read-only exception) sits on it. Decisions D60 to D71; the engine's D35 to D46 became D48 to D59. Everything below was run on the Linux development machine. Nothing was run on macOS or Windows, and no real device under /dev was opened.
+
+| What | Result |
+|---|---|
+| One way to open a source | `disk::Selection::open`. The engine's `Window`, `Span`, `resolve_span`, `open_span` and `open_reader` are gone. `--offset` and `--length` keep their names and meaning; `--partition` works with every engine command. |
+| One in-use rule on three systems | `safety::access`. The Linux, macOS and Windows guards each fill a `Vec<Use>`. The macOS and Windows steps from system facts to uses are tested here with made-up registry, mount and volume facts (`safety/platform/macos/rules.rs`, `windows/rules.rs`). |
+| One "device gone" error | `Gone`, exit 23, SOURCE_GONE. Error code and "is it still there" are both checked on all three systems. |
+| Resume with disk identity | A test cuts a scan, then changes the first megabyte, the size, and one byte beyond the sample: the first two stop as "a different disk", the third as "source bytes are different", and the unchanged disk continues to the same catalog. |
+| A filesystem found without its primary superblock | `tests/portable.rs`: on a table-less disk image with the primary superblock erased, `devices --source` hands out `--offset` and `--length`, and inspect, quick scan and dump recover all nine files with matching SHA-256 through the backup in group 1. With the whole first megabyte gone the filesystem is found and inspected, and the scan ends with an error. |
+| doctor | Exit 0 with `ready: false` and the reason for a source mounted read-write (unit test with a fabricated mount table). |
+| Free-space limits | `--max-inferred-files`, `--max-inferred-bytes`. A unit test reaches a limit of 3, sees the announcement once, is refused a higher limit on the same catalog, gets all files with another catalog, and continues an interrupted scan only with its own limit. |
+| Device names | New tests for `nvme0n1p1`, `mmcblk0p1`, `mmcblk0boot0`, alias links, `disk4`/`rdisk4`/`disk4s2`, `E:`, `\\.\E:`, `\\?\Volume{GUID}\`, volumes on several disks, offline disks and gaps in disk numbers. The table in docs/PLATFORMS.md says for each case that no real machine was used. |
+| Found while merging | A superblock copy kept in a journal passed as a confirmed one-group filesystem at a wrong offset. It is now listed as unconfirmed (D70). |
+
+```
+cargo fmt --check                                              (exit 0)
+cargo clippy --locked --all-targets -- -D warnings             x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu, aarch64-apple-darwin: Finished, no warnings (exit 0 each)
+cargo test --locked --no-fail-fast                             the last whole run (19 test programs) passed all but one check, which was then fixed; the programs touched by the fix were run again and pass: unit tests 143 passed, portable 8 passed, scan_modes 1 passed, export 2 passed. A whole run on the final tree is recorded below when it has finished.
+```
+
+Open after this merge: nothing has run on a Mac or on Windows; the GitHub workflow has not been run; speed was not measured again; a filesystem made with a non-default group size and found only by its backups cannot be read; the screens are another branch.
+
+## Two-panel screen (SPEC §6.12)
+
+`necrofs tui` goes from the choice of a disk or image to recovered files. The pseudo-terminal test assembles a 140 MiB GPT disk from two fixture filesystems, chooses the second partition, scans quickly and fully, marks, previews, follows the evidence and recovers two files whose SHA-256 match the deletion oracle. The disk image has the same hash before and after.
+
+| Gate | Result |
+|---|---|
+| Whole-disk images: GPT, MBR with a logical partition, both with the tables destroyed | passed |
+| Recovery run once in English and once in Korean gives identical folders, manifest included | passed |
+| Stop during a scan, SIGTERM during a scan, forced crash: terminal restored, nothing left behind | passed |
+| Disk removed during a scan, a different disk plugged in, the same contents under a new name (played by image files) | passed |
+| Every screen and dialog at 80×24 in both languages without cut wording | passed |
+| 100,000 candidates: fewer than 80 rows formatted per drawing | passed |
+| Earlier commands compared with the previous binary on four images | same output except the new entry in the command list |
+| Screen code type-checked for x86_64-pc-windows-gnu and aarch64-apple-darwin with stand-ins for modules that are still Linux-only | passed |
+| Running on macOS or Windows, real disks, real USB unplugging | not done |
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s)
+cargo test --no-fail-fast
+167 passed, 0 failed, 0 ignored (all test binaries combined)
+```
+
+## 0.3.0: the screen, the machines of GitHub and the downloads
+
+The two-panel screen was merged onto the program above, together with the correction of the macOS unplug test that made the GitHub workflow pass on Linux, macOS and Windows (commit `92d903a`, before the merge). Decisions D80 to D94. Run on the Linux development machine:
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` | exit 0 |
+| `cargo clippy --locked --all-targets -- -D warnings` for x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu, aarch64-apple-darwin | exit 0 each, no warnings |
+| `cargo test --locked --no-fail-fast` | 239 tests in 20 programs, 0 ignored. 238 passed. One screen test waited for a file name that a long temporary path had broken over two lines. The test now reads the file instead, and all 7 screen tests pass. The final whole run is at the end of this section |
+| The screen on whole-disk images, English and Korean | passed; the README pictures were taken from the program on such an image |
+
+Corrected on the way: offsets listed for a Windows drive letter were counted from the wrong place (D92); doctor gave up when the working directory lay on the source's disk (D93).
+
+New tests for GitHub's machines, written and not run yet: a disk without a partition table and primary superblock, a scan that goes on after the disk was taken away, the system disk judged to be in use, and the screen on macOS.
+
+The final whole run:
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets
+cargo check --target aarch64-unknown-linux-musl       exit 0
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 239 passed, 0 failed, 0 ignored
+cargo test --release --target x86_64-unknown-linux-musl --test portable    8 passed (the build that is packed)
+```
+
+### First run on GitHub's machines, and corrections
+
+Commit `a416cc9`. Windows passed everything, among it `C:` judged to be in use under each of its names, the disk without a partition table, and a scan that went on after its disk was taken away. Linux and macOS passed their device tests, macOS in one run of two. Four things failed and were corrected:
+
+| Failure | Cause | Correction |
+|---|---|---|
+| Three of seven screen tests, macOS | the test named its language with `LANG`; the system's language comes first there | `LC_ALL`. All seven passed three times in a row on a physical Mac whose language is Korean |
+| Reads traced by `tests/scan_modes.py`, Linux | strace pads the process number to five columns, and GitHub's numbers have four digits | the number and any spaces after it are dropped; checked with numbers of one to seven digits |
+| Packing for ARM Linux | neither bwrap nor strace on that machine | installed as in the test job |
+| Unplugging, macOS, one run of two: exit code 1, expected 23 | a disk on its way out answers EBUSY for about 3 ms (D95) | asked again until the answer settles. On a physical Mac with a virtual disk: 4 of 12 runs failed before, 0 of 40 after |
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets, and on a physical Mac
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 241 passed, 0 failed, 0 ignored
+on a physical Mac: unit tests 153 passed (4 need Linux tools), portable 7 passed, screen 7 passed
+```

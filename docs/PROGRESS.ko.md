@@ -404,3 +404,223 @@ cargo test --locked
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.56s
 89 passed, 0 failed, 0 ignored (all test binaries combined)
 ```
+
+## 마운트하지 않은 원본의 빠른 복구 추정
+
+64 MiB 시험 이미지에서 빠른 스캔이 이름이 남은 파일 9개(2,129,330바이트)를 0.077초에 찾았다. 새 전수 카탈로그를 만드는 실행은 3.086초였다. 재생 전후의 할당 기록이 다른 이미지에서는 빠른 스캔에서 9개 모두 손상 의심으로 나왔고 전수 스캔에서 9개 모두 검증됐다. 저널 흔적이 사라진 별도 이미지에서는 빠른 스캔 0개, 전수 스캔 9개였다. 시험에 실제 장치를 사용하지 않았다.
+
+| 검사 | 결과 |
+|---|---|
+| 수정 전 전체 시험 | 90개 통과, 1개 실패, 306.84초 |
+| 수정 후 전체 시험 | 92개 통과, 1개 실패, 320.63초 |
+| 마운트 기록, 저널 재생 전후 비교, 카탈로그 격리, 해시 두 번과 진행 출력 | 통과 |
+| 형식 검사와 Clippy 경고 검사 | 통과 |
+
+전후 모두 동일한 기존 시험에서 실행 환경이 시스템 호출 추적을 거부했다. 별도 시험에서는 잘못된 해시를 주자 되읽기 불일치가 검출되고 최종 출력 디렉터리가 생성되지 않았다.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.00s
+cargo test --workspace --no-fail-fast (exit 101)
+strace: test_ptrace_get_syscall_info: PTRACE_TRACEME: Operation not permitted
+test dump_rejects_unsafe_targets_and_checks_written_bytes ... FAILED
+error: 1 target failed:
+    `--test stage7`
+```
+
+## Linux, macOS, Windows에서 디스크를 직접 읽기
+
+necrofs는 이제 세 운영체제 모두에서 마운트하지 않은 디스크의 바이트를 직접 읽는다. 구간은 디스크 자체의 파티션 표나 Ext 슈퍼블록에서 찾고 `--partition`이나 `--offset`으로 고르며, 운영체제에 매인 것은 모듈 하나 뒤에 있다. 결정 D36~D47. 무엇을 어디서 실행했는지는 docs/PLATFORMS.ko.md에 있다.
+
+Linux 개발 기계에서 잰 것이다. macOS와 Windows에서는 아무것도 실행하지 않았고, /dev의 실제 장치를 열지 않았다.
+
+| 검사 | 결과 |
+|---|---|
+| 바꾼 뒤의 기존 전체 시험(`cargo test --locked --no-fail-fast`) | 시험 프로그램 18개에서 145개 통과, 실패 0, 건너뜀 0. 도움말 스냅샷은 새 옵션에 맞춰 갱신했다. 시스템 호출 추적 시험도 이번 실행에서 통과했다 |
+| 단위 시험(`cargo test --bin necrofs`) | 105개 통과 |
+| `cargo test --test portable` | 8개 통과: GPT 디스크 이미지(구간 목록, inspect, 빠른·전체 검사, filter, timeline, journal, plan, doctor, 폴더 복구), MBR 논리 파티션, 표가 지워진 디스크, 앞 1 MiB를 잃은 파일시스템, 같은 디스크 판단. 모든 복구에서 9개 파일 중 9개가 기록된 SHA-256과 일치 |
+| 커널에 Ext 없음, Ext 도구 없음 | /proc/filesystems에 Ext가 없고 커널 모듈이 없고 /usr/sbin이 빈 격리된 마운트 이름공간에서 폴더 복구가 같은 해시 9개를 냈다. 그곳의 이미지 출력은 종료 20으로 끝나며 mke2fs를 지목했다 |
+| 정적 검사 | `cargo fmt --check`와 `cargo clippy --all-targets -- -D warnings`가 x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu, aarch64-apple-darwin에서 경고 없음 |
+| 빌드 | Linux glibc, Linux 정적 musl(이 실행 파일로 복구 한 번 실행), Windows x86_64 gnu(링크까지). macOS는 형식 검사만 |
+| 이 기계의 장치 목록 | NVMe 디스크 하나와 USB 디스크 하나가 nvme, 그리고 usb·외장·`removable` 0으로 나옴. 열지 않음 |
+| SQLite를 함께 넣은 릴리스 크기 | Linux 5,619,664바이트, 정적 5,687,504바이트, Windows 7,320,689바이트 |
+
+시험하다 찾은 것: 1 KiB 블록 시험 자료의 저널에 첫 슈퍼블록의 사본이 있어, 파티션 표가 없을 때 파일시스템 안에 두 번째 파일시스템이 보였다. 이런 사본은 이제 무시하며 시험을 넣었다.
+
+여기서 하지 않은 것: macOS나 Windows에서의 실행, 실제 USB 디스크 읽기, 속도 측정, GitHub 워크플로와 붙이기·떼기 스크립트(한 번도 실행하지 않음), 다시 연결한 뒤 검사를 이어 가기, tar 출력.
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --locked --all-targets -- -D warnings (exit 0, 출력 없음, 세 표적)
+cargo test --locked --bin necrofs
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --test portable
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+cargo test --locked --no-fail-fast
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+145 passed, 0 failed, 0 ignored (시험 프로그램 18개 합계, 휴대용 시험 8개 포함)
+
+## raw 디스크 직접 읽기, 읽기 전용 예외, 빠른·전체 검사, 이어 하기
+
+사용자가 새로 정한 방향(마운트하지 않은 디스크를 직접 읽는 것이 기본, 대상은 디스크 + 시작 바이트 + 길이)에 맞춰 엔진을 고쳤다. 실제 장치·실제 마운트·실제 USB로는 확인하지 않았다. 고정 이미지, 직접 만든 전체 디스크 이미지, 꾸며 낸 mountinfo·sysfs 글, 흉내 낸 읽기 장치로만 시험했다.
+
+| 항목 | 확인한 것 |
+|---|---|
+| PR #4 결함 1 | 충돌 직후 이미지(제자리 메타데이터가 옛 상태)에서 빠른 검사가 9개 중 4개만 손상으로 보고했다. 고친 뒤 빠른·전체 검사 모두 9개 검증. 고치기 전 `tests/scan_modes.py`는 `metadata_view` 단언에서 실패했다. |
+| PR #4 결함 2 | 삭제가 없는 이미지에서 「후보 4개, 손상 100%」. 이제 삭제 파일 0개와 옛 판 4개를 따로 세고 전체 검사를 안내한다. |
+| 기존 결과 유지 | 고정 이미지 21개의 전체 검사 카탈로그(후보 기록, 경고, 표별 행 수)가 PR #4 판과 같다. |
+| 디스크 구간 | MBR·GPT·표가 깨진 디스크 이미지에서 두 파티션 각각의 검사·저널·타임라인·inspect·filter 결과가 파티션 이미지와 같다. 원본 해시도 같다. 구간으로 복구한 9개 파일의 해시가 정답과 같다. strace로 본 디스크 읽기 588회가 모두 구간 안이었다. 다른 구간의 카탈로그는 거부한다. |
+| 읽기 전용 예외 | 파일시스템이 읽기 전용이면 받고 `READ_ONLY_MOUNT` 경고. 쓰기 가능, 읽기 전용 보기만(bind), 깨진 기록, 다른 네임스페이스에서만 활성인 경우는 종료 코드 22와 「어디·왜·할 일」. 도중에 쓰기 가능으로 바뀌거나 새로 마운트되면 결과 없이 22. 슈퍼블록 바이트가 바뀌면 1. |
+| 같은 디스크의 다른 부분 | 쓰기 가능한 다른 파티션은 구간과 겹치지 않을 때만 받고 경고. 경계가 맞닿는 것은 겹침이 아니다. 위치를 모르면 거부. |
+| 이어 하기 | 블록 그룹 8개 이미지 2종을 여섯 가지 방식(1·5·9·13번째 경계, 세 번 연속, 두 번 연속)으로 끊고 이어 한 카탈로그가 한 번에 한 검사와 같다. 다른 바이트·다른 구간·남의 파일인 진행 파일은 건드리지 않고 멈춘다. |
+| 백업 메타데이터 | 첫 슈퍼블록을 지운 이미지: 그룹 1의 백업으로 9개 검증. 그룹 기술자 표를 덮어쓴 이미지: 백업 표로 9개의 내용은 정답과 같고 성공 표시는 0개. 모든 사본을 지우면 종료 1. 기존 시험(`stage5_limits`)의 F2 기대값 한 줄은 백업을 쓰게 되면서 바뀌었다(D55). |
+| 읽기 오류와 빠짐 | 흉내 낸 장치: 섹터마다 3회 시도 뒤 기록, 이웃 섹터는 한 구간, 두 번째에 읽히면 기록 없음, 느린 장치는 결과가 같음. 장치가 빠지면 배드 섹터 기록 없이 `SOURCE_DETACHED`. |
+| 견고성(TESTING 7.5) | 고정 이미지 4종에서 내용이 있는 블록 100개를 차례로 뒤집어 빠른 검사(그중 20개는 전체 탐색도)를 돌렸고 패닉이 없었다. |
+| 교차 검사 | `cargo check --target x86_64-pc-windows-gnu`, `aarch64-apple-darwin` 통과. 그 대상에서는 오류형과 안전 계층(판정 자료형, 읽기 창, 읽기 크기 조절)만 컴파일된다. |
+
+### 명세에서 아직 안 된 것
+
+| 항목 | 상태 |
+|---|---|
+| 6.8 블록 그룹 단위 이어 하기 | 이번에 끝냄 |
+| 7.5 블록 뒤집기 100개 | 이번에 끝냄(외부 라이브러리 없이 고정 난수) |
+| `--partition <번호>`, 파티션 표 해석(`src/disk/`) | 그 뒤에 끝냄. 아래 합침 기록 |
+| 맥·윈도 장치 읽기, 장치 목록, 사용 중 판단 | 그 뒤에 끝냄. 아래 합침 기록 |
+| 화면(`ui`) | 그 뒤에 끝냄. 아래 두 칸 화면 기록 |
+| 7.5 cargo-fuzz 타깃 | 안 됨 |
+| 플러그인 실행기 | 안 됨(D32에서 별도 범위) |
+| fast_commit 내용 해석, bigalloc, meta_bg, inline_data, 외부 저널, 암호화 | 감지와 경고만(명세가 다음 판으로 미룸) |
+| L3 실제 루프·마운트 시험(`scripts/test_loop_safety.sh` 등) | 새 판정에 맞게 고쳤으나 sudo가 필요해 실행하지 않음 |
+| 빈 공간 탐색의 읽기·해석 스레드 분리, 같은 곳 두 번 읽지 않기 | 안 됨. 전체 해시 두 번은 스레드로 나눴고 저널은 큰 덩어리로 읽는다. 고아 지도 탐색과 빈 블록 탐색은 여전히 각각 빈 공간을 읽는다 |
+| 일련번호·모델로 같은 디스크 판단, 다시 꽂았을 때 자동 감지 | 안 됨. 같은 디스크인지는 전체 해시와 구간으로만 판단한다 |
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+cargo test --locked --no-fail-fast (exit 0)
+test result: ok. 76 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 181.52s
+109 passed, 0 failed, 0 ignored (all test binaries combined)
+cargo check --target x86_64-pc-windows-gnu
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+cargo check --target aarch64-apple-darwin
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+```
+
+### 큰 이미지에서 잰 것
+
+같은 기계에서 PR #4 판과 새 판을 최적화 빌드해 일반 파일 이미지로 쟀다(부하가 큰 공용 기계라 시간은 ±20%쯤 흔들린다). 실제 USB 장치에서는 재지 않았다.
+
+| 이미지 | 판 | 검사 | 시간(초) | 읽은 양(GiB) | 읽기 호출 수 | 최대 메모리(MiB) |
+|---|---|---|---:|---:|---:|---:|
+| 10 GiB 희소 ext4 | PR #4 | 전체 | 33.1 | 39.55 | 57,242 | 6 |
+| 10 GiB 희소 ext4 | 새 판 | 전체 | 26.4 | 20.07 | 13,479 | 27 |
+| 4 GiB 꽉 찬(0xFF) ext4 | PR #4 | 전체 | 11.9 | 15.77 | 32,738 | 6 |
+| 4 GiB 꽉 찬(0xFF) ext4 | 새 판 | 전체 | 10.9 | 15.78 | 14,605 | 17 |
+| 4 GiB 꽉 찬 ext4 | PR #4 | 빠른 | 0.10 | 0.06 | 16,448 | 4 |
+| 4 GiB 꽉 찬 ext4 | 새 판 | 빠른 | 0.05 | 0.00 | 5 | 6 |
+
+전체 검사는 원본을 네 번 훑는다(시작 해시, 고아 지도 탐색, 빈 블록 탐색, 끝 해시). 새 판은 시작 해시 때 「탐색이 볼 것이 없는 블록」(앞 128바이트가 0이고 HDF5 표지가 없음)을 표시해 두고, 그런 블록만 있는 구간은 탐색에서 다시 읽지 않는다. 그래서 비어 있는 디스크에서는 읽은 양이 절반이 됐다. 0이 아닌 값으로 찬 빈 공간에서는 그대로다. 메모리가 는 것은 읽기 스레드의 앞서 읽기 버퍼(최대 4 MiB × 6)와 블록당 1비트 표시 지도 때문이다. 저장소의 10 GiB 성능 시험(`tests/stage7_performance.py`, 주소 공간 512 MiB 한도)은 16.3초에 통과했다.
+
+4 GiB 이미지의 전체 검사를 실행 시간의 45%, 60% 지점에서 SIGKILL로 끊고 같은 명령을 다시 실행했다. 두 번 모두 이어 했고(`resumed: true`) 카탈로그가 한 번에 한 검사와 같았으며 진행 파일은 지워졌다.
+
+```text
+cargo fmt --check (exit 0, no output)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+cargo test --locked --no-fail-fast (exit 0)
+test result: ok. 77 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 143.12s
+110 passed, 0 failed, 0 ignored (all test binaries combined)
+```
+
+## 합침: 이식 계층과 검사 엔진을 한 프로그램으로
+
+둘 다 `c92de3b`에서 시작한 두 가지를 합쳤다. 이식 계층(디스크 구간, Linux·macOS·Windows)이 바탕이고 그 위에 검사 엔진(빠른·전체 검사, 이어 하기, 백업 메타데이터, 읽기 전용 예외)을 얹었다. 결정 D60~D71. 엔진의 D35~D46은 D48~D59가 됐다. 아래는 모두 Linux 개발 기계에서 실행한 것이다. macOS와 Windows에서는 아무것도 실행하지 않았고 /dev의 실제 장치를 열지 않았다.
+
+| 무엇 | 결과 |
+|---|---|
+| 원본을 여는 길 하나 | `disk::Selection::open`. 엔진의 `Window`, `Span`, `resolve_span`, `open_span`, `open_reader`는 없앴다. `--offset`과 `--length`의 이름과 뜻은 그대로이고, `--partition`이 엔진의 모든 명령에서 된다. |
+| 세 운영체제에서 사용 중 판단 규칙 하나 | `safety::access`. Linux·macOS·Windows guard가 각각 `Vec<Use>`를 채운다. macOS와 Windows에서 시스템 자료를 그 목록으로 바꾸는 단계는 꾸며 낸 레지스트리·마운트·볼륨 자료로 여기서 시험한다(`safety/platform/macos/rules.rs`, `windows/rules.rs`). |
+| 「장치가 빠짐」 오류 하나 | `Gone`, 종료 23, SOURCE_GONE. 오류 코드와 「아직 있는가」를 세 운영체제 모두에서 확인한다. |
+| 디스크 신원을 쓰는 이어 하기 | 시험이 검사를 끊은 뒤 앞 1 MiB, 크기, 표본 밖의 한 바이트를 각각 바꾼다. 앞의 둘은 「다른 디스크」로, 셋째는 「원본 바이트가 다름」으로 멈추고, 바꾸지 않은 디스크는 같은 카탈로그로 이어 간다. |
+| 첫 슈퍼블록 없이 찾아낸 파일시스템 | `tests/portable.rs`: 표가 없고 첫 슈퍼블록을 지운 디스크 이미지에서 `devices --source`가 `--offset`과 `--length`를 알려 주고, inspect·빠른 검사·dump가 그룹 1의 백업으로 파일 9개를 모두 SHA-256이 맞게 복구한다. 앞 1 MiB가 통째로 사라진 경우는 찾아서 inspect까지 되고 검사는 오류로 끝난다. |
+| doctor | 쓰기 가능하게 마운트된 원본에서 종료 0, `ready: false`와 이유(꾸며 낸 마운트 표로 단위 시험). |
+| 빈 공간 한도 | `--max-inferred-files`, `--max-inferred-bytes`. 단위 시험이 한도 3에 닿아 알림을 한 번 확인하고, 같은 카탈로그에서 더 높은 한도는 거부되며, 다른 카탈로그로는 모든 파일을 얻고, 끊긴 검사는 자기 한도로만 이어 간다. |
+| 장치 이름 | `nvme0n1p1`, `mmcblk0p1`, `mmcblk0boot0`, 별명 링크, `disk4`·`rdisk4`·`disk4s2`, `E:`, `\\.\E:`, `\\?\Volume{GUID}\`, 여러 디스크에 걸친 볼륨, 오프라인 디스크, 번호가 빈 디스크 목록의 시험을 더했다. docs/PLATFORMS.ko.md의 표에 경우마다 진짜 기계를 쓰지 않았다고 적었다. |
+| 합치다 찾은 것 | 저널 안의 슈퍼블록 사본이, 틀린 위치에서 시작하는 블록 그룹 하나짜리 파일시스템으로 「확인됨」 판정을 받았다. 이제 「확인 안 됨」으로 나열한다(D70). |
+
+```
+cargo fmt --check                                              (exit 0)
+cargo clippy --locked --all-targets -- -D warnings             x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu, aarch64-apple-darwin: Finished, 경고 없음 (각각 exit 0)
+cargo test --locked --no-fail-fast                             마지막 전체 실행(시험 프로그램 19개)은 검사 하나만 빼고 통과했고 그 하나를 고쳤다. 고친 곳에 걸린 프로그램은 다시 돌려 통과했다: 단위 시험 143개, portable 8개, scan_modes 1개, export 2개. 최종 판의 전체 실행은 끝나는 대로 아래에 적는다.
+```
+
+이 합침 뒤에 남은 것: Mac과 Windows에서는 아무것도 돌리지 않았다. GitHub 워크플로를 돌리지 않았다. 속도를 다시 재지 않았다. 기본이 아닌 그룹 크기로 만들었고 백업 사본으로만 찾은 파일시스템은 읽지 못한다. 화면은 다른 가지다.
+
+## 두 칸 화면 (SPEC §6.12)
+
+`necrofs tui`로 디스크나 이미지 고르기부터 복구까지 할 수 있다. 가상 터미널 시험은 고정 이미지 두 개로 140 MiB GPT 디스크를 만들고, 둘째 파티션을 골라 빠른 검사와 전체 검사, 표시, 미리보기, 추적을 거쳐 파일 두 개를 복구한다. 두 파일의 SHA-256이 삭제 전 정답과 같고, 디스크 이미지의 해시도 앞뒤가 같다.
+
+| 확인한 것 | 결과 |
+|---|---|
+| 전체 디스크 이미지: GPT, 논리 파티션이 있는 MBR, 두 경우의 표를 지운 것 | 통과 |
+| 영어와 한국어로 한 번씩 복구한 폴더가 manifest까지 같음 | 통과 |
+| 검사 중 멈춤, 검사 중 SIGTERM, 일부러 낸 비정상 종료: 터미널이 돌아오고 남는 것이 없음 | 통과 |
+| 검사 중 디스크가 빠짐, 다른 디스크가 꽂힘, 같은 내용이 새 이름으로 꽂힘(이미지 파일로 흉내 냄) | 통과 |
+| 두 언어 모두 80×24에서 모든 화면과 대화 상자의 글이 잘리지 않음 | 통과 |
+| 후보 10만 개에서 한 번 그릴 때 만드는 줄이 80개 미만 | 통과 |
+| 이미지 네 개에서 기존 명령의 출력을 이전 실행 파일과 비교 | 명령 목록에 늘어난 한 줄 말고 같음 |
+| 화면 코드의 x86_64-pc-windows-gnu·aarch64-apple-darwin 형 검사(아직 리눅스 전용인 모듈은 모양만 같은 것으로 대신함) | 통과 |
+| 맥·윈도에서 실행, 실제 디스크, 실제 USB 뽑기 | 하지 않음 |
+
+```text
+cargo fmt --check (exit 0)
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s)
+cargo test --no-fail-fast
+167 passed, 0 failed, 0 ignored (all test binaries combined)
+```
+
+## 0.3.0: 화면, GitHub의 기계, 내려받을 묶음
+
+위의 프로그램에 두 칸 화면을 합치고, GitHub 워크플로가 Linux·macOS·Windows에서 통과하게 한 macOS 떼기 시험의 고침도 합쳤다(커밋 `92d903a`, 합치기 전). 결정 D80~D94. Linux 개발 기계에서 실행한 것:
+
+| 검사 | 결과 |
+|---|---|
+| `cargo fmt --check` | exit 0 |
+| `cargo clippy --locked --all-targets -- -D warnings`: x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu, aarch64-apple-darwin | 각각 exit 0, 경고 없음 |
+| `cargo test --locked --no-fail-fast` | 시험 프로그램 20개, 시험 239개, 건너뜀 0. 238개 통과. 화면 시험 하나가, 긴 임시 경로 때문에 두 줄로 나뉜 파일 이름을 한 줄로 기다리다 실패했다. 이제 그 파일을 직접 읽어 확인하며 화면 시험 7개가 모두 통과한다. 마지막 전체 실행은 이 절의 끝에 있다 |
+| 디스크 전체 이미지에서 화면, 영어와 한국어 | 통과. README의 사진은 그런 이미지를 실제로 연 화면이다 |
+
+그 과정에서 고친 것: Windows 드라이브 문자에 대해 나열한 오프셋을 엉뚱한 곳부터 세던 것(D92), 작업 디렉터리가 원본 디스크 위에 있으면 doctor가 포기하던 것(D93).
+
+GitHub의 기계에서 돌 새 시험(써 두었고 아직 돌지 않음): 파티션 표와 첫 슈퍼블록이 없는 디스크, 디스크를 뗀 뒤 이어 가는 검사, 시스템 디스크를 쓰이는 중으로 판단하기, macOS에서의 화면.
+
+마지막 전체 실행:
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets
+cargo check --target aarch64-unknown-linux-musl       exit 0
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 239 passed, 0 failed, 0 ignored
+cargo test --release --target x86_64-unknown-linux-musl --test portable    8 passed (the build that is packed)
+```
+
+### GitHub 기계에서의 첫 실행과 고친 것
+
+커밋 `a416cc9`. Windows는 모두 통과했다. `C:`를 어느 이름으로 물어도 쓰이는 중으로 판단하기, 파티션 표 없는 디스크, 디스크를 뗀 뒤 이어 간 검사가 들어 있다. Linux와 macOS도 장치 시험을 통과했다(macOS는 두 번 중 한 번). 넷이 실패했고 고쳤다:
+
+| 실패 | 원인 | 고친 것 |
+|---|---|---|
+| macOS의 화면 시험 7개 중 3개 | 시험이 언어를 `LANG`으로 정했는데 거기서는 시스템 언어가 앞선다 | `LC_ALL`. 언어가 한국어인 실제 Mac에서 세 번 잇달아 7개 모두 통과 |
+| Linux에서 `tests/scan_modes.py`의 읽기 추적 | strace는 프로세스 번호를 다섯 칸에 맞추는데 GitHub의 번호는 네 자리였다 | 번호와 그 뒤의 빈칸을 모두 뗀다. 한 자리부터 일곱 자리까지 확인 |
+| ARM Linux 묶기 | 그 기계에 bwrap도 strace도 없음 | 시험 작업과 같이 설치 |
+| macOS에서 떼기, 두 번 중 한 번: 종료 코드 1(기대 23) | 사라지는 디스크가 약 3밀리초 동안 EBUSY로 답함(D95) | 답이 정해질 때까지 다시 묻는다. 실제 Mac의 가상 디스크로, 고치기 전 12번 중 4번 실패, 고친 뒤 40번 중 0번 |
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targets, and on a physical Mac
+cargo test --locked --no-fail-fast                    exit 0: 20 programs, 241 passed, 0 failed, 0 ignored
+on a physical Mac: unit tests 153 passed (4 need Linux tools), portable 7 passed, screen 7 passed
+```

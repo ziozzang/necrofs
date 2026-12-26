@@ -1,0 +1,123 @@
+# Test, build and pack necrofs for Linux, macOS and Windows.
+#
+# Pushing a tag such as v0.3.0 runs every test, builds the archives and makes a DRAFT
+# release with them and a list of SHA-256 sums. A person publishes the draft.
+# Running it by hand, or a pull request that changes the packaging, only builds the
+# archives and keeps them as artifacts of the run.
+#
+# Nothing here uses a stored secret. External actions are pinned to a commit.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/release.yml", "scripts/package.py", "scripts/third_party_licenses.py", "docs/licenses/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_VERSION: "1.100.0"
+
+jobs:
+  version:
+    # The tag, the package version and the change log must name the same version.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Compare the tag, Cargo.toml and CHANGELOG.md
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          grep -q "^## $version" CHANGELOG.md || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "the tag $REF_NAME does not match version $version" >&2
+            exit 1
+          fi
+
+  test:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/portable.yml
+
+  package:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            native: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            native: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            native: true
+          # Built on Apple silicon. The program itself is not run there.
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            native: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            native: true
+    runs-on: ${{ matrix.os }}
+    env:
+      # The Windows program then needs no separate Visual C++ runtime.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      # musl-tools installs its compiler under this name on every architecture.
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      # The Ubuntu compiler otherwise calls helper functions that only its own library has.
+      CFLAGS_aarch64_unknown_linux_musl: "-mno-outline-atomics"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Rust toolchain
+        run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal --target ${{ matrix.target }} && rustup default ${{ env.RUST_VERSION }}
+      - name: C compiler for the static build, and the tools the test isolates itself with (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools bubblewrap strace
+      - name: Build
+        run: cargo build --locked --release --bin necrofs --target ${{ matrix.target }}
+      - name: Recover from disk images with this very program
+        if: matrix.native
+        run: cargo test --locked --release --target ${{ matrix.target }} --test portable
+      - name: Pack
+        shell: bash
+        run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/package.py ${{ matrix.target }} out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: necrofs-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [version, test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd out
+          test "$(ls necrofs-* | wc -l)" = 5
+          sha256sum necrofs-* > SHA256SUMS
+          cat SHA256SUMS
+          # The section of this version from the change log.
+          awk -v v="${TAG#v}" '/^## /{on = ($2 == v)} on' ../CHANGELOG.md > ../notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "necrofs $TAG" --notes-file ../notes.md necrofs-* SHA256SUMS

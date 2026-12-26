@@ -128,7 +128,14 @@ def damaged_group(binary, folder):
         assert all(r["ok"] != affected for r in rows)
         with sqlite3.connect(case / "result/catalog") as db:
             warnings = json.loads(db.execute("SELECT warnings FROM source").fetchone()[0])
-        assert "Inference incomplete: block pointer outside filesystem" in warnings
+        if affected:
+            # A single group has no backup descriptor. The search cannot exclude metadata.
+            assert "Inference incomplete: block pointer outside filesystem" in warnings
+        else:
+            # The backup descriptor table supplies the location and the search completes
+            # (DECISIONS D55). Files in the other groups stay verified.
+            assert "BACKUP_GROUP_DESCRIPTOR group 7 read from the backup in group 1" in warnings
+            assert not any(w.startswith("Inference incomplete") for w in warnings)
 
 
 if __name__ == "__main__":
