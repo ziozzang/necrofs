@@ -44,15 +44,34 @@ detach() {
     esac
 }
 
+# Take the disk away while it is being read. macOS refuses to eject a disk that
+# is in use, even with -force, so stop the helper process that serves the image:
+# reads then fail the way they do when a cable is pulled.
+unplug() {
+    if [ "$os" = "Darwin" ]; then
+        helper=$(hdiutil info | awk -v dev="$1" '
+            /^=+$/ {pid = ""}
+            /^process ID/ {pid = $NF}
+            $1 == dev {print pid; exit}')
+        if [ -n "$helper" ]; then
+            sudo -n kill -9 "$helper"
+            return
+        fi
+        echo "no helper process found for $1, trying a forced eject" >&2
+    fi
+    detach "$1" -force
+}
+
 cleanup() {
     if [ -n "$dev" ]; then detach "$dev" -force 2>/dev/null || true; fi
-    rm -rf "$work"
+    # Files written through sudo belong to root.
+    $as_reader rm -rf "$work"
 }
+as_reader=""
 trap cleanup EXIT
 
 # Run necrofs, through sudo when the device node is not readable by this user.
 # What it writes then belongs to root, so the comparison runs the same way.
-as_reader=""
 run() {
     if [ -n "$dev" ] && [ ! -r "$dev" ]; then as_reader="sudo -n"; fi
     $as_reader "$bin" "$@"
@@ -122,7 +141,7 @@ if [ "$mode" = "unplug" ]; then
         echo $? >"$work/interrupted.rc"
     ) &
     sleep 2
-    detach "$dev" -force
+    unplug "$dev"
     wait
     set -e
     dev=""
