@@ -86,10 +86,14 @@ run() {
 check() {
     $as_reader "$tool" verify "$@"
 }
-# Wait up to two minutes for a file to appear.
-wait_for() {
+# Wait up to two minutes until a scan run with --agent, whose output goes to the given file,
+# hashes its source for the second time: by then the journal results are in the progress file.
+wait_for_second_hash() {
     tries=0
-    while [ ! -e "$1" ] && [ "$tries" -lt 1200 ]; do
+    while [ "$tries" -lt 1200 ] && ! awk '
+        /"phase":"free_block_sweep"/ { swept = 1 }
+        swept && /"phase":"source_hash_bytes"/ { found = 1; exit }
+        END { exit !found }' "$1" 2>/dev/null; do
         sleep 0.1
         tries=$((tries + 1))
     done
@@ -226,16 +230,15 @@ if [ "$mode" = "unplug" ]; then
         --catalog "$work/resumed.sqlite" --target "$work/out"
     check "$work/out"
 
-    # Take the disk away again, this time after the scan has begun to keep its progress
+    # Take the disk away again, this time after the scan has kept its progress
     # (while it hashes the source a second time). The same command then goes on from there.
     set +e
     (
         run scan --source "$dev" --offset 2097152 --length "$length" \
-            --catalog "$work/continued.sqlite" --json >"$work/cut.json" 2>"$work/cut.txt"
+            --catalog "$work/continued.sqlite" --agent >"$work/cut.json" 2>"$work/cut.txt"
         echo $? >"$work/cut.rc"
     ) &
-    wait_for "$work/continued.sqlite.progress"
-    sleep 0.5
+    wait_for_second_hash "$work/cut.json"
     unplug "$dev"
     wait
     set -e

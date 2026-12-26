@@ -49,14 +49,14 @@ The system is chosen at compile time, so the read path has no dynamic dispatch.
 | Read a disk device directly | GitHub: a loop device; recovered files matched, the disk unchanged | GitHub: an attached disk image through `/dev/rdiskN`, the same. Mac: also `/dev/diskN` and `/dev/diskNsM` | GitHub: a VHD through `\\.\PhysicalDriveN`, the same |
 | In-use judgment (one shared rule) | checked here with made-up mountinfo and sysfs; GitHub: a free loop device was judged free | GitHub: a free disk was judged free, and the system disk in use, by its APFS disk and by the disk that holds it | GitHub: a free disk was judged free, and `C:` in use under each of its names |
 | Read-only mounted source accepted with a warning | checked here (made-up mountinfo) | rule checked here; not run on a Mac | rule checked here; not run on Windows |
-| Unplug during a read stops with exit 23 | unit-tested with a simulated device | GitHub: exit code 23 in one run, 1 in another (D95). Corrected; on the Mac 40 of 40 then ended with 23, and 8 of 12 before | GitHub: exit code 23, no catalog left behind |
+| Unplug during a read stops with exit 23 | unit-tested with a simulated device | GitHub: exit code 23. One early run ended with 1 (D95); corrected, and on the Mac 40 of 40 then ended with 23, 8 of 12 before | GitHub: exit code 23, no catalog left behind |
 | Interrupted full scan continues; another disk is refused | checked here (a scan cut at block-group boundaries; another disk in its place) | GitHub in one run, and Mac: the disk was taken away, attached again, and the scan went on | GitHub: the same |
 | Backup superblock and backup group descriptors; a filesystem found without its primary superblock is read | checked here; GitHub | GitHub: also from an attached disk without a partition table | GitHub: the same |
 | Names the output cannot hold are rewritten and recorded | checked here; GitHub | GitHub; Mac | GitHub |
 | Owner, permission bits | not applied to folder output (as before) | not applied; listed in the manifest | not applied; listed in the manifest |
 | Dump to a new Ext image or block device | checked (needs mke2fs, debugfs) | refused with the reason | refused with the reason |
 | LVM, software RAID, encrypted volumes | recognized, not readable | recognized, not readable | recognized, not readable |
-| The screen | checked here through a pseudo-terminal; GitHub | Mac: through a pseudo-terminal. On GitHub three of seven tests expected a Korean system and are corrected | GitHub: drawing, keys and mouse without a console. No test drives a real Windows console |
+| The screen | checked here through a pseudo-terminal; GitHub | GitHub; Mac: through a pseudo-terminal | GitHub: drawing, keys and mouse without a console. No test drives a real Windows console |
 
 Speed was not measured on a real USB disk on any system. See "Reading speed" below for what was measured.
 

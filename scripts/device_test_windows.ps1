@@ -181,16 +181,20 @@ try {
     & $tool verify $out
     if ($LASTEXITCODE -ne 0) { throw 'recovered files differ' }
 
-    # Take the disk away again, this time after the scan has begun to keep its progress
+    # Take the disk away again, this time after the scan has kept its progress
     # (while it hashes the source a second time). The same command then goes on from there.
+    # --agent writes every step of the progress to standard output.
     $catalog = Join-Path $work 'continued.sqlite'
     $scan = Start-Process -FilePath $bin -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $work 'cut.json') `
         -RedirectStandardError (Join-Path $work 'cut.txt') `
-        -ArgumentList @('scan', '--source', $dev, '--offset', '2097152', '--length', "$length", '--catalog', $catalog, '--json')
+        -ArgumentList @('scan', '--source', $dev, '--offset', '2097152', '--length', "$length", '--catalog', $catalog, '--agent')
     $null = $scan.Handle
-    for ($i = 0; $i -lt 1200 -and -not (Test-Path "$catalog.progress"); $i++) { Start-Sleep -Milliseconds 100 }
-    Start-Sleep -Milliseconds 500
+    $second = '(?s)"phase":"free_block_sweep".*"phase":"source_hash_bytes"'
+    for ($i = 0; $i -lt 1200; $i++) {
+        if ((Get-Content -Raw (Join-Path $work 'cut.json') -ErrorAction SilentlyContinue) -match $second) { break }
+        Start-Sleep -Milliseconds 100
+    }
     Dismount-DiskImage -ImagePath $vhd | Out-Null
     $scan.WaitForExit()
     if ($scan.ExitCode -ne 23) {
