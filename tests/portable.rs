@@ -707,7 +707,12 @@ fn recovery_does_not_use_the_kernels_ext_support_or_the_ext_tools() {
     // No namespace: watch every file opened and every program started instead.
     let log = dir.path().join("trace.log");
     let target = dir.path().join("recovered");
-    let traced = Command::new("strace")
+    // Looked up here: a command that gets an empty PATH is itself searched for in it.
+    let tracer = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|folder| folder.join("strace"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| "strace".into());
+    let traced = Command::new(tracer)
         .args(["-f", "-e", "trace=open,openat,execve", "-o", text(&log)])
         .arg(binary)
         .args(args(&target, &[]))
