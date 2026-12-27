@@ -59,6 +59,9 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if crate::fs_ntfs::app::is_ntfs(&reader) {
         return crate::fs_ntfs::app::inspect(&opts, output, (src, reader));
     }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        return crate::fs_xfs::app::inspect(&opts, output, (src, reader));
+    }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -225,6 +228,13 @@ fn ntfs_source(
     src.access()?;
     Ok(crate::fs_ntfs::app::is_ntfs(&reader).then_some((src, reader)))
 }
+fn xfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(crate::fs_xfs::app::is_xfs(&reader).then_some((src, reader)))
+}
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts)? {
         return crate::fs_fat::app::no_journal(output, kind, false);
@@ -234,6 +244,9 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     }
     if let Some(opened) = ntfs_source(&opts)? {
         return crate::fs_ntfs::app::journal(output, opts.json, opened);
+    }
+    if let Some(opened) = xfs_source(&opts)? {
+        return crate::fs_xfs::app::journal(output, opts.json, opened);
     }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
@@ -288,6 +301,9 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     }
     if let Some(opened) = ntfs_source(&opts.input)? {
         return crate::fs_ntfs::app::timeline(output, fmt, opened);
+    }
+    if let Some(opened) = xfs_source(&opts.input)? {
+        return crate::fs_xfs::app::timeline(output, fmt, opened);
     }
     let (h, md5s) = history_with_md5(
         &opts.input,

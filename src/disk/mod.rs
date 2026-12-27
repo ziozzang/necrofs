@@ -60,7 +60,9 @@ pub enum FsKind {
     Mac(crate::fs_mac::MacKind),
     /// NTFS with a usable primary or backup boot sector (read by crate::fs_ntfs).
     Ntfs,
-    /// Recognized, but not readable here (for example "xfs" or "swap").
+    /// Linux XFS v4 or v5 filesystem (read by crate::fs_xfs).
+    Xfs,
+    /// Recognized, but not readable here (for example "btrfs" or "swap").
     Other(&'static str),
     Unknown,
 }
@@ -78,6 +80,7 @@ impl FsKind {
             Self::Fat(kind) => kind.name(),
             Self::Mac(kind) => kind.name(),
             Self::Ntfs => "ntfs",
+            Self::Xfs => "xfs",
             Self::Other(name) => name,
             Self::Unknown => "unknown",
         }
@@ -87,7 +90,13 @@ impl FsKind {
     pub fn readable(self) -> bool {
         matches!(
             self,
-            Self::Ext2 | Self::Ext3 | Self::Ext4 | Self::Fat(_) | Self::Mac(_) | Self::Ntfs
+            Self::Ext2
+                | Self::Ext3
+                | Self::Ext4
+                | Self::Fat(_)
+                | Self::Mac(_)
+                | Self::Ntfs
+                | Self::Xfs
         )
     }
 }
@@ -311,6 +320,10 @@ pub fn layout<R: ReadAt + ?Sized>(
     } else if tabled && matches!(whole.fs, FsKind::Mac(_)) {
         ctx.note(
             "WHOLE_DISK_SIGNATURE an HFS+ or APFS header sits on the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
+        );
+    } else if tabled && whole.fs == FsKind::Xfs {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE an XFS superblock sits at byte 0 of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
         );
     } else if tabled && whole.fs.readable() {
         ctx.note(

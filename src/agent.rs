@@ -255,8 +255,9 @@ pub(crate) fn plan(
         .then(|| crate::fs_mac::app::kind(&reader))
         .flatten();
     let ntfs = fat.is_none() && mac.is_none() && crate::fs_ntfs::app::is_ntfs(&reader);
-    let fs = match (fat, mac, ntfs) {
-        (None, None, false) => Some(Superblock::read(&mut reader)?),
+    let xfs = fat.is_none() && mac.is_none() && !ntfs && crate::fs_xfs::app::is_xfs(&reader);
+    let fs = match (fat, mac, ntfs, xfs) {
+        (None, None, false, false) => Some(Superblock::read(&mut reader)?),
         _ => None,
     };
     let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
@@ -293,6 +294,8 @@ pub(crate) fn plan(
         warnings.push("NO_JOURNAL");
     } else if ntfs {
         warnings.push("NTFS_EVIDENCE");
+    } else if xfs {
+        warnings.push("XFS_EVIDENCE");
     }
     warnings.extend(attached.iter().map(String::as_str));
     if !reader.bad_ranges.is_empty() {

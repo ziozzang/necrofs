@@ -21,6 +21,7 @@ pub(crate) mod fat;
 pub(crate) mod hfs;
 pub(crate) mod ntfs;
 pub(crate) mod part;
+pub(crate) mod xfs;
 
 use crate::agent::Output;
 use crate::disk::Selection;
@@ -40,6 +41,7 @@ const COPY_CHUNK: usize = 1 << 20;
 pub(crate) const UNSAFE_GUIDANCE: &str =
     "Run `necrofs dump` read-only first, then use native OS `fsck`/`chkdsk`/`diskutil`.";
 pub(crate) const APFS_REPAIR_UNSUPPORTED: &str = "APFS_REPAIR_UNSUPPORTED: APFS uses copy-on-write checkpoints and chained Fletcher-64 checksums. Offline repair is not supported; run `necrofs dump` read-only first, then use macOS `diskutil verifyVolume` or `fsck_apfs`.";
+pub(crate) const XFS_REPAIR_UNSUPPORTED: &str = "XFS_REPAIR_UNSUPPORTED: XFS uses allocation-group B+trees, circular journaling, and v5 CRC32C metadata checksums. Offline repair is not supported; run `necrofs dump` read-only first, then use Linux `xfs_repair`.";
 
 /// CLI options for `necrofs check`.
 #[derive(Args)]
@@ -290,6 +292,7 @@ enum TargetKind {
     Ntfs,
     Hfs,
     Apfs,
+    Xfs,
     Unknown,
 }
 
@@ -394,6 +397,9 @@ fn detect_target(reader: &BlockReader, whole_disk: bool) -> TargetKind {
     if crate::fs_mac::hfs::probe_head(&head).is_some() {
         return TargetKind::Hfs;
     }
+    if crate::fs_xfs::probe(&head).is_some() {
+        return TargetKind::Xfs;
+    }
     // Check partition table when inspecting a whole disk without --partition/--offset.
     if whole_disk && part::has_partition_table(reader) {
         return TargetKind::PartTable;
@@ -424,6 +430,7 @@ fn run_check(reader: &mut BlockReader, whole_disk: bool) -> FsCheckOutcome {
         TargetKind::Ntfs => ntfs::check(reader),
         TargetKind::Hfs => hfs::check(reader),
         TargetKind::Apfs => apfs::check(reader),
+        TargetKind::Xfs => xfs::check(reader),
         TargetKind::Unknown => FsCheckOutcome {
             filesystem: "unknown".into(),
             repair_supported: false,
@@ -431,7 +438,7 @@ fn run_check(reader: &mut BlockReader, whole_disk: bool) -> FsCheckOutcome {
                 "UNRECOGNIZED_FORMAT",
                 false,
                 "offset 0",
-                "No recognized partition table or supported filesystem (Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, APFS) was found at the primary or backup header offsets.",
+                "No recognized partition table or supported filesystem (Ext2/3/4, XFS, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, APFS) was found at the primary or backup header offsets.",
             )],
             patches: Vec::new(),
             warnings: Vec::new(),
@@ -597,6 +604,9 @@ fn build_recommendation(
     if !outcome.repair_supported && outcome.filesystem == "apfs" {
         return "APFS is inspected read-only only. Run `necrofs dump` read-only first, then use macOS `diskutil verifyVolume` or `fsck_apfs`.".into();
     }
+    if !outcome.repair_supported && outcome.filesystem == "xfs" {
+        return "XFS is inspected read-only only. Run `necrofs dump` read-only first, then use Linux `xfs_repair`.".into();
+    }
     if post_ok == Some(true) {
         return "Repairs applied and verified clean on disk only (OS kernel was not notified)."
             .into();
@@ -679,6 +689,9 @@ pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
 
     if opts.repair && outcome.filesystem == "apfs" {
         return Err(Error::Output(APFS_REPAIR_UNSUPPORTED.into()));
+    }
+    if opts.repair && outcome.filesystem == "xfs" {
+        return Err(Error::Output(XFS_REPAIR_UNSUPPORTED.into()));
     }
 
     warnings.extend(outcome.warnings.iter().cloned());

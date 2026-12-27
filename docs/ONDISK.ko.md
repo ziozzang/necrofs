@@ -2,7 +2,7 @@
 
 necrofs가 읽거나 쓰는 모든 파일시스템, 컨테이너, 파티션 테이블의 공개 규격 및 고정 이미지 확인 오프셋 목록이다. [English](ONDISK.md)
 
-- [Ext2/3/4·JBD2](#2단계-확인-근거) · [파티션 표·표지](#파티션-표와-컨테이너-표지) · [FAT12/16/32·exFAT](#fat12-fat16-fat32-exfat) · [HFS+·HFSX](#hfs와-hfsx-apple-tn1150) · [APFS](#apfs-apple-file-system-reference) · [NTFS](#ntfs) · [가상·포렌식 컨테이너(E01·AFF4 포함)](#가상-디스크-컨테이너) · [파티션 편집(`.nfpart`)](#파티션-테이블-편집-srcpart)
+- [Ext2/3/4·JBD2](#2단계-확인-근거) · [XFS (v4·v5 CRC32C)](#xfs-v4-및-v5-crc32c) · [파티션 표·표지](#파티션-표와-컨테이너-표지) · [FAT12/16/32·exFAT](#fat12-fat16-fat32-exfat) · [HFS+·HFSX](#hfs와-hfsx-apple-tn1150) · [APFS](#apfs-apple-file-system-reference) · [NTFS](#ntfs) · [가상·포렌식 컨테이너(E01·AFF4 포함)](#가상-디스크-컨테이너) · [파티션 편집(`.nfpart`)](#파티션-테이블-편집-srcpart)
 
 ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이트다. JBD2는 빅엔디언이다.
 
@@ -155,3 +155,19 @@ GPT 배치는 UEFI 명세 §5.3("GUID Partition Table (GPT) Disk Layout")을, MB
 | GPT 헤더(주 LBA 1, 백업 마지막 LBA) | `"EFI PART"` 0x00, 판 0x08/u32(`0x00010000`), 헤더 크기 0x0C/u32(92), 헤더 CRC32 0x10/u32, `my_lba` 0x18/u64, `alternate_lba` 0x20/u64, `first_usable_lba` 0x28/u64, `last_usable_lba` 0x30/u64, 디스크 GUID 0x38/16 B, `entries_lba` 0x48/u64, 항목 수 0x50/u32(128), 항목 크기 0x54/u32(128), 항목 CRC32 0x58/u32 | UEFI 명세 §5.3.2 |
 | GPT 파티션 항목 | 종류 GUID 0x00/16 B, 고유 GUID 0x10/16 B, `first_lba` 0x20/u64, `last_lba` 0x28/u64, 속성 0x30/u64, UTF-16LE 이름 0x38/72 B(36 단위) | UEFI 명세 §5.3.3 |
 | `.nfpart` 백업 | 매직 `"NFPART01"` 0x00/8 B, 헤더 길이 0x08/u32 LE(1 MiB 이하), UTF-8 JSON 헤더(`schema: 1`, `disk_size`, `sector_size`, `ranges`, `payload_sha256`), 원본 섹터 페이로드 | necrofs 내부 형식(`src/part/backup.rs`) |
+
+## XFS (v4 및 v5 CRC32C)
+
+모든 XFS 메타데이터는 빅엔디언이다(단 `xlog_rec_header.h_crc`는 리틀엔디언 CRC32C, `XLOG_FMT_LINUX_LE` 로그 형식 헤더는 호스트 리틀엔디언). 오프셋은 공개 *XFS Algorithms & Data Structures* 명세만 따랐으며 GPL 소스는 읽지 않았고 새 외부 크레이트도 없다(CRC32C는 `fs_ext::kernel_crc32c` 재사용). `tests/xfs.rs`의 합성 v4·v5 CRC32C 이미지로 검증했고, Linux `mkfs.xfs`로 만든 실제 이미지는 아직 시험하지 않았다.
+
+| 구조 | 주요 필드(오프셋, 너비) | 공개 명세 |
+|---|---|---|
+| 슈퍼블록(`XFSB`, AG 섹터 0) | 매직 `"XFSB"` 0x00/u32, `blocksize` 0x04/u32, `dblocks` 0x08/u64, `uuid` 0x20/16 B, `logstart` 0x30/u64, `rootino` 0x38/u64, `agblocks` 0x54/u32, `agcount` 0x58/u32, `logblocks` 0x60/u32, `versionnum` 0x64/u16(하위 4비트 4 또는 5), `sectsize` 0x66/u16, `inodesize` 0x68/u16, `inopblock` 0x6A/u16, `fname` 0x6C/12 B, log2 필드 0x78~0x7C, `dirblklog` 0xC0/u8, `logsectlog` 0xC1/u8, `logsectsize` 0xC2/u16, `features2` 0xC8/u32(`0x0200` ftype); v5: `features_*` 0xD0~0xE0, `sb_crc` 0xE0/u32(`0..sectsize` BE CRC32C), `sb_lsn` 0xF0/u64, `sb_meta_uuid` 0xF8/16 B | *XFS Algorithms & Data Structures* — Superblocks |
+| AGF(`XAGF`, AG 섹터 1) | 매직 `"XAGF"` 0x00/u32, 판 0x04/u32(1), `seqno` 0x08/u32, `length` 0x0C/u32, `roots[3]` 0x10(bno/cnt/rmap), `levels[3]` 0x1C, `freeblks` 0x34/u32, `longest` 0x38/u32; v5: `uuid` 0x40/16 B, `lsn` 0xD0/u64, `crc` 0xD8/u32(BE CRC32C) | *XFS Algorithms & Data Structures* — AG Free Space |
+| AGI(`XAGI`, AG 섹터 2) | 매직 `"XAGI"` 0x00/u32, 판 0x04/u32(1), `seqno` 0x08/u32, `length` 0x0C/u32, `count` 0x10/u32, `root` 0x14/u32(`IABT`/`IAB3`), `level` 0x18/u32, `freecount` 0x1C/u32, `unlinked[64]` 0x28/256 B; v5: `uuid` 0x128/16 B, `crc` 0x138/u32(BE CRC32C), `lsn` 0x140/u64, `free_root` 0x148/u32(`FIBT`/`FIB3`), `free_level` 0x14C/u32 | *XFS Algorithms & Data Structures* — AG Inode Management |
+| 단형 B+tree | `ABTB`/`AB3B`, `ABTC`/`AB3C`, `IABT`/`IAB3`, `FIBT`/`FIB3`: v4 헤더 16 B, v5 헤더 56 B(`blkno` 0x10, `lsn` 0x18, `uuid` 0x20, `owner` 0x30/u32, `crc` 0x34/u32). 할당 항목 8 B `(startblock, blockcount)`, inode 항목 16 B `(startino, freecount/holemask, free_mask: u64)` | *XFS Algorithms & Data Structures* — B+trees |
+| Inode(`IN` v2/v3) | 매직 `"IN"` 0x00/u16, `mode` 0x02/u16, `version` 0x04/u8, `format` 0x05/u8(1 local, 2 extents, 3 btree), `uid` 0x08/u32, `gid` 0x0C/u32, `nlink` 0x10/u32, `atime`/`mtime`/`ctime` 0x20/0x28/0x30(각 8 B), `size` 0x38/u64, `nblocks` 0x40/u64, `nextents` 0x4C/u32, `anextents` 0x50/u16, `forkoff` 0x52/u8(8 B 단위), `aformat` 0x53/u8, `gen` 0x5C/u32, `next_unlinked` 0x60/u32; v3(코어 176 B): `crc` 0x64/u32(`inodesize` BE CRC32C), `flags2` 0x78/u64(`0x08` bigtime), `crtime` 0x90(8 B), `ino` 0x98/u64, `uuid` 0xA0/16 B | *XFS Algorithms & Data Structures* — On-Disk Inode |
+| Extent·BMAP(`BMAP`/`BMA3`) | 128비트 `xfs_bmbt_rec_t`: 비트 127 unwritten, 126..73 `startoff`(54 b), 72..21 `startblock`(52 b), 20..0 `blockcount`(21 b). 장형 헤더: v4 24 B, v5 72 B(`uuid` 0x28, `owner` 0x38/u64, `crc` 0x40/u32) | *XFS Algorithms & Data Structures* — Data Extents |
+| 디렉터리 v2/v3 | 단형(`count`, `i8count`, `parent`, 항목). 데이터/단일 블록: `XD2B`/`XDB3`(단일 블록: 끝 `(count, stale)` + 리프 해시 배열), `XD2D`/`XDD3`(다중 블록 데이터). v2 헤더 16 B, v3 헤더 64 B(`crc` 0x04/u32, `owner` 0x28/u64). 보조 블록: `XD2L`/`XDL3`, `XD2N`/`XDN3`, `XD2F`/`XDF3`, `0xFEBE`/`0x3EBE` | *XFS Algorithms & Data Structures* — Directories |
+| 확장 속성(xattr) | 단형(`totsize` u16, `count` u8, 항목); 리프 블록(`0xFBEE`/`0x3BEE`, v3 `xfs_da3_blkinfo` CRC 0x0C, 80 B 헤더) | *XFS Algorithms & Data Structures* — Extended Attributes |
+| 순환 로그(`0xFEEDBABA`) | `xlog_rec_header_t`: 매직 `0xFEEDBABA` 0x00/u32, `cycle` 0x04/u32, `version` 0x08/u32, `len` 0x0C/u32, `lsn` 0x10/u64, `tail_lsn` 0x18/u64, `h_crc` 0x20/u32(LE CRC32C), `num_logops` 0x28/u32, `cycle_data[32]` 0x2C/128 B, `fmt` 0xAC/u32, `fs_uuid` 0xB0/16 B, `size` 0xC0/u32. op 헤더(12 B): `tid` 0x00/u32, `len` 0x04/u32, `clientid` 0x08/u8, `flags` 0x09/u8. 항목: `XFS_LI_INODE`(`0x123B`), `XFS_LI_BUF`(`0x123C`) | *XFS Algorithms & Data Structures* — Journaling Log |

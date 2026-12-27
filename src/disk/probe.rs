@@ -27,7 +27,6 @@ const OTHERS: &[(usize, &[u8], &str)] = &[
     (82, b"FAT32   ", "fat"),
     (54, b"FAT16   ", "fat"),
     (54, b"FAT12   ", "fat"),
-    (0, b"XFSB", "xfs"),
     (32, b"NXSB", "apfs"),
     (1024, b"H+\x00\x04", "hfs+"),
     (1024, b"HX\x00\x05", "hfs+"),
@@ -165,6 +164,9 @@ pub(crate) fn boot_sector(first: &[u8]) -> Option<&'static str> {
     if crate::fs_ntfs::probe(first).is_some() {
         return Some("ntfs");
     }
+    if crate::fs_xfs::probe(first).is_some() {
+        return Some("xfs");
+    }
     OTHERS
         .iter()
         .filter(|(at, _, _)| *at < 512)
@@ -243,6 +245,9 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
         .is_some()
     {
         return (FsKind::Ntfs, None, None);
+    }
+    if let Some(info) = crate::fs_xfs::probe(&head) {
+        return (FsKind::Xfs, info.label, None);
     }
     if let Some((_, _, name)) = OTHERS
         .iter()
