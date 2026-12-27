@@ -46,6 +46,9 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if let Some(path) = &opts.catalog {
         src.guard_catalog(path)?;
     }
+    if crate::fs_fat::app::is_fat(&reader) {
+        return crate::fs_fat::app::inspect(&opts, output, (src, reader));
+    }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -155,7 +158,16 @@ pub(crate) fn json(value: &impl Serialize) -> Result<()> {
     writeln!(out)?;
     Ok(())
 }
+/// FAT and exFAT have no journal: `journal` and `timeline` say so instead of failing.
+fn fat_kind(input: &cli::JournalArgs) -> Result<Option<crate::fs_fat::Kind>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(crate::fs_fat::app::kind(&reader))
+}
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
+    if let Some(kind) = fat_kind(&opts)? {
+        return crate::fs_fat::app::no_journal(output, kind, false);
+    }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
         return output.report(&h.journal);
@@ -187,6 +199,9 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     Ok(())
 }
 fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
+    if let Some(kind) = fat_kind(&opts.input)? {
+        return crate::fs_fat::app::no_journal(output, kind, true);
+    }
     let mut h = history(
         &opts.input,
         true,

@@ -164,6 +164,7 @@ impl Lang {
             Engine::Orphan => self.t("orphan map"),
             Engine::Carve => self.t("free space contents"),
             Engine::Auxiliary => self.t("Git/Vim trace"),
+            Engine::Directory => self.t("FAT/exFAT directory entry"),
         }
     }
 
@@ -177,6 +178,8 @@ impl Lang {
             "orphan_map_blocks" => self.t("Search for orphan maps"),
             "free_block_sweep" => self.t("Search free space"),
             "superblock_search" => self.t("Search the disk for ext"),
+            "fat_directories" => self.t("Read folders"),
+            "fat_candidates" => self.t("Check deleted files"),
             "dump_files" => self.t("Write recovered files"),
             "verify_files" => self.t("Read back and verify"),
             other => other,

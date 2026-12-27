@@ -575,6 +575,8 @@ impl Discovery<'_, '_> {
                 size_known: complete,
                 size_exact: false,
                 variables: a.variables,
+                details: Vec::new(),
+                reused_by: Vec::new(),
             },
         };
         self.remaining -= size;

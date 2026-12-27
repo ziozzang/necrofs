@@ -362,6 +362,7 @@ impl std::str::FromStr for Predicate {
                 "orphan" => Ok(Self::Engine(Engine::Orphan)),
                 "carve" => Ok(Self::Engine(Engine::Carve)),
                 "auxiliary" => Ok(Self::Engine(Engine::Auxiliary)),
+                "directory" => Ok(Self::Engine(Engine::Directory)),
                 _ => Err("unknown recovery engine".into()),
             },
             "status" => match value.to_ascii_uppercase().as_str() {

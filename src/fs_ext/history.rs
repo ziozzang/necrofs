@@ -59,6 +59,8 @@ pub(crate) enum Engine {
     Orphan,
     Carve,
     Auxiliary,
+    /// A surviving FAT or exFAT directory entry (crate::fs_fat). No journal is involved.
+    Directory,
 }
 
 #[derive(Clone, Serialize, serde::Deserialize)]
@@ -93,6 +95,12 @@ pub(crate) struct Evidence {
     pub size_exact: bool,
     #[serde(default)]
     pub variables: Vec<String>,
+    /// Plain sentences on how the file was found: FAT and exFAT entry evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+    /// Live files that now use clusters this file needs (FAT and exFAT).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reused_by: Vec<String>,
 }
 
 #[derive(Serialize, serde::Deserialize, Clone)]
@@ -527,6 +535,8 @@ fn events(
                 size_exact: true,
                 flags: Vec::new(),
                 variables: Vec::new(),
+                details: Vec::new(),
+                reused_by: Vec::new(),
             },
             size: v.size,
             mtime: Some(v.mtime),

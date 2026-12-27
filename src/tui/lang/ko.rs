@@ -161,6 +161,9 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Full scan finished", "전체 검사 끝"),
     ("Full scan needed", "전체 검사가 필요합니다"),
     ("Git/Vim trace", "Git·Vim 흔적"),
+    ("FAT/exFAT directory entry", "FAT·exFAT 디렉터리 항목"),
+    ("Read folders", "폴더 읽기"),
+    ("Check deleted files", "지워진 파일 검사"),
     ("Hash the whole source", "원본 전체 해시 계산"),
     ("Help", "도움말"),
     ("Image:", "이미지:"),
@@ -611,6 +614,61 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "■ Location: file block → disk block",
         "■ 디스크 위치: 파일 블록 → 디스크 블록",
     ),
+    (
+        "■ Location: file cluster → disk cluster",
+        "■ 디스크 위치: 파일 클러스터 → 디스크 클러스터",
+    ),
+    ("■ How the file was found", "■ 찾은 방법"),
+    (
+        "The deleted entry records where all of its clusters were. Nothing records whether they still hold its bytes.",
+        "지워진 항목에 클러스터 위치가 모두 적혀 있습니다. 그 자리에 아직 이 파일 내용이 있는지는 아무 기록도 없습니다.",
+    ),
+    (
+        "Only the first cluster is recorded. The others are assumed to follow it. This is a guess.",
+        "첫 클러스터만 적혀 있고 나머지는 바로 뒤에 이어진다고 가정했습니다. 짐작입니다.",
+    ),
+    (
+        "FAT and exFAT keep no journal and no deletion time, so no file is verified.",
+        "FAT와 exFAT에는 저널도 삭제 시각도 없어서 확인됨으로 표시하는 파일은 없습니다.",
+    ),
+    (
+        "clusters assumed to be consecutive",
+        "클러스터가 이어져 있다고 가정함",
+    ),
+    (
+        "cluster chain left in the FAT, not confirmed",
+        "FAT에 남은 클러스터 연결을 따름(확인 안 됨)",
+    ),
+    (
+        "stored in one piece, as the entry records",
+        "항목 기록대로 한 덩어리로 저장됨",
+    ),
+    ("listed in a deleted folder", "지워진 폴더 안에 있었음"),
+    (
+        "some clusters now belong to a live file",
+        "일부 클러스터를 지금 다른 파일이 씀",
+    ),
+    (
+        "some clusters are marked in use",
+        "일부 클러스터가 사용 중으로 표시됨",
+    ),
+    (
+        "the FAT copies differ along its chain",
+        "이 파일의 연결 구간에서 FAT 사본끼리 다름",
+    ),
+    (
+        "time stored without a time zone, shown as UTC",
+        "시간대 없이 저장된 시각이라 UTC로 보임",
+    ),
+    (
+        "the end was never written and reads as zeros",
+        "끝부분은 쓰인 적이 없어 0으로 읽힘",
+    ),
+    (
+        "the clusters run past the end of the volume",
+        "클러스터가 볼륨 끝을 넘어감",
+    ),
+    ("Now used by:", "지금 이 자리를 쓰는 파일:"),
     ("■ Name evidence", "■ 이름의 출처"),
     ("■ Older copies of", "■ 옛 판"),
     (

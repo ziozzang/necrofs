@@ -223,7 +223,13 @@ fn path_text(p: &Path) -> Result<&str> {
 pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> Result<Value> {
     let (src, mut reader) = region.open(source)?;
     src.access()?;
-    let fs = Superblock::read(&mut reader)?;
+    // FAT and exFAT have no superblock and no journal; the same steps apply without them.
+    let fat = crate::fs_fat::app::kind(&reader);
+    let fs = match fat {
+        Some(_) => None,
+        None => Some(Superblock::read(&mut reader)?),
+    };
+    let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
     let target = std::path::absolute(target.unwrap_or(Path::new("recovered")))?;
     src.assert_not_on_source(&target)?;
     let parent = target
@@ -250,7 +256,10 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
             .collect()
     };
     let attached = src.warnings();
-    let mut warnings = fs.warnings();
+    let mut warnings = fs.as_ref().map(|f| f.warnings()).unwrap_or_default();
+    if fat.is_some() {
+        warnings.push("NO_JOURNAL");
+    }
     warnings.extend(attached.iter().map(String::as_str));
     if !reader.bad_ranges.is_empty() {
         warnings.push("BAD_RANGES");
@@ -271,7 +280,7 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
             &[],
         ),
     ];
-    if fs.needs_recovery {
+    if needs_recovery {
         steps.push(step(
             "journal",
             from(&[]),
@@ -298,6 +307,12 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
             &[s],
             &[],
         ),
+    ]);
+    // FAT and exFAT record no deletion times, so their plan has no timeline step.
+    if fat.is_some() {
+        steps.pop();
+    }
+    steps.extend([
         step(
             "filter",
             from(&["--catalog", c]),
@@ -314,7 +329,7 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
         ),
     ]);
     Ok(
-        json!({"schema":1,"warnings":warnings,"needs_recovery":fs.needs_recovery,"source_state":src.state(),"steps":steps}),
+        json!({"schema":1,"warnings":warnings,"needs_recovery":needs_recovery,"filesystem":fat.map_or("ext", |k| k.name()),"source_state":src.state(),"steps":steps}),
     )
 }
 

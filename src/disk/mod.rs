@@ -53,7 +53,9 @@ pub enum FsKind {
     Raid,
     /// LUKS or BitLocker. Not readable without the key.
     Encrypted,
-    /// Recognized, but not an Ext filesystem (for example "ntfs" or "swap").
+    /// FAT12, FAT16, FAT32 or exFAT with a usable boot sector (read by crate::fs_fat).
+    Fat(crate::fs_fat::Kind),
+    /// Recognized, but not readable here (for example "ntfs" or "swap").
     Other(&'static str),
     Unknown,
 }
@@ -68,6 +70,7 @@ impl FsKind {
             Self::Lvm => "lvm",
             Self::Raid => "raid",
             Self::Encrypted => "encrypted",
+            Self::Fat(kind) => kind.name(),
             Self::Other(name) => name,
             Self::Unknown => "unknown",
         }
@@ -75,7 +78,7 @@ impl FsKind {
 
     /// True when the recovery engines can read this content today.
     pub fn readable(self) -> bool {
-        matches!(self, Self::Ext2 | Self::Ext3 | Self::Ext4)
+        matches!(self, Self::Ext2 | Self::Ext3 | Self::Ext4 | Self::Fat(_))
     }
 }
 
@@ -287,7 +290,11 @@ pub fn layout<R: ReadAt + ?Sized>(
     // beside a table when an Ext superblock still sits at its usual place.
     let whole = probe::region(&mut ctx, 0, size, "the whole disk");
     let tabled = found.kind != TableKind::None;
-    if tabled && whole.fs.readable() {
+    if tabled && matches!(whole.fs, FsKind::Fat(_)) {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE a FAT or exFAT boot sector, or its backup copy, sits at the start of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
+        );
+    } else if tabled && whole.fs.readable() {
         ctx.note(
             "WHOLE_DISK_SIGNATURE an Ext superblock sits at byte 1024 of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed."
                 .into(),
