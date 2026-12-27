@@ -151,7 +151,7 @@ pub(crate) fn quick_scan(
 ) -> Result<()> {
     let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
-    let progress = Progress::new(output.agent);
+    let progress = recover::scan_progress(opts, output);
     let (mut rows, warnings) = quick_rows(&source, &mut reader, &progress)?;
     rows.retain(|c| catalog::selected(opts, c));
     crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
@@ -166,6 +166,11 @@ pub(crate) fn quick_scan(
                 reader: &mut reader,
             },
         )?;
+    }
+    let stopped_early =
+        progress.stopped_early() || output.stop_after.is_some_and(|n| rows.len() >= n);
+    if let Some(n) = output.stop_after {
+        rows.truncate(n);
     }
     rows.sort_by(|a, b| {
         b.event
@@ -190,13 +195,13 @@ pub(crate) fn quick_scan(
     };
     let advice = "A quick scan of NTFS reads $MFT, $Bitmap, $UsnJrnl:$J, and $LogFile without hashing the source or building a catalog. Run a full scan before recovering.";
     let full = full_command(opts);
-    if opts.json || output.agent {
+    if opts.json || output.agent || output.stream {
         let largest: Vec<_> = rows
             .iter()
             .take(5)
             .map(|c| json!({"path":c.event.path, "size_bytes":c.event.size, "status":c.event.status, "kind":c.event.kind, "engine":c.event.evidence.engine, "confidence":c.event.evidence.confidence}))
             .collect();
-        return output.report(&json!({
+        let mut report = json!({
             "scan_kind":"quick", "estimate":true, "filesystem":"ntfs", "journal":true,
             "examined":["mft","bitmap","usn_journal","logfile"], "not_examined":["source_hash"], "skipped":["source_hash"],
             "conclusion":conclusion, "advice":advice,
@@ -208,7 +213,11 @@ pub(crate) fn quick_scan(
             "live_files":live, "deleted_files":deleted, "previous_versions":Summary::default(),
             "latest_deleted_at":latest, "largest_files":largest,
             "warnings":warnings
-        }));
+        });
+        if stopped_early || output.stop_after.is_some() {
+            report["stopped_early"] = json!(stopped_early);
+        }
+        return output.report(&report);
     }
     for w in &warnings {
         output.warning(w)?;
@@ -380,7 +389,7 @@ pub(crate) fn targeted_scan(
 ) -> Result<()> {
     let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
-    let progress = Progress::new(output.agent);
+    let progress = recover::scan_progress(opts, output);
     let sentinel = watch(&source, &mut reader)?;
     let volume = Volume::open(&mut reader, &progress)?;
     sentinel.check(&mut reader)?;
@@ -426,7 +435,7 @@ pub(crate) fn scan(
     opened: (Source, BlockReader),
 ) -> Result<()> {
     let selectors = crate::forensics::validate_scan_options(opts)?;
-    let progress = Progress::new(output.agent);
+    let progress = recover::scan_progress(opts, output);
     let mut found = inventory(opts, list, &progress, opened)?;
     crate::forensics::apply_post_selectors(opts, &selectors, &mut found.view.rows);
     if crate::forensics::needs_content_scan(opts) || crate::forensics::needs_yara_filter(opts) {
@@ -441,6 +450,13 @@ pub(crate) fn scan(
             },
         )?;
     }
+    let stopped_early = progress.stopped_early()
+        || output
+            .stop_after
+            .is_some_and(|n| found.view.rows.len() >= n);
+    if let Some(n) = output.stop_after {
+        found.view.rows.truncate(n);
+    }
     let count = |status: &str| {
         found
             .view
@@ -451,7 +467,13 @@ pub(crate) fn scan(
     };
     let (live_count, deleted_count, prev_count) = recover::split_kinds(&found.view.rows);
     let partial = count("PARTIAL");
-    let cover = coverage(&found);
+    let mut cover = coverage(&found);
+    if stopped_early || output.stop_after.is_some() {
+        cover["stopped_early"] = json!(stopped_early);
+        if stopped_early {
+            cover["complete"] = json!(false);
+        }
+    }
     let merge = |report: &mut Value| {
         if let (Some(r), Value::Object(extra)) = (report.as_object_mut(), cover.clone()) {
             r.extend(extra);
@@ -466,7 +488,7 @@ pub(crate) fn scan(
         crate::forensics::attach_yara_summary(opts, &mut report, &found.view.rows);
         return output.report(&report);
     }
-    if opts.json || output.agent {
+    if opts.json || output.agent || output.stream {
         let mut report = json!({"metadata_view":"clean","source_sha256":found.digest,
             "candidates":found.view.rows.len(),"verified":0,"partial":partial,
             "live_files":live_count,"deleted_files":deleted_count,"previous_versions":prev_count,

@@ -1,8 +1,8 @@
 //! What the screen shows and how keys change it. Drawing lives in `view`.
 use super::{
     engine::{
-        CloneOrder, Disk, Engine, Exported, Order, Preflight, Probe, ReadRequest, Reply, Target,
-        Task, Trouble, Verified,
+        CloneOrder, Disk, Engine, Exported, Order, Preflight, Probe, ReadRequest, RecoverTarget,
+        Reply, Target, Task, Trouble, Verified,
     },
     files::{Folder, Kind},
     form::{Field, Form, FormId, Input, Outcome, Spot},
@@ -69,6 +69,8 @@ pub(super) enum Action {
     PartEditor,
     Health,
     Check,
+    BootCheck,
+    QuickFind,
     Image,
     Unlock,
     Diff,
@@ -100,7 +102,8 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
             (Action::PartEditor, "Partition editor", "p"),
             (Action::Health, "Disk health", "h"),
             (Action::Check, "Check integrity", "k"),
-            (Action::Image, "Image or clone", "g"),
+            (Action::BootCheck, "Boot diagnostics", "B"),
+            (Action::Image, "Export to disk image / Clone", "g"),
             (Action::Unlock, "Unlock encrypted volume", "U"),
             (Action::Diff, "Diff against image", "D"),
             (Action::Artifacts, "Forensic artifacts", "A"),
@@ -128,6 +131,7 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
             (Action::Sort, "Sort", "o"),
             (Action::Filter, "Filter", "F4"),
             (Action::Find, "Find by name", "F7"),
+            (Action::QuickFind, "Quick find file", "O"),
             (Action::Forensic, "Forensic columns", "i"),
             (Action::Warnings, "Scan warnings", "w"),
         ],
@@ -296,6 +300,10 @@ pub(super) struct App {
     find: String,
     pub check: Check,
     order: Option<Order>,
+    recover_base: PathBuf,
+    recover_target: RecoverTarget,
+    pending_only_target: Option<Target>,
+    pending_only_patterns: Option<Vec<String>>,
     pub hits: Vec<(Rect, Hit)>,
     /// Rows that fit in each panel at the last drawing.
     pub heights: [usize; 2],
@@ -405,6 +413,10 @@ impl App {
             find: String::new(),
             check: Check::default(),
             order: None,
+            recover_base: PathBuf::new(),
+            recover_target: RecoverTarget::Folder,
+            pending_only_target: None,
+            pending_only_patterns: None,
             hits: Vec::new(),
             heights: [1, 1],
             clicked: None,
@@ -1250,6 +1262,26 @@ impl App {
         )));
     }
 
+    fn quick_find_form(&mut self) {
+        let picked = if self.place == Place::Pick {
+            if let Some(Ok(disk)) = &self.disk
+                && let Some(Slot::Region(i)) = self.slots().get(self.slot_cursor.at)
+                && self.usable(Slot::Region(*i))
+            {
+                Some(Target::new(disk.path.clone(), disk.regions[*i].clone()))
+            } else {
+                self.probe.as_ref().map(|p| p.target.clone())
+            }
+        } else {
+            self.probe.as_ref().map(|p| p.target.clone())
+        };
+        let Some(target) = picked else {
+            return self.say("Choose a range on the right first, then press O.");
+        };
+        self.pending_only_target = Some(target);
+        self.only_form();
+    }
+
     fn start_scan(&mut self, depth: Depth) {
         self.start_scan_only(depth, Vec::new());
     }
@@ -1655,6 +1687,8 @@ impl App {
             .filter_map(|&i| rows_arc.get(i))
             .fold(0u64, |n, c| n.saturating_add(c.event.size));
         let folder = self.folder.unused("recovered");
+        self.recover_base = folder.clone();
+        self.recover_target = RecoverTarget::Folder;
         let fields = vec![
             Field::Strong(format!(
                 "{} {} ({}) · {} {}",
@@ -1665,11 +1699,33 @@ impl App {
                 l.t("bytes")
             )),
             Field::Note(tally.line(l)),
-            Field::Note(
-                l.t("Intact live and verified files go under files/. Everything else goes under files_partial/.")
-                    .into(),
-            ),
             Field::Gap,
+            Field::Choice {
+                label: l.t("Folder").into(),
+                note: l
+                    .t("Intact live and verified files go under files/. Everything else goes under files_partial/.")
+                    .into(),
+                on: true,
+            },
+            Field::Choice {
+                label: l.t("Archive (.tar.zst)").into(),
+                note: l
+                    .t("Single compressed archive with manifest, log, and SHA256SUMS.")
+                    .into(),
+                on: false,
+            },
+            Field::Choice {
+                label: l.t("Disk image (.img)").into(),
+                note: l
+                    .t("Fresh GPT disk image formatted in pure Rust with files copied mount-free.")
+                    .into(),
+                on: false,
+            },
+            Field::Select {
+                label: l.t("Image FS").into(),
+                items: vec!["FAT32", "exFAT", "Ext4", "NTFS"],
+                at: 0,
+            },
             Field::Text {
                 label: l.t("Destination").into(),
                 input: Input::new(&folder.to_string_lossy()),
@@ -1693,6 +1749,7 @@ impl App {
             from: probe.target.clone(),
             catalog: self.catalog.clone(),
             folder,
+            kind: RecoverTarget::Folder,
             only,
             portable: false,
             all: rows_arc,
@@ -1706,8 +1763,59 @@ impl App {
         self.recheck();
     }
 
+    fn recover_suggestion(base: &Path, kind: RecoverTarget) -> PathBuf {
+        let mut s = base.as_os_str().to_owned();
+        match kind {
+            RecoverTarget::Folder => {}
+            RecoverTarget::Archive => s.push(".tar.zst"),
+            RecoverTarget::DiskImage(_) => s.push(".img"),
+        }
+        PathBuf::from(s)
+    }
+
+    fn selected_recover_target(form: &Form) -> RecoverTarget {
+        use crate::part_format::FsType;
+        match form.choice() {
+            1 => RecoverTarget::Archive,
+            2 => {
+                let fs = [FsType::Fat32, FsType::Exfat, FsType::Ext4, FsType::Ntfs]
+                    [form.select(0).min(3)];
+                RecoverTarget::DiskImage(fs)
+            }
+            _ => RecoverTarget::Folder,
+        }
+    }
+
     /// Ask the engine about the destination now typed in the recovery dialog.
     fn recheck(&mut self) {
+        let (kind, prev_kind, base) = {
+            let Some(Dialog::Form(form)) = self.dialogs.last() else {
+                return;
+            };
+            (
+                Self::selected_recover_target(form),
+                self.recover_target,
+                self.recover_base.clone(),
+            )
+        };
+        if kind != prev_kind {
+            let old_sug = Self::recover_suggestion(&base, prev_kind)
+                .to_string_lossy()
+                .into_owned();
+            let new_sug = Self::recover_suggestion(&base, kind)
+                .to_string_lossy()
+                .into_owned();
+            if let Some(Dialog::Form(form)) = self.dialogs.last_mut()
+                && let Some(Field::Text { input, .. }) = form
+                    .fields
+                    .iter_mut()
+                    .find(|f| matches!(f, Field::Text { .. }))
+                && input.text == old_sug
+            {
+                *input = Input::new(&new_sug);
+            }
+            self.recover_target = kind;
+        }
         let Some(Dialog::Form(form)) = self.dialogs.last() else {
             return;
         };
@@ -1716,6 +1824,7 @@ impl App {
         let is_partial = self.scan_running() || self.scan_partial;
         if let Some(order) = &mut self.order {
             order.folder = folder;
+            order.kind = kind;
             order.portable = portable;
             self.check.ticket += 1;
             self.check.answer = None;
@@ -1744,7 +1853,11 @@ impl App {
         };
         if let Some(Dialog::Form(form)) = self.dialogs.last_mut()
             && form.id == FormId::Recover
-            && let Some(Field::Strong(s)) = form.fields.get_mut(5)
+            && let Some(text_idx) = form
+                .fields
+                .iter()
+                .position(|f| matches!(f, Field::Text { .. }))
+            && let Some(Field::Strong(s)) = form.fields.get_mut(text_idx + 1)
         {
             *s = line;
         }
@@ -1752,48 +1865,104 @@ impl App {
 
     fn exported(&mut self, done: &Exported) {
         let l = self.lang;
-        let tally = Tally::of_manifest(&done.manifest);
-        let title = if tally.intact() == tally.total() {
-            l.t("Recovery finished: all verified")
-        } else if tally.intact() == 0 {
-            l.t("Recovery finished: nothing verified")
-        } else {
-            l.t("Recovery finished: only some verified")
-        };
-        let path = |p: PathBuf| text::show(p.as_os_str().as_encoded_bytes());
-        let mut fields = vec![
-            Field::Strong(tally.line(l)),
-            Field::Note(format!("{}: {}", l.t("Folder"), path(done.folder.clone()))),
-            Field::Note(format!(
-                "manifest: {}",
-                path(done.folder.join("manifest.json"))
-            )),
-            Field::Gap,
-        ];
-        let renamed = (done.manifest["files"].as_array().into_iter().flatten())
-            .filter(|f| {
-                f["output_changes"]
-                    .as_array()
-                    .is_some_and(|c| !c.is_empty())
-            })
-            .count();
-        if renamed > 0 {
-            fields.push(Field::Note(format!(
-                "{} {renamed}",
-                l.t("Names changed to fit the destination, listed in the manifest:")
-            )));
-        }
-        if tally.intact() < tally.total() {
-            fields.push(Field::Strong(l.t("Files that were not verified are under files_partial/. They may differ from the originals. Check their damaged ranges in the manifest.",
-            ).into()));
-        }
-        fields.push(Field::Note(l.t("Verified means consistent with the disk's records. Compare with any hashes kept from before the deletion. The source was the same before and after.",
-        ).into()));
-        self.notice(title, false, fields);
-        if let Some(parent) = done.folder.parent() {
-            self.folder = Folder::open(parent);
-            if let Some(name) = done.folder.file_name() {
-                self.folder.select(name);
+        let path_text = |p: &Path| text::show(p.as_os_str().as_encoded_bytes());
+        match done {
+            Exported::DiskImage(img) => {
+                let mut fields = vec![
+                    Field::Strong(format!(
+                        "{} {} · {} ({} B)",
+                        l.t("Files"),
+                        img.files_written,
+                        short(img.bytes_written),
+                        grouped(img.bytes_written)
+                    )),
+                    Field::Note(format!("{}: {}", l.t("Image"), path_text(&img.path))),
+                    Field::Note(format!(
+                        "{}: {} · {} ({} B)",
+                        l.t("Format"),
+                        img.fs.display_name(),
+                        short(img.image_bytes),
+                        grouped(img.image_bytes)
+                    )),
+                ];
+                if img.renamed_count > 0 {
+                    fields.push(Field::Note(format!(
+                        "{} {}",
+                        l.t("Names changed for compatibility:"),
+                        img.renamed_count
+                    )));
+                }
+                self.notice(l.t("Recovery finished: disk image created"), false, fields);
+                if let Some(parent) = img.path.parent() {
+                    self.folder = Folder::open(parent);
+                    if let Some(name) = img.path.file_name() {
+                        self.folder.select(name);
+                    }
+                }
+            }
+            Exported::Archive { path, manifest } => {
+                let tally = Tally::of_manifest(manifest);
+                let fields = vec![
+                    Field::Strong(tally.line(l)),
+                    Field::Note(format!("{}: {}", l.t("Archive"), path_text(path))),
+                    Field::Gap,
+                    Field::Note(
+                        l.t("Verified means consistent with the disk's records. Compare with any hashes kept from before the deletion. The source was the same before and after.")
+                            .into(),
+                    ),
+                ];
+                self.notice(l.t("Recovery finished: archive created"), false, fields);
+                if let Some(parent) = path.parent() {
+                    self.folder = Folder::open(parent);
+                    if let Some(name) = path.file_name() {
+                        self.folder.select(name);
+                    }
+                }
+            }
+            Exported::Folder { folder, manifest } => {
+                let tally = Tally::of_manifest(manifest);
+                let title = if tally.intact() == tally.total() {
+                    l.t("Recovery finished: all verified")
+                } else if tally.intact() == 0 {
+                    l.t("Recovery finished: nothing verified")
+                } else {
+                    l.t("Recovery finished: only some verified")
+                };
+                let mut fields = vec![
+                    Field::Strong(tally.line(l)),
+                    Field::Note(format!("{}: {}", l.t("Folder"), path_text(folder))),
+                    Field::Note(format!(
+                        "manifest: {}",
+                        path_text(&folder.join("manifest.json"))
+                    )),
+                    Field::Gap,
+                ];
+                let renamed = (manifest["files"].as_array().into_iter().flatten())
+                    .filter(|f| {
+                        f["output_changes"]
+                            .as_array()
+                            .is_some_and(|c| !c.is_empty())
+                    })
+                    .count();
+                if renamed > 0 {
+                    fields.push(Field::Note(format!(
+                        "{} {renamed}",
+                        l.t("Names changed to fit the destination, listed in the manifest:")
+                    )));
+                }
+                if tally.intact() < tally.total() {
+                    fields.push(Field::Strong(l.t("Files that were not verified are under files_partial/. They may differ from the originals. Check their damaged ranges in the manifest.",
+                    ).into()));
+                }
+                fields.push(Field::Note(l.t("Verified means consistent with the disk's records. Compare with any hashes kept from before the deletion. The source was the same before and after.",
+                ).into()));
+                self.notice(title, false, fields);
+                if let Some(parent) = folder.parent() {
+                    self.folder = Folder::open(parent);
+                    if let Some(name) = folder.file_name() {
+                        self.folder.select(name);
+                    }
+                }
             }
         }
     }
@@ -1946,7 +2115,7 @@ impl App {
             ));
         } else if targeted && found.rows.is_empty() {
             fields.push(Field::Note(
-                l.t("No matching live or deleted file was found. Unnamed carved data requires a full scan.",
+                l.t("No matching live or deleted file was found. Press F2 or choose Start full scan for a full streaming scan.",
                 )
                 .into(),
             ));
@@ -2217,6 +2386,8 @@ impl App {
             Action::PartEditor => self.open_part_editor(),
             Action::Health => self.health_dialog(),
             Action::Check => self.start_check(),
+            Action::BootCheck => self.start_boot_check(),
+            Action::QuickFind => self.quick_find_form(),
             Action::Image => self.wizard_form(),
             Action::Unlock => self.unlock_dialog(),
             Action::Diff => self.diff_dialog(),
@@ -2306,7 +2477,11 @@ impl App {
             if !asking {
                 if matches!(key.code, KeyCode::Esc | KeyCode::F(10)) {
                     match task {
-                        Task::Scan(_) | Task::Export | Task::Search | Task::Image => {
+                        Task::Scan(_)
+                        | Task::Export
+                        | Task::Search
+                        | Task::Image
+                        | Task::Rescue => {
                             self.stop_form();
                         }
                         Task::Repair | Task::Clone(true) => {
@@ -2318,6 +2493,7 @@ impl App {
                         | Task::Read
                         | Task::Recognize
                         | Task::Check
+                        | Task::BootCheck
                         | Task::Clone(false)
                         | Task::Diff
                         | Task::Artifacts => {
@@ -2419,6 +2595,8 @@ impl App {
                     'r' => Action::Refresh,
                     'p' if self.place == Place::Pick => Action::PartEditor,
                     'k' => Action::Check,
+                    'B' if self.place == Place::Pick => Action::BootCheck,
+                    'O' if self.place == Place::Pick => Action::QuickFind,
                     'g' => Action::Image,
                     'U' if self.place == Place::Pick => Action::Unlock,
                     'D' if self.place == Place::Pick => Action::Diff,
@@ -2613,9 +2791,22 @@ impl App {
                     .collect();
                 if patterns.is_empty() {
                     self.only_form();
+                } else if let Some(target) = self.pending_only_target.take() {
+                    let already = self.probe.as_ref().is_some_and(|p| {
+                        p.target.path == target.path && p.target.region == target.region
+                    });
+                    if already {
+                        self.start_scan_only(Depth::Targeted, patterns);
+                    } else {
+                        self.pending_only_patterns = Some(patterns);
+                        self.engine.probe(target);
+                    }
                 } else {
                     self.start_scan_only(Depth::Targeted, patterns);
                 }
+            }
+            (FormId::Only, _) => {
+                self.pending_only_target = None;
             }
             (FormId::QuickDone, 1) | (FormId::FullDone, 1) | (FormId::NeedFull, 0) => {
                 self.start_scan(Depth::Full)
@@ -2738,9 +2929,11 @@ impl App {
             (FormId::Repair, _) => self.verified = None,
             (FormId::Wizard, 0) => match form.choice() {
                 0 => self.image_form(),
-                _ => self.clone_form(),
+                1 => self.clone_form(),
+                _ => self.rescue_form(),
             },
             (FormId::ImageSetup, 0) => self.start_image(form),
+            (FormId::RescueSetup, 0) => self.start_rescue(form),
             (FormId::CloneSetup, 0) => self.plan_clone(form),
             (FormId::CloneConfirm, 0) => self.confirm_clone(form.input(0)),
             (FormId::CloneConfirm, _) => (self.clone_order, self.clone_plan) = (None, None),
@@ -2903,6 +3096,14 @@ impl App {
                 ),
                 Err(t) => self.trouble(l.t("Imaging failed"), &t),
             },
+            Reply::Rescued(result) => match *result {
+                Ok(report) => self.rescued(&report),
+                Err(_) if stopped => {
+                    self.say("Rescue stopped. Mapfile saved; enable resume to continue.")
+                }
+                Err(t) => self.trouble(l.t("Rescue failed"), &t),
+            },
+            Reply::BootChecked(result) => self.boot_reply(*result),
             Reply::Cloned(written, result) => self.cloned(written, *result),
             Reply::Unlocked(target, result) => self.unlocked_reply(*target, *result),
             Reply::Diffed(result) => self.diff_reply(*result),
@@ -2965,7 +3166,13 @@ impl App {
                     match self.rejoining.take() {
                         Some(Some(depth)) => self.start_scan(depth),
                         Some(None) => self.say("The disk is connected again."),
-                        None => self.scan_form(),
+                        None => {
+                            if let Some(only) = self.pending_only_patterns.take() {
+                                self.start_scan_only(Depth::Targeted, only);
+                            } else {
+                                self.scan_form();
+                            }
+                        }
                     }
                 }
                 Err(t) => self.trouble(l.t("This range cannot be opened"), &t),

@@ -153,10 +153,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Pattern", "名称模式"),
     (
-        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
-        "未找到匹配的存活或已删除文件。无名雕刻数据需要运行完整扫描。",
-    ),
-    (
         "Intact live and verified files go under files/. Everything else goes under files_partial/.",
         "完整的存活文件和已验证文件保存到 files/，其余文件保存到 files_partial/。",
     ),
@@ -1126,7 +1122,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Image", "镜像"),
     ("Image created", "镜像已创建"),
-    ("Image or clone", "镜像/克隆"),
     ("Imaging failed", "创建镜像失败"),
     (
         "Imaging was stopped. A partial file may remain where the image was going.",
@@ -1370,6 +1365,91 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier（下载来源标记）",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    ("Export to disk image / Clone", "导出为磁盘镜像 / 克隆"),
+    (
+        "Rescue failing disk to image (multi-pass)",
+        "多遍抢救故障磁盘到镜像",
+    ),
+    (
+        "Multi-pass bad-sector copy with an atomic mapfile and resume support.",
+        "支持原子映射文件与断点续传的多遍坏道拷贝。",
+    ),
+    (
+        "Choose output image and mapfile paths off the source disk. Resume continues from an existing mapfile.",
+        "输出镜像和映射文件须位于源盘以外。续传会从已有映射文件继续。",
+    ),
+    ("Mapfile", "映射文件"),
+    ("Priority files", "优先文件"),
+    ("resume from mapfile", "从映射文件续传"),
+    ("Start rescue", "开始抢救"),
+    ("Type the mapfile path.", "请输入映射文件路径。"),
+    (
+        "Output and mapfile paths must differ.",
+        "输出镜像与映射文件路径不能相同。",
+    ),
+    (
+        "Mapfile already exists. Enable resume or pick a new name.",
+        "映射文件已存在。请开启续传或换用新名称。",
+    ),
+    (
+        "To resume, both output image and mapfile must already exist.",
+        "续传时输出镜像与映射文件都必须已存在。",
+    ),
+    ("Rescue finished", "抢救完成"),
+    (
+        "Rescue stopped. Mapfile saved; enable resume to continue.",
+        "抢救已停止。映射文件已保存，开启续传可继续。",
+    ),
+    ("Rescue failed", "抢救失败"),
+    ("Rescued", "已抢救"),
+    ("Bad sectors", "坏扇区"),
+    ("Passes", "遍数"),
+    ("Phase", "阶段"),
+    ("Rescuing disk", "正在抢救磁盘"),
+    ("Rescue priority ranges", "抢救优先区间"),
+    ("Rescue fast copy", "抢救快速复制"),
+    ("Rescue trim bad edges", "修剪坏区边界"),
+    ("Rescue reverse scrape", "反向刮取"),
+    ("Rescue retry bad sectors", "重试坏扇区"),
+    ("Boot diagnostics", "启动诊断"),
+    ("Checking boot configuration", "正在检查启动配置"),
+    ("Boot check failed", "启动检查失败"),
+    ("No boot problems were found.", "未发现启动问题。"),
+    ("Boot problems found", "发现启动问题"),
+    ("Table", "分区表"),
+    ("UEFI ESP", "UEFI ESP"),
+    ("not found", "未找到"),
+    ("UEFI bootloaders", "UEFI 引导程序"),
+    ("Partitions", "分区"),
+    ("Issues", "问题"),
+    ("Remediation", "修复命令"),
+    ("Quick find file", "快速查找文件"),
+    (
+        "Choose a range on the right first, then press O.",
+        "请先在右侧选择一个区间，再按 O。",
+    ),
+    (
+        "No matching live or deleted file was found. Press F2 or choose Start full scan for a full streaming scan.",
+        "未找到匹配的现存或已删除文件。按 F2 或选择开始全盘扫描以执行流式全扫描。",
+    ),
+    ("Archive (.tar.zst)", "归档 (.tar.zst)"),
+    (
+        "Single compressed archive with manifest, log, and SHA256SUMS.",
+        "包含 manifest、日志和 SHA256SUMS 的单一压缩归档。",
+    ),
+    ("Disk image (.img)", "磁盘镜像 (.img)"),
+    (
+        "Fresh GPT disk image formatted in pure Rust with files copied mount-free.",
+        "使用纯 Rust 创建并格式化 GPT 镜像，免挂载直接写入文件。",
+    ),
+    ("Image FS", "镜像文件系统"),
+    ("Recovery finished: archive created", "恢复完成：已创建归档"),
+    (
+        "Recovery finished: disk image created",
+        "恢复完成：已创建磁盘镜像",
+    ),
+    ("Archive", "归档"),
+    ("Names changed for compatibility:", "为兼容性改名的文件数:"),
 ];
 
 const HELP: &str = "\
@@ -1390,7 +1470,7 @@ const HELP: &str = "\
   o 排序             w 扫描警告         L 切换语言
   i 取证列           g 镜像/克隆        k 检查 / R 修复
   U 解锁加密卷       D 镜像对比         A 取证工件
-  h 磁盘健康（在磁盘列表中）
+  O 快速查找文件     B 启动检查        h 磁盘健康
   Tab 切换窗格       Enter 打开         Backspace 上级目录
   空格、Insert 标记    + - 按模式标记/取消    * 反选
   n N 下一个/上一个匹配    r 重新读取目录与磁盘

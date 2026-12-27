@@ -342,6 +342,9 @@ struct Discovery<'a, 'b> {
 }
 impl Discovery<'_, '_> {
     fn stopped(&mut self) -> bool {
+        if self.progress.should_stop() {
+            return true;
+        }
         let reason = if self.slots == 0 {
             "candidate count limit"
         } else if self.probe_bytes == 0 {

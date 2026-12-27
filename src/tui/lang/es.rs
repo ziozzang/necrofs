@@ -173,10 +173,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Pattern", "Patrón"),
     (
-        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
-        "No se halló ningún archivo activo o eliminado. Los datos sin nombre requieren análisis completo.",
-    ),
-    (
         "Intact live and verified files go under files/. Everything else goes under files_partial/.",
         "Los archivos activos intactos y verificados van a files/. El resto va a files_partial/.",
     ),
@@ -1254,7 +1250,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Image", "Imagen"),
     ("Image created", "Imagen creada"),
-    ("Image or clone", "Imagen o clonar"),
     ("Imaging failed", "Fallo al crear imagen"),
     (
         "Imaging was stopped. A partial file may remain where the image was going.",
@@ -1537,6 +1532,106 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier (origen web)",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    (
+        "Export to disk image / Clone",
+        "Exportar imagen de disco / Clonar",
+    ),
+    (
+        "Rescue failing disk to image (multi-pass)",
+        "Rescatar disco con fallos (multipasos)",
+    ),
+    (
+        "Multi-pass bad-sector copy with an atomic mapfile and resume support.",
+        "Copia multipasos de sectores dañados con mapa atómico y reanudación.",
+    ),
+    (
+        "Choose output image and mapfile paths off the source disk. Resume continues from an existing mapfile.",
+        "Guarde la imagen y el mapa fuera del disco origen. Reanudar continúa desde el mapa.",
+    ),
+    ("Mapfile", "Archivo mapa"),
+    ("Priority files", "Archivos prio."),
+    ("resume from mapfile", "reanudar desde mapa"),
+    ("Start rescue", "Iniciar rescate"),
+    (
+        "Type the mapfile path.",
+        "Escriba la ruta del archivo mapa.",
+    ),
+    (
+        "Output and mapfile paths must differ.",
+        "La salida y el mapa deben ser rutas distintas.",
+    ),
+    (
+        "Mapfile already exists. Enable resume or pick a new name.",
+        "El mapa ya existe. Active reanudar o elija otro nombre.",
+    ),
+    (
+        "To resume, both output image and mapfile must already exist.",
+        "Para reanudar, la imagen y el mapa deben existir.",
+    ),
+    ("Rescue finished", "Rescate finalizado"),
+    (
+        "Rescue stopped. Mapfile saved; enable resume to continue.",
+        "Rescate detenido. Mapa guardado; active reanudar para seguir.",
+    ),
+    ("Rescue failed", "Fallo en el rescate"),
+    ("Rescued", "Rescatados"),
+    ("Bad sectors", "Sectores malos"),
+    ("Passes", "Pasadas"),
+    ("Phase", "Fase"),
+    ("Rescuing disk", "Rescatando disco"),
+    ("Rescue priority ranges", "Rangos prioritarios"),
+    ("Rescue fast copy", "Copia rápida"),
+    ("Rescue trim bad edges", "Recortar bordes malos"),
+    ("Rescue reverse scrape", "Lectura inversa"),
+    ("Rescue retry bad sectors", "Reintentar sectores"),
+    ("Boot diagnostics", "Diag. arranque"),
+    ("Checking boot configuration", "Comprobando arranque"),
+    ("Boot check failed", "Fallo en diag. arranque"),
+    (
+        "No boot problems were found.",
+        "No se encontraron problemas de arranque.",
+    ),
+    ("Boot problems found", "Problemas de arranque"),
+    ("Table", "Tabla"),
+    ("UEFI ESP", "UEFI ESP"),
+    ("not found", "no encontrada"),
+    ("UEFI bootloaders", "Cargadores UEFI"),
+    ("Partitions", "Particiones"),
+    ("Issues", "Problemas"),
+    ("Remediation", "Reparación"),
+    ("Quick find file", "Búsqueda rápida"),
+    (
+        "Choose a range on the right first, then press O.",
+        "Elija un rango a la derecha primero y pulse O.",
+    ),
+    (
+        "No matching live or deleted file was found. Press F2 or choose Start full scan for a full streaming scan.",
+        "No se encontró ningún archivo coincidente. Pulse F2 o inicie el análisis completo.",
+    ),
+    ("Archive (.tar.zst)", "Archivo (.tar.zst)"),
+    (
+        "Single compressed archive with manifest, log, and SHA256SUMS.",
+        "Archivo comprimido único con manifest, registro y SHA256SUMS.",
+    ),
+    ("Disk image (.img)", "Imagen (.img)"),
+    (
+        "Fresh GPT disk image formatted in pure Rust with files copied mount-free.",
+        "Nueva imagen GPT formateada en Rust puro, archivos copiados sin montar.",
+    ),
+    ("Image FS", "FS imagen"),
+    (
+        "Recovery finished: archive created",
+        "Recuperación lista: archivo creado",
+    ),
+    (
+        "Recovery finished: disk image created",
+        "Recuperación lista: imagen creada",
+    ),
+    ("Archive", "Archivo"),
+    (
+        "Names changed for compatibility:",
+        "Nombres cambiados por compatibilidad:",
+    ),
 ];
 
 const HELP: &str = "\
@@ -1557,7 +1652,7 @@ Teclas
   o ordenar          w advertencias     L idioma
   i col. forenses    g imagen o clonar  k revisar / R reparar
   U desbloquear      D comparar imágenes A artefactos SO
-  h salud del disco (sobre un disco en la lista)
+  O búsq. rápida     B diag. arranque  h salud del disco
   Tab otro panel     Enter abrir        Backspace carpeta padre
   Espacio, Insert marcar   + - patrón   * invertir
   n N sig., ant.     r releer carpetas y discos

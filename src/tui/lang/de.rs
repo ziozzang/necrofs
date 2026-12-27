@@ -176,10 +176,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Pattern", "Muster"),
     (
-        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
-        "Keine passende aktive oder gelöschte Datei gefunden. Namenlose Freispeicher-Daten erfordern einen Vollscan.",
-    ),
-    (
         "Intact live and verified files go under files/. Everything else goes under files_partial/.",
         "Intakte aktive und geprüfte Dateien landen in files/, alles andere in files_partial/.",
     ),
@@ -1281,7 +1277,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Image", "Abbild"),
     ("Image created", "Abbild erstellt"),
-    ("Image or clone", "Abbild oder klonen"),
     ("Imaging failed", "Abbild fehlgeschlagen"),
     (
         "Imaging was stopped. A partial file may remain where the image was going.",
@@ -1573,6 +1568,106 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier (Download-Herkunft)",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    (
+        "Export to disk image / Clone",
+        "Als Abbild exportieren / Klonen",
+    ),
+    (
+        "Rescue failing disk to image (multi-pass)",
+        "Defekte Platte retten (Multipass)",
+    ),
+    (
+        "Multi-pass bad-sector copy with an atomic mapfile and resume support.",
+        "Multipass-Kopie defekter Sektoren mit atomarer Mapdatei und Fortsetzen.",
+    ),
+    (
+        "Choose output image and mapfile paths off the source disk. Resume continues from an existing mapfile.",
+        "Abbild und Mapdatei außerhalb des Quelllaufwerks speichern. Fortsetzen nutzt vorhandene Map.",
+    ),
+    ("Mapfile", "Mapdatei"),
+    ("Priority files", "Prioritätsdateien"),
+    ("resume from mapfile", "aus Mapdatei fortsetzen"),
+    ("Start rescue", "Rettung starten"),
+    (
+        "Type the mapfile path.",
+        "Geben Sie den Pfad der Mapdatei ein.",
+    ),
+    (
+        "Output and mapfile paths must differ.",
+        "Ausgabe- und Mapdateipfad müssen verschieden sein.",
+    ),
+    (
+        "Mapfile already exists. Enable resume or pick a new name.",
+        "Mapdatei existiert bereits. Fortsetzen wählen oder neuen Namen nutzen.",
+    ),
+    (
+        "To resume, both output image and mapfile must already exist.",
+        "Zum Fortsetzen müssen Abbild und Mapdatei bereits existieren.",
+    ),
+    ("Rescue finished", "Rettung beendet"),
+    (
+        "Rescue stopped. Mapfile saved; enable resume to continue.",
+        "Rettung gestoppt. Map gespeichert; Fortsetzen aktivieren.",
+    ),
+    ("Rescue failed", "Rettung fehlgeschlagen"),
+    ("Rescued", "Gerettet"),
+    ("Bad sectors", "Defekte Sektoren"),
+    ("Passes", "Durchläufe"),
+    ("Phase", "Phase"),
+    ("Rescuing disk", "Laufwerk wird gerettet"),
+    ("Rescue priority ranges", "Prioritätsbereiche"),
+    ("Rescue fast copy", "Schnellkopie"),
+    ("Rescue trim bad edges", "Ränder trimmen"),
+    ("Rescue reverse scrape", "Rückwärts prüfen"),
+    ("Rescue retry bad sectors", "Defekte wiederholen"),
+    ("Boot diagnostics", "Boot-Diagnose"),
+    (
+        "Checking boot configuration",
+        "Boot-Konfiguration wird geprüft",
+    ),
+    ("Boot check failed", "Boot-Prüfung fehlgeschlagen"),
+    (
+        "No boot problems were found.",
+        "Keine Boot-Probleme gefunden.",
+    ),
+    ("Boot problems found", "Gefundene Boot-Probleme"),
+    ("Table", "Tabelle"),
+    ("UEFI ESP", "UEFI ESP"),
+    ("not found", "nicht gefunden"),
+    ("UEFI bootloaders", "UEFI-Bootloader"),
+    ("Partitions", "Partitionen"),
+    ("Issues", "Probleme"),
+    ("Remediation", "Behebung"),
+    ("Quick find file", "Schnellsuche Datei"),
+    (
+        "Choose a range on the right first, then press O.",
+        "Wählen Sie rechts zuerst einen Bereich und drücken Sie O.",
+    ),
+    (
+        "No matching live or deleted file was found. Press F2 or choose Start full scan for a full streaming scan.",
+        "Keine passenden Dateien gefunden. F2 oder Vollscan starten für Streaming-Suche.",
+    ),
+    ("Archive (.tar.zst)", "Archiv (.tar.zst)"),
+    (
+        "Single compressed archive with manifest, log, and SHA256SUMS.",
+        "Einzelnes komprimiertes Archiv mit Manifest, Protokoll und SHA256SUMS.",
+    ),
+    ("Disk image (.img)", "Abbild (.img)"),
+    (
+        "Fresh GPT disk image formatted in pure Rust with files copied mount-free.",
+        "Neues GPT-Abbild in reinem Rust formatiert, Dateien ohne Einhängen kopiert.",
+    ),
+    ("Image FS", "Abbild-FS"),
+    (
+        "Recovery finished: archive created",
+        "Rettung fertig: Archiv erstellt",
+    ),
+    (
+        "Recovery finished: disk image created",
+        "Rettung fertig: Abbild erstellt",
+    ),
+    ("Archive", "Archiv"),
+    ("Names changed for compatibility:", "Angepasste Dateinamen:"),
 ];
 
 const HELP: &str = "\
@@ -1594,7 +1689,7 @@ Tasten
   o Sortieren        w Warnungen        L Sprache
   i Forensik-Spalten g Abbild / Klon    k Prüfen / R Reparieren
   U entsperren       D Abbild-Diff      A OS-Artefakte
-  h Laufwerkszustand (auf einem Laufwerk in der Liste)
+  O Schnellsuche     B Boot-Prüfung    h Laufwerkszustand
   Tab Feld wechseln  Enter Öffnen       Backspace Elternordner
   Leertaste, Insert markieren   + - Muster   * umkehren
   n N nächster/vorheriger Treffer   r Ordner & Laufwerke neu lesen

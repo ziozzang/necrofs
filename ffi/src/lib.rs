@@ -326,6 +326,7 @@ pub unsafe extern "C" fn necrofs_scan(
             only: args.only,
             quick,
             max_entries: args.max_entries,
+            stop_after: None,
             catalog: args.catalog,
             filters: args.filters,
         };

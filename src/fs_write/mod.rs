@@ -630,6 +630,27 @@ pub(crate) fn put_bytes_on_slice(
     )
 }
 
+/// Create directory `dir_path` inside `[offset, offset + len)` on a validated raw disk/image.
+pub(crate) fn mkdir_on_slice(
+    target_path: &Path,
+    offset: u64,
+    len: u64,
+    dir_path: &str,
+) -> Result<FsWritePlan> {
+    let parts = normalize_fs_path(dir_path)?;
+    execute_on_slice(
+        target_path,
+        SliceSpan { offset, len },
+        FsRequest {
+            op: FsOp::Mkdir,
+            parts: &parts,
+            data: None,
+            overwrite: false,
+        },
+        true,
+    )
+}
+
 /// Read-only dry-run plan for injecting a local file into `[offset, offset + len)` (used by TUI).
 pub(crate) fn dry_run_put_file(
     source_path: &Path,

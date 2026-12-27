@@ -502,10 +502,15 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
             options,
             quick: true,
             stream,
+            stop_after,
             ..
         } if !options.is_targeted() => {
+            if stop_after == Some(0) {
+                return Err(Error::Usage("--stop-after must be at least 1".into()));
+            }
             let mut output = output;
             output.stream = stream;
+            output.stop_after = stop_after;
             recover::quick_scan(options, output)
         }
         Cmd::Scan {
@@ -517,10 +522,17 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
         )),
         // --full names the default and is rejected together with --quick by the parser.
         Cmd::Scan {
-            options, stream, ..
+            options,
+            stream,
+            stop_after,
+            ..
         } => {
+            if stop_after == Some(0) {
+                return Err(Error::Usage("--stop-after must be at least 1".into()));
+            }
             let mut output = output;
             output.stream = stream;
+            output.stop_after = stop_after;
             recover::scan(options, output, false)
         }
         Cmd::Filter(o) => recover::scan(o, output, true),
@@ -608,6 +620,7 @@ pub(crate) fn run_args(args: &[std::ffi::OsString], check_updates: bool) -> u8 {
     let mut output = Output {
         agent,
         stream: false,
+        stop_after: None,
         command: "necrofs",
     };
     // Identify the command even if clap refuses its options.

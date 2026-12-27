@@ -1300,6 +1300,7 @@ mod tests {
             Output {
                 agent: false,
                 stream: false,
+                stop_after: None,
                 command: "update",
             },
         )
@@ -1362,6 +1363,7 @@ mod tests {
             Output {
                 agent: false,
                 stream: false,
+                stop_after: None,
                 command: "update",
             },
         )

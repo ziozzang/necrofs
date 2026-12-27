@@ -189,6 +189,34 @@ where
     S: RescueSource + ?Sized,
     W: Write + Seek,
 {
+    run_engine_with_progress(
+        source,
+        out,
+        map,
+        priority_ranges,
+        cfg,
+        map_path,
+        on_phase,
+        None,
+    )
+}
+
+/// Same as [`run_engine`], optionally publishing live telemetry and honoring stop requests via [`crate::progress::Progress`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_engine_with_progress<S, W>(
+    source: &mut S,
+    out: &mut W,
+    map: &mut RescueMap,
+    priority_ranges: &[PriorityRange],
+    cfg: &EngineConfig,
+    map_path: Option<&Path>,
+    on_phase: Option<&mut PhaseCallback<'_>>,
+    progress: Option<&crate::progress::Progress>,
+) -> Result<EngineOutcome>
+where
+    S: RescueSource + ?Sized,
+    W: Write + Seek,
+{
     let total = source.len();
     if map.source_len != total {
         return Err(Error::Invalid(format!(
@@ -252,9 +280,37 @@ where
             let _ = ckpt.maybe_save(map, true);
             Error::Gone(format!("read at byte {pos} failed: {err}"))
         };
+    let mut telemetry_rescued = map.stats().rescued_bytes;
+    if let Some(p) = progress {
+        p.set_total_bytes(total);
+        p.set_block_size(cfg.sector_size.max(512));
+        p.set_bytes_read(telemetry_rescued);
+    }
+    let check_stop = |map: &RescueMap,
+                      ckpt: &mut Checkpointer<'_, '_, '_>,
+                      pos: u64,
+                      rescued: u64|
+     -> Result<()> {
+        if let Some(p) = progress {
+            p.set_current_offset(pos);
+            p.set_bytes_read(rescued.min(total));
+            p.set_phase_done(rescued.min(total));
+            if p.monitor_stopped() {
+                let _ = ckpt.maybe_save(map, true);
+                return Err(Error::Io(io::Error::other("stopped at the user's request")));
+            }
+        }
+        Ok(())
+    };
+    let begin_phase = |name: &'static str| {
+        if let Some(p) = progress {
+            let _ = p.phase(name, name, total);
+        }
+    };
 
     // ---------------- Phase 0: Priority Pass ----------------
     if map.current_phase == "priority" {
+        begin_phase("rescue_priority");
         if priority_ranges.is_empty() {
             map.current_phase = "copy".to_owned();
             map.current_pos = 0;
@@ -280,12 +336,14 @@ where
                         }
                         let take = step as usize;
                         map.current_pos = pos;
+                        check_stop(map, &mut ckpt, pos, telemetry_rescued)?;
                         match source.read_at(pos, &mut buf[..take]) {
                             Ok(()) => {
                                 out.seek(SeekFrom::Start(pos))?;
                                 out.write_all(&buf[..take])?;
                                 map.set_range(pos, step, BlockStatus::Finished);
                                 map.current_status = BlockStatus::Finished;
+                                telemetry_rescued = telemetry_rescued.saturating_add(step);
                             }
                             Err(e) if source.is_source_gone(&e) => {
                                 return Err(gone_err(map, &mut ckpt, pos, &e));
@@ -318,6 +376,7 @@ where
 
     // ---------------- Phase 1: Fast Copy with Exponential Skip ----------------
     if !budget_hit && map.current_phase == "copy" {
+        begin_phase("rescue_copy");
         let mut current_skip = skip_init;
         let mut pos = map.current_pos.min(total);
         let mut stopped = false;
@@ -339,12 +398,14 @@ where
                 }
                 let take = step as usize;
                 map.current_pos = pos;
+                check_stop(map, &mut ckpt, pos, telemetry_rescued)?;
                 match source.read_at(pos, &mut buf[..take]) {
                     Ok(()) => {
                         out.seek(SeekFrom::Start(pos))?;
                         out.write_all(&buf[..take])?;
                         map.set_range(pos, step, BlockStatus::Finished);
                         map.current_status = BlockStatus::Finished;
+                        telemetry_rescued = telemetry_rescued.saturating_add(step);
                         current_skip = skip_init;
                         pos = pos.saturating_add(step);
                     }
@@ -386,12 +447,14 @@ where
                     }
                     let take = step as usize;
                     map.current_pos = gpos;
+                    check_stop(map, &mut ckpt, gpos, telemetry_rescued)?;
                     match source.read_at(gpos, &mut buf[..take]) {
                         Ok(()) => {
                             out.seek(SeekFrom::Start(gpos))?;
                             out.write_all(&buf[..take])?;
                             map.set_range(gpos, step, BlockStatus::Finished);
                             map.current_status = BlockStatus::Finished;
+                            telemetry_rescued = telemetry_rescued.saturating_add(step);
                         }
                         Err(e) if source.is_source_gone(&e) => {
                             return Err(gone_err(map, &mut ckpt, gpos, &e));
@@ -424,6 +487,7 @@ where
 
     // ---------------- Phase 2a: Trim Leading Edge (`*` -> `+` / `/`) ----------------
     if !budget_hit && map.current_phase == "trim" {
+        begin_phase("rescue_trim");
         let mut stopped = false;
         while let Some(range) = map.first_matching(0, total, |s| s == BlockStatus::NonTrimmed) {
             let mut pos = range.offset;
@@ -439,12 +503,14 @@ where
                 }
                 let take = step as usize;
                 map.current_pos = pos;
+                check_stop(map, &mut ckpt, pos, telemetry_rescued)?;
                 match source.read_at(pos, &mut buf[..take]) {
                     Ok(()) => {
                         out.seek(SeekFrom::Start(pos))?;
                         out.write_all(&buf[..take])?;
                         map.set_range(pos, step, BlockStatus::Finished);
                         map.current_status = BlockStatus::Finished;
+                        telemetry_rescued = telemetry_rescued.saturating_add(step);
                         processed = processed.saturating_add(step);
                         ckpt.bytes_since = ckpt.bytes_since.saturating_add(step);
                         ckpt.maybe_save(map, false)?;
@@ -480,6 +546,7 @@ where
 
     // ---------------- Phase 2b: Reverse Scrape (`/` -> `+` / `-`) ----------------
     if !budget_hit && map.current_phase == "scrape" {
+        begin_phase("rescue_scrape");
         let mut stopped = false;
         while let Some(range) = map.last_matching(0, total, |s| s == BlockStatus::NonScraped) {
             let start = range.offset;
@@ -504,12 +571,14 @@ where
                 let pos = end - step;
                 let take = step as usize;
                 map.current_pos = pos;
+                check_stop(map, &mut ckpt, pos, telemetry_rescued)?;
                 match source.read_at(pos, &mut buf[..take]) {
                     Ok(()) => {
                         out.seek(SeekFrom::Start(pos))?;
                         out.write_all(&buf[..take])?;
                         map.set_range(pos, step, BlockStatus::Finished);
                         map.current_status = BlockStatus::Finished;
+                        telemetry_rescued = telemetry_rescued.saturating_add(step);
                     }
                     Err(e) if source.is_source_gone(&e) => {
                         return Err(gone_err(map, &mut ckpt, pos, &e));
@@ -548,6 +617,7 @@ where
 
     // ---------------- Phase 3: Retry Pass (`-` / `/` -> `+` / `-`) ----------------
     if !budget_hit && map.current_phase == "retry" {
+        begin_phase("rescue_retry");
         let mut stopped = false;
         while map.retry_round < cfg.retries {
             let targets = map.ranges_matching(0, total, |s| {
@@ -575,12 +645,14 @@ where
                     }
                     let take = step as usize;
                     map.current_pos = pos;
+                    check_stop(map, &mut ckpt, pos, telemetry_rescued)?;
                     match source.read_at(pos, &mut buf[..take]) {
                         Ok(()) => {
                             out.seek(SeekFrom::Start(pos))?;
                             out.write_all(&buf[..take])?;
                             map.set_range(pos, step, BlockStatus::Finished);
                             map.current_status = BlockStatus::Finished;
+                            telemetry_rescued = telemetry_rescued.saturating_add(step);
                         }
                         Err(e) if source.is_source_gone(&e) => {
                             return Err(gone_err(map, &mut ckpt, pos, &e));
@@ -620,6 +692,10 @@ where
 
     out.flush()?;
     let stats = map.stats();
+    if let Some(p) = progress {
+        p.set_bytes_read(stats.rescued_bytes);
+        p.set_phase_done(stats.rescued_bytes);
+    }
     let complete = map.current_phase == "finished" && stats.remaining_bytes == 0;
     Ok(EngineOutcome {
         rescued_bytes: stats.rescued_bytes,
