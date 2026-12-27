@@ -68,3 +68,25 @@ FAT_CHAIN_TOO_LONG	A cluster chain is longer than its file or folder allows. The
 FAT_CROSS_LINKED	Some clusters are claimed by more than one live file or folder. At most one of them holds its own bytes there.
 FAT_LIVE_CHAIN_DAMAGED	More live files have damaged cluster chains than were listed one by one.
 FAT_DELETED_WITHOUT_DATA	Deleted entries with a size of zero, no valid first cluster or an impossible size were not listed. Nothing of their contents can be located.
+ENCRYPTED_APFS	The APFS volume is encrypted (FileVault or hardware-bound encryption) and cannot be read. Password unlocking is not implemented in this version, and Apple Silicon internal SSDs cannot be decrypted offline when removed.
+JOURNAL_WRAPPED	The journal ring has wrapped or overwritten older entries: on HFS+, older deleted files may already have rolled out of the circular journal buffer; on NTFS, one or more deleted MFT records carry an LSN older than the oldest retained entry in $LogFile.
+JOURNAL_DAMAGED	The HFS+ journal header or info block is damaged or inconsistent. Journal records cannot be trusted.
+HFS_WRAPPER	The HFS+ or HFSX volume is wrapped inside a legacy HFS Master Directory Block and was read at its embedded offset.
+HFS_CATALOG_LIMIT	The HFS+ catalog B-tree walk reached its safety bound, so some entries may be unlisted.
+APFS_OMAP_UNREADABLE	The APFS container object map could not be read or failed its Fletcher-64 checksum.
+NTFS_EVIDENCE	NTFS reads $MFT, $Bitmap, $UsnJrnl:$J and $LogFile read-only without mounting. Resident records use MFT_RESIDENT, corroborated non-resident runs use RECORDED_RUN, and uncorroborated runs use HEURISTIC. No NTFS candidate is Ext-style VERIFIED.
+NTFS_BACKUP_BOOT_SECTOR	The primary NTFS boot sector was unreadable or damaged; the backup boot sector at the end of the volume was used.
+NTFS_MFT_MIRROR_USED	$MFT record 0 or another metadata record was damaged; $MFTMirr supplied it.
+NTFS_VOLUME_DIRTY	The NTFS volume was not unmounted cleanly. Metadata reflects the disk bytes as stored.
+NTFS_BITMAP_UNREADABLE	$Bitmap could not be read; cluster reuse checks rely on live file ownership only.
+NTFS_EFS_ENCRYPTED	One or more files carry EFS encryption ($EFS / FILE_ATTRIBUTE_ENCRYPTED). Encrypted bytes cannot be decrypted without the key.
+FIXUP_MISMATCH	One or more NTFS MFT, INDX, or $LogFile records failed Update Sequence Array validation and were not trusted.
+NTFS_MFT_LIMIT	The volume contains more MFT records than the safety cap; later records were not scanned.
+NTFS_WALK_LIMIT	The NTFS directory or index walk reached a safety limit; later entries remain unlisted.
+NTFS_ATTR_LIST_UNREADABLE	A non-resident $ATTRIBUTE_LIST stream could not be read.
+NTFS_ATTR_LIST_LIMIT	An $ATTRIBUTE_LIST referenced more extension records than the safety cap.
+NTFS_USN_CORRUPT	A $UsnJrnl:$J data run was malformed or pointed outside the volume.
+NTFS_USN_UNREADABLE	Part of $UsnJrnl:$J could not be read.
+NTFS_USN_LIMITED	$UsnJrnl:$J scanning reached the safety cap; older entries were skipped.
+NTFS_LOGFILE_LIMITED	$LogFile exceeded the scan cap; later pages were not inspected.
+NTFS_LOGFILE_NO_RESTART	No valid RSTR restart page was found in $LogFile.

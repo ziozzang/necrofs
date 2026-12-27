@@ -6,6 +6,8 @@ mod error;
 mod export;
 mod fs_ext;
 mod fs_fat;
+mod fs_mac;
+mod fs_ntfs;
 // The command-line entry for every operating system. It keeps its first name because
 // several branches of work touch it at once.
 mod linux_app;

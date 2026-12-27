@@ -360,3 +360,21 @@ FAT12, FAT16, FAT32, exFAT은 Ext 엔진 옆의 `src/fs_fat`이 읽는다. 원�
 - **상태.** VERIFIED는 없다. 필요한 클러스터를 다시 쓰고 있거나 볼륨 밖이면 PARTIAL(0으로 채움), 모든 바이트가 0이면 TRIMMED_SUSPECT, 그 밖에는 읽지 못한 섹터가 있어도 UNVERIFIED다.
 - **명령.** `scan --quick`은 원본 해시도 목록 파일도 없이 폴더를 읽고 지운 파일을 하나씩 확인한다. `scan --full`(기본)은 앞뒤로 원본을 해시하고 같은 목록 파일(15판)을 저널 표를 비운 채 쓴다. 보고서에는 `filesystem`과 `journal: false`가 붙는다. `filter`, `dump`, 화면은 Ext와 같이 읽는다. `dump`는 볼륨을 다시 읽고, 바이트·상태·손상 구간이 목록 파일과 다르면 내놓지 않는다. `inspect`는 구조, 쓴 부트 섹터, FAT 사본끼리 다른 항목 수, `--live-tree`이면 살아 있는 파일마다 SHA-256이나 연결이 멈춘 이유를 알린다. `journal`과 `timeline`은 `NO_JOURNAL`만 알린다. `plan`에는 timeline 단계가 없다.
 - **원본 변화.** 읽는 단계 사이에 Ext 슈퍼블록 대신 범위의 처음 64 KiB(부트 섹터, FSInfo, FAT 앞부분, exFAT 볼륨 플래그)를 살핀다.
+
+### 6.14 macOS 파일시스템: HFS+, HFSX, APFS (신규)
+
+HFS+, HFSX, APFS는 `src/fs_mac`이 같은 원본 선택·안전 검사·목록 파일·꺼내기·화면 경로로 읽는다. 구조는 `docs/ONDISK.ko.md`에, 결정은 D108~D113에 있다.
+
+- **HFS+·HFSX.** 주·예비 볼륨 헤더(`H+` v4 / `HX` v5, HFS 래퍼 오프셋, 끝에서 1024바이트 앞 예비 헤더), MSB 우선 할당 비트맵, Extents Overflow B-tree, Catalog B-tree(UTF-16BE, 대소문자 무시·구분), `HFS+ Private Data/iNode<N>` 하드 링크, 리소스 포크(`.rsrc`, `RESOURCE_FORK`). 원형 저널 전체를 훑어 TN1150 검사합이 맞는 삭제 전 목록·조각 기록을 꺼낸다(온전하고 미할당이면 `EXACT_EXTENT`·`VERIFIED`, 덮였으면 `PARTIAL`+`reused_by`, 모두 0이면 `TRIMMED_SUSPECT`, 덮임·손상·미사용은 `JOURNAL_WRAPPED`·`JOURNAL_DAMAGED`·`NO_JOURNAL`로 정직하게 보고).
+- **APFS.** Fletcher-64 검사합을 통과한 `NXSB`, 체크포인트 링, `omap_phys_t`, `APSB`, FS-tree, 복제(`CLONED_EXTENT`), 투명 압축(`com.apple.decmpfs`: zlib 3/4, LZVN 7/8, LZFSE 11/12). 정직한 3단계 근거: `SNAPSHOT`(가장 높음, `engine:snapshot`), `CHECKPOINT`(높음, `engine:checkpoint`), `MAPPED_ORPHAN`(중간, `engine:orphan`, 절대 `VERIFIED` 아님).
+- **유니코드 정규화.** macOS가 아닌 환경(Linux, Windows)에서는 NFD 분해형 이름을 NFC 완성형으로 합친다(`D113`). macOS에서는 디스크 원래 형식을 유지한다.
+- **암호화.** 암호화된 APFS 볼륨은 `ENCRYPTED_APFS`로 정직하게 거부한다. 비밀번호 해제는 이번에 넣지 않았다. 애플 실리콘 맥 내장 SSD처럼 하드웨어로 묶인 암호화는 떼어 낸 디스크로는 풀 수 없다.
+
+### 6.15 NTFS (신규)
+
+NTFS 볼륨은 Ext·FAT/exFAT·HFS+/APFS 옆의 `src/fs_ntfs`가 읽으며 같은 원본 선택, 안전 검사, 카탈로그(15판), 덤프(`recover::stage` / `recover::publish`), 두 칸 화면을 쓴다. 구조는 docs/ONDISK.ko.md에, 결정은 D114~D118에 있다.
+
+- **인식과 암호화.** `"NTFS    "` 부트 섹터(손상 시 볼륨 마지막 섹터의 예비 부트 섹터)로 검증한다. `devices`는 `ntfs`(읽기 가능)로 나열한다. BitLocker(`-FVE-FS-`)는 `encrypted`(읽기 불가)로 두고 직접 열면 `BITLOCKER_ENCRYPTED`로 거부한다. EFS 암호화 속성(`$EFS`, `FILE_ATTRIBUTE_ENCRYPTED`, `ATTR_FLAG_ENCRYPTED`)은 암호문을 평문처럼 내보내지 않고 정직하게 알린다.
+- **메타데이터와 스트림.** `$MFT`(조각난 `$MFT` 포함, 0~3번 기록은 `$MFTMirr` 대체), USA 픽스업(512바이트 보폭, `FIXUP_MISMATCH`), `$Bitmap`, `$STANDARD_INFORMATION`, `$ATTRIBUTE_LIST` 확장 기록, `$FILE_NAME`(UTF-16LE, DOS 8.3보다 Win32+DOS/Win32/POSIX 우선), 디렉터리 B+트리 인덱스(`$INDEX_ROOT`/`$INDEX_ALLOCATION`), resident·non-resident `$DATA`(sparse, 순수 Rust LZNT1 압축 해제, 이름 있는 ADS `file:stream`), `$Extend\$UsnJrnl:$J`(V2/V3, 앞쪽 sparse 0 구간 건너뜀), `$LogFile`(`RSTR`/`RCRD`, 덮어쓰기 감지, 삭제 opcode 표본)을 읽는다.
+- **확실도와 상태.** 엔진 `mft`(`filter engine:mft`). Ext 방식 `VERIFIED`는 절대 거짓으로 붙이지 않는다. 확실도는 `MFT_RESIDENT`(온전한 MFT 기록 내 inline 데이터), `RECORDED_RUN`(`$UsnJrnl:$J`나 `$LogFile` 보강 non-resident 구간), `HEURISTIC`(미보강 구간, `UNCORROBORATED_RUN`·`LOW_CONFIDENCE`)이다. 재사용 클러스터는 `PARTIAL`과 `damaged_ranges`·`reused_by`, 비-sparse 전부 0 파일은 `TRIMMED_SUSPECT`다.
+- **명령.** `inspect --live-tree`는 마운트 없이 살아 있는 파일과 ADS의 SHA-256(EFS는 `EFS_ENCRYPTED`)을 낸다. `journal`은 `$LogFile`·`$UsnJrnl:$J` 요약을, `timeline`은 `$UsnJrnl` 보강 삭제 기록을 시간순으로 낸다. `scan --quick`은 해시·카탈로그 없이, `scan --full`은 앞뒤 해시와 카탈로그 15판으로 저장한다. `plan`은 `timeline` 단계를 유지하며 `filesystem: "ntfs"`를 적는다.

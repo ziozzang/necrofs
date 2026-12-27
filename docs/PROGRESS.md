@@ -695,3 +695,56 @@ cargo check --all-targets --target x86_64-unknown-linux-musl            fails in
 ```
 
 Not done: a volume written by Windows, macOS, a camera, mkfs.fat or mkexfatfs; anything on macOS or Windows beyond compiling.
+
+## HFS+, HFSX and APFS
+
+macOS disks (HFS+, HFSX with journal recovery, and APFS containers/volumes with snapshots, checkpoints, leftover B-tree nodes, clones, `com.apple.decmpfs` zlib/LZVN/LZFSE decompression, non-macOS NFD→NFC normalization, and honest encrypted-volume refusal) are read by the new `src/fs_mac` (SPEC 6.14, D108 to D113). Apple's BSD-3-Clause LZFSE license notice is in `docs/licenses/lzfse.txt`; non-macOS NFD→NFC uses `unicode-normalization`. Every image is built in Rust test code; no disk tool, mount, or device was used.
+
+Initial test run failures resolved before final gate:
+- `tests/mac.rs` passed `--where` instead of `--filter` to `necrofs filter` (fixed).
+- `src/fs_mac/hfs/volume.rs::build_plans` compared a live hard-link proxy's empty forks against the private inode target's forks, flagging an unchanged hard link as `PREV_VERSION`/`PARTIAL` (fixed by resolving the live hard link target first).
+- Earlier unit-test issues (bounded sizes/extents after random corruption caused a 60s timeout; `decode_lzfse_v1` header length and FSE table construction; clippy lints under Rust 1.100) were also fixed prior to the final run.
+
+Final gates on the Linux development machine:
+
+```text
+cargo fmt --check                                       exit 0
+cargo clippy --locked --all-targets -- -D warnings      exit 0 (0 warnings)
+cargo test --locked --no-fail-fast                      exit 0: 22 programs, 279 passed, 0 failed, 0 ignored
+  new: fs_mac:: 5 (including 200 random-corruption rounds), tests/mac.rs 2
+scripts/third_party_licenses.py (all 5 release targets) exit 0
+  x86_64-unknown-linux-musl:  94 components, 88 license texts
+  aarch64-unknown-linux-musl: 94 components, 88 license texts
+  aarch64-apple-darwin:       96 components, 91 license texts
+  x86_64-apple-darwin:        96 components, 91 license texts
+  x86_64-pc-windows-msvc:     88 components, 80 license texts
+cargo check --locked --all-targets --target x86_64-pc-windows-gnu              exit 0 (1 pre-existing unused-import warning in src/update.rs:948)
+cargo check --locked --target x86_64-unknown-linux-musl --bin necrofs --test mac  exit 0
+cargo check --locked --target aarch64-unknown-linux-musl --bin necrofs         fails in cc-rs (no aarch64-linux-musl-gcc installed)
+cargo check --locked --target {aarch64,x86_64}-apple-darwin --bin necrofs      fails in ring/cc-rs (no Darwin C toolchain installed)
+cargo check --locked --target x86_64-pc-windows-msvc --bin necrofs             fails in ring/cc-rs (no lib.exe / MSVC toolchain installed)
+```
+
+Not done: volumes written by macOS (`hdiutil`, `newfs_hfs`, `newfs_apfs`), real `libcompression`-encoded `decmpfs` files, a round-trip encoder test for LZFSE `bvx2` (only `bvx-`, `bvxn`, and `bvx1` have round-trip tests; `bvx2` is implemented from the spec), and running tests natively on macOS or Windows.
+
+## NTFS
+
+NTFS volumes are read by the new `src/fs_ntfs` (SPEC 6.15, D114 to D118) with zero new dependencies and zero GPL source code. Every image is built in Rust code (`tests/common/ntfs.rs`); no `mkntfs`, mount, loop device, sudo, or real device was used. No NTFS candidate is marked Ext-style `VERIFIED`. Checked on the Linux development machine:
+
+```text
+cargo fmt --check                                                   exit 0
+cargo clippy --locked --all-targets -- -D warnings                  exit 0
+cargo test --locked --no-fail-fast                                  exit 0: 22 programs, 281 passed, 0 failed, 0 ignored
+  new: fs_ntfs:: 10 (incl. 300 randomly damaged images & sector wipes under 60s), tui::tests::an_ntfs 1, tests/ntfs.rs 3
+python3 scripts/third_party_licenses.py (all 5 release targets)     exit 0
+  linux-musl x86_64/aarch64: 94 components, 88 texts
+  apple-darwin x86_64/aarch64: 96 components, 91 texts
+  windows-msvc x86_64: 88 components, 80 texts
+cargo check --locked --target x86_64-pc-windows-gnu                 exit 0 (12.54s)
+cargo check --locked --target x86_64-unknown-linux-musl --bin necrofs --test ntfs  exit 0 (9.42s)
+cargo check --locked --target aarch64-apple-darwin / x86_64-apple-darwin
+                                                                    failed in ring C build (host cc lacks macOS -arch/-mmacosx-version-min SDK)
+cargo check --locked --target x86_64-pc-windows-msvc                failed in cc-rs (lib.exe absent on Linux)
+```
+
+Not done: volumes formatted by Windows or `mkntfs`; macOS and Windows runtime execution (and macOS/MSVC C compilation on CI runners).

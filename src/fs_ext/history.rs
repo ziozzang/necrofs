@@ -61,6 +61,12 @@ pub(crate) enum Engine {
     Auxiliary,
     /// A surviving FAT or exFAT directory entry (crate::fs_fat). No journal is involved.
     Directory,
+    /// An APFS point-in-time snapshot (crate::fs_mac::apfs). Highest APFS evidence tier.
+    Snapshot,
+    /// An earlier APFS container checkpoint (crate::fs_mac::apfs). High evidence tier.
+    Checkpoint,
+    /// An NTFS MFT record (crate::fs_ntfs), optionally corroborated by $UsnJrnl or $LogFile.
+    Mft,
 }
 
 #[derive(Clone, Serialize, serde::Deserialize)]

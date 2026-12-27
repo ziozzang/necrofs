@@ -1032,3 +1032,54 @@ fn an_exfat_volume_is_scanned_previewed_and_explained() {
     }
     assert!(catalog.exists());
 }
+
+#[test]
+fn an_ntfs_volume_is_scanned_previewed_and_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = crate::fs_ntfs::tests::image::NtfsBuilder::new("TUI");
+    let data = b"resident NTFS preview bytes";
+    b.add_deleted_resident(5, "memo.txt", data, None, Some(1_781_525_000));
+    let image = dir.path().join("win.img");
+    std::fs::write(&image, b.finish()).unwrap();
+    let mut permissions = std::fs::metadata(&image).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&image, permissions).unwrap();
+    let opened = super::link::open(&image, None).unwrap();
+    assert_eq!(opened.block_size, 4096);
+    assert!(
+        opened
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("NTFS_EVIDENCE"))
+    );
+    let progress = crate::progress::Progress::new(false);
+    let catalog = dir.path().join("ntfs.sqlite");
+    for depth in [Depth::Quick, Depth::Full] {
+        let scanned = super::link::scan(&image, None, &catalog, depth, &progress).unwrap();
+        assert_eq!(scanned.rows.len(), 1);
+        let row = &scanned.rows[0];
+        assert_eq!(row.event.evidence.confidence, "MFT_RESIDENT");
+        let mut bytes = Vec::new();
+        let hash =
+            super::link::stream(&image, None, row.event.clone(), &mut bytes, &progress).unwrap();
+        assert_eq!(bytes, data);
+        assert_eq!(hash, row.content_sha256);
+        let found = Findings::new(depth, scanned.rows, scanned.warnings, scanned.trace);
+        for (lang, heading, flag) in [
+            (
+                Lang::EN,
+                "■ How the file was found",
+                "stored inline inside the MFT record",
+            ),
+            (Lang::KO, "■ 찾은 방법", "MFT 기록 안에 직접 저장됨"),
+        ] {
+            let text: Vec<String> = super::trace::describe(&found, 0, 4096, lang, 200)
+                .into_iter()
+                .map(|l| l.text)
+                .collect();
+            assert!(text.iter().any(|t| t.contains(heading)), "{text:#?}");
+            assert!(text.iter().any(|t| t.contains(flag)), "{text:#?}");
+        }
+    }
+    assert!(catalog.exists());
+}

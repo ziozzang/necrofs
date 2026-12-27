@@ -208,3 +208,29 @@ D106. 명령마다 문은 하나다. `scan`, `filter`, `dump`, `inspect`, `plan`
 ## 자동 업데이트
 
 D107. `necrofs update`(별칭 `self-update`)는 `ureq`(`rustls`와 `webpki-roots` 내장 루트 인증서 사용)로 HTTPS를 통해 GitHub 릴리스를 조회한다. 시스템 OpenSSL에 기대지 않으므로 리눅스 정적 musl·macOS·Windows 실행 파일이 모두 같은 방식으로 동작한다. 내려받은 `.tar.gz`나 `.zip` 묶음은 풀기 전에 반드시 릴리스의 `SHA256SUMS`와 SHA-256을 대조하며, Unix에서는 기존 `tar` 크레이트로, Windows에서는 기존 `flate2` 크레이트 위에 올린 작은 경계 검사 ZIP 판독기로 실행 파일만 꺼낸 뒤 현재 실행 파일을 원자적으로 교체한다(Windows에서는 실행 중인 파일을 `.old`로 먼저 옮기고 실패 시 되돌림). 일반 대화형 CLI 명령에서는 하루에 한 번 백그라운드 스레드가 새 판 여부를 사용자 캐시에 기록하고 다음 출력에 한 줄로 알린다(`--agent` 모드, 파이프, TUI, `NECROFS_NO_UPDATE_CHECK` 설정 시 비활성, 오프라인에서 차단 없음). `scripts/third_party_licenses.py`에 `ISC`(`ring`·`rustls-webpki`)와 `CDLA-Permissive-2.0`(`webpki-roots`) 허가를 더해 `THIRD-PARTY-LICENSES.txt`에 함께 싣는다.
+
+## macOS 파일시스템 (HFS+, HFSX, APFS)
+
+D108. HFS+와 HFSX는 `src/fs_mac/hfs/`에서 공개 규격인 Apple TN1150(「HFS Plus Volume Format」)만 근거로 읽는다. 주·예비 볼륨 헤더(끝에서 1024바이트 앞), 선택 HFS 래퍼, MSB 우선 할당 비트맵, Extents Overflow B-tree(인라인 8개를 넘는 조각), Catalog B-tree(UTF-16BE 이름, HFS+ 대소문자 무시 및 HFSX 대소문자 구분), `\0\0\0\0HFS+ Private Data/iNode<N>` 하드 링크, 리소스 포크(`.rsrc`와 `RESOURCE_FORK` 표시)를 지원한다. GPL 소스는 보지 않았고 새 의존성도 없다.
+
+D109. HFS+ 저널 탐색기는 활성 구간(`start..end`)만 보지 않고 원형 저널 전체를 훑는다. `journal_header`와 `block_list_header`의 검사합을 확인한 뒤 삭제 전 목록·조각 리프 기록을 꺼낸다. 검사합이 맞는 저널 묶음에서 전체 조각이 남았고 블록이 모두 미할당이며 0이 아닌 내용이면 Ext 저널과 같은 `EXACT_EXTENT`·`VERIFIED`를 줄 수 있다. 덮였거나 손상된 저널은 `JOURNAL_WRAPPED`·`JOURNAL_DAMAGED`, 꺼져 있거나 외부 장치에 있으면 `NO_JOURNAL`·`EXTERNAL_JOURNAL`을 정직하게 알린다. HFS+는 파일별 삭제 시각을 남기지 않으므로 `deleted_at`은 비운다.
+
+D110. APFS는 `src/fs_mac/apfs/`에서 공개 문서인 Apple 「Apple File System Reference」만 근거로 읽고, 모든 물리 객체(`NXSB`, `APSB`, `omap_phys_t`, B-tree 마디)의 Fletcher-64 검사합을 확인한다. 복구 근거는 세 단계로 정직하게 나눈다. (1) **스냅샷**(`Engine::Snapshot`, `SNAPSHOT`, 가장 높은 등급, 바뀌지 않는 시점 상태), (2) **이전 기록 시점**(`Engine::Checkpoint`, `CHECKPOINT`, 높은 등급, Ext·HFS+ 저널에 준함, `xid` 내림차순 `NXSB` 확인), (3) **빈 자리에 남은 옛 B-tree 리프 마디**(`Engine::Orphan`, `MAPPED_ORPHAN`, 중간 등급, 미할당 블록 경계 탐색, 절대 `VERIFIED`를 주지 않음). 읽은 내용이 모두 0이면 `TRIMMED_SUSPECT`, 살아 있는 파일이 덮어쓴 블록은 `PARTIAL`과 `reused_by`로 알린다.
+
+D111. 암호화된 APFS 볼륨(`APFS_FS_UNENCRYPTED` 해제, `APFS_FS_ONEKEY`, 키백 플래그)은 짐작하지 않고 정직하게 거부한다. `inspect`는 `encrypted: true`와 `ENCRYPTED_APFS` 경고를 보여 주며, 비암호화 볼륨이 없으면 `scan`·`dump`·`journal`·`timeline`·화면(TUI)은 `ENCRYPTED_APFS`로 멈춘다. 비밀번호 해제는 이번에 넣지 않는다. 애플 실리콘 맥 내장 SSD처럼 하드웨어로 묶인 암호화는 떼어 낸 디스크로는 풀 수 없음을 문서에 분명히 적는다.
+
+D112. 투명 파일 압축(`com.apple.decmpfs`)은 순수 Rust 경계 검사 디코더로 zlib(종류 3/4, 기존 `flate2` 사용), LZVN(종류 7/8), LZFSE(종류 11/12: `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$`)를 지원한다. Apple의 BSD-3-Clause 공개 LZFSE 규격(`docs/licenses/lzfse.txt`)만 따랐다.
+
+D113. macOS의 HFS+는 모든 파일 이름을 분해형 유니코드(NFD, 특히 한글 자모 분해와 결합 문자)로 저장하며 APFS도 macOS에서 만든 NFD 이름을 그대로 둔다. `necrofs`가 macOS가 아닌 환경(Linux, Windows)에서 돌 때는 `src/fs_mac`이 HFS+·HFSX·APFS의 파일·폴더·볼륨·스냅샷 이름을 `unicode-normalization`(`(MIT OR Apache-2.0) AND Unicode-3.0`, `scripts/third_party_licenses.py` 허용)으로 완성형(NFC)으로 합쳐 화면 표시, 검색, 파일 꺼내기가 깨지지 않게 한다. macOS에서는 디스크 원래 형식을 유지한다.
+
+## NTFS
+
+D114. NTFS 지워진 파일 복구는 새 엔진 `mft`(`filter engine:mft`)를 쓰며, Ext JBD2 수준 검증을 뜻하는 `VERIFIED`(`Engine::Journal` 근거 필요)를 거짓으로 붙이지 않고 정직한 확실도 단계를 쓴다. `MFT_RESIDENT`(신규)는 USA 픽스업을 통과한 온전한 지워진 MFT 기록 안에 `$DATA` 내용이 바로 들어 있는 경우다(덮어씌울 외부 클러스터 없음). `RECORDED_RUN`은 온전한 non-resident `$DATA` 구간 목록이 `$UsnJrnl:$J`(`USN_CORROBORATED`)나 `$LogFile` 삭제 기록(`LOGFILE_CORROBORATED`)으로 뒷받침된 경우다. `HEURISTIC`(`UNCORROBORATED_RUN`·`LOW_CONFIDENCE`)은 변경 기록 뒷받침 없이 구간 목록만 남은 경우다. 다시 쓰인 클러스터는 0으로 채워 `damaged_ranges`에 적고 `PARTIAL`로 두며 살아 있는 주인 파일을 `reused_by`(`REUSED_BY_LIVE_FILE`)에 적는다. 주인 없는 사용 중 클러스터는 `CLUSTERS_IN_USE`, 비어 있지 않은 비-sparse 파일이 전부 0이면 `TRIMMED_SUSPECT`다.
+
+D115. 지워진 NTFS 파일의 기본(이름 없는) `$DATA` 스트림은 `ino = Some(mft_rec)`, `generation = Some(seq_num)`을 둔다(u32 범위 안일 때). 이름 있는 대체 데이터 스트림(ADS, `file:stream`)은 카탈로그 15판의 `PRIMARY KEY(ino, generation)` 충돌을 막기 위해 `ino = None`, `generation = None`을 둔다. 카탈로그 형식은 15판 그대로 유지하고 Ext JBD2 표는 비워 두며, `$LogFile`과 `$UsnJrnl:$J` 요약은 `journal`·`timeline` 명령이 직접 낸다.
+
+D116. `$UsnJrnl:$J`는 앞쪽 sparse 빈 구간을 읽지 않고 건너뛰며 `USN_RECORD_V2`/`V3` 항목을 읽어(할당 영역 64 MiB·262,144개 상한) `timeline`과 `scan`의 삭제 시각(`deleted_at`)·부모 참조·파일 이름을 보강한다. Microsoft가 `$LogFile` redo/undo 전체 재실행 규격을 공개하지 않으므로 `$LogFile`은 `RSTR` 재시작 영역, USA 픽스업을 거친 `RCRD` 페이지, `oldest_lsn` 기준 기록 덮어쓰기 감지(`JOURNAL_WRAPPED`), 제한된 삭제 opcode 표본만 정직하게 해석하고 메타데이터를 재실행한다고 주장하지 않는다.
+
+D117. NTFS 압축 해제(LZNT1, MS-XCA §2.5.1)는 새 외부 크레이트 없이 안전한 순수 Rust(`src/fs_ntfs/lznt1.rs`)로 구현하며 청크 4 KiB·압축 단위 32 MiB 상한을 강제한다. BitLocker(`-FVE-FS-`) 볼륨은 정직하게 거부한다(`devices`에서 `FsKind::Encrypted`, 직접 열면 `BITLOCKER_ENCRYPTED`). EFS 암호화 속성(`FILE_ATTRIBUTE_ENCRYPTED`, `ATTR_FLAG_ENCRYPTED`, `$LOGGED_UTILITY_STREAM "$EFS"`)은 암호문을 평문인 것처럼 내놓지 않고 `NTFS_EFS_ENCRYPTED`·`ENCRYPT`·`EFS_ENCRYPTED`(그리고 `inspect --live-tree`의 `problem: "EFS_ENCRYPTED"`)로 알린다.
+
+D118. 모든 NTFS 해석 코드는 `src/fs_ntfs/`(위치 값은 `src/fs_ntfs/layout.rs`)에 두고 상한을 건다: MFT 기록 1,048,576개, 속성당 run 131,072개, 기록당 속성 256개, `$ATTRIBUTE_LIST` 확장 기록 1,024개(스트림 16 MiB), `$Bitmap` 64 MiB, 폴더 깊이 128단, 항목 1,000,000개, `INDX` 블록 65,536개, `$LogFile` 64 MiB, `$UsnJrnl:$J` 64 MiB·262,144개. 공개 NTFS 문서만 사용했고 GPL 소스(`ntfs`, `ntfs3`, `ntfs-3g`, `sleuthkit`)와 새 의존성은 쓰지 않았다. 기존 파일에는 연결 줄만 두고 `recover::stage`·`recover::publish`를 그대로 재사용한다.

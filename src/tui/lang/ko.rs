@@ -162,6 +162,107 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Full scan needed", "전체 검사가 필요합니다"),
     ("Git/Vim trace", "Git·Vim 흔적"),
     ("FAT/exFAT directory entry", "FAT·exFAT 디렉터리 항목"),
+    ("APFS snapshot", "APFS 스냅샷"),
+    ("APFS checkpoint", "APFS 기록 시점"),
+    ("snapshot", "스냅샷"),
+    ("checkpoint", "기록 시점"),
+    ("Read HFS+ catalog", "HFS+ 목록 읽기"),
+    ("Read HFS+ journal", "HFS+ 저널 읽기"),
+    ("Check HFS+ journal candidates", "HFS+ 저널 후보 확인"),
+    ("Read APFS volumes", "APFS 볼륨 읽기"),
+    ("Scan APFS checkpoints", "APFS 기록 시점 살피기"),
+    ("Scan leftover APFS nodes", "남은 APFS 마디 살피기"),
+    ("Check APFS candidates", "APFS 후보 확인"),
+    (
+        "Recovered from an immutable APFS snapshot (highest confidence).",
+        "바뀌지 않는 APFS 스냅샷에서 꺼낸 파일입니다(가장 높은 등급).",
+    ),
+    (
+        "Recovered from an HFS+ journal catalog record (high confidence).",
+        "HFS+ 저널에 남은 목록 기록에서 찾은 파일입니다(높은 등급).",
+    ),
+    (
+        "Recovered from an earlier APFS container checkpoint (high confidence).",
+        "이전 APFS 기록 시점(checkpoint)에서 찾은 파일입니다(높은 등급).",
+    ),
+    (
+        "Recovered from a leftover unallocated APFS B-tree node (medium confidence).",
+        "빈 자리에 남은 APFS B-tree 마디에서 찾은 파일입니다(중간 등급).",
+    ),
+    (
+        "transparently compressed (decmpfs)",
+        "투명 압축 파일(decmpfs)",
+    ),
+    ("resource fork", "리소스 포크"),
+    ("HFS+ hard link", "HFS+ 하드 링크"),
+    (
+        "blocks shared with a live file or clone",
+        "살아 있는 파일·복제본과 블록을 공유함",
+    ),
+    (
+        "journal ring wrapped or partially overwritten",
+        "저널이 돌아 일부가 덮였음",
+    ),
+    ("journal checksum failed", "저널 검사합이 맞지 않음"),
+    ("decompression failed", "압축 풀기에 실패함"),
+    ("NTFS MFT record", "NTFS MFT 기록"),
+    ("Read MFT records", "MFT 기록 읽기"),
+    ("Check deleted MFT records", "지워진 MFT 기록 검사"),
+    (
+        "Payload bytes are stored directly inside the MFT record.",
+        "파일 내용이 MFT 기록 안에 바로 들어 있습니다.",
+    ),
+    (
+        "The runlist is intact and corroborated by $UsnJrnl or $LogFile.",
+        "데이터 구간 목록이 온전하고 $UsnJrnl 또는 $LogFile 기록과 맞습니다.",
+    ),
+    (
+        "Only the MFT runlist survived without $UsnJrnl or $LogFile corroboration.",
+        "$UsnJrnl·$LogFile 뒷받침 없이 MFT 구간 목록만 남아 있습니다.",
+    ),
+    (
+        "NTFS candidates are reported honestly with their evidence and are never marked Ext-verified.",
+        "NTFS 후보는 근거를 그대로 적으며 Ext 방식 검증됨으로 표시하지 않습니다.",
+    ),
+    (
+        "stored inline inside the MFT record",
+        "MFT 기록 안에 직접 저장됨",
+    ),
+    (
+        "corroborated by $UsnJrnl:$J",
+        "$UsnJrnl:$J 기록으로 뒷받침됨",
+    ),
+    ("referenced by $LogFile", "$LogFile 기록에서 참조됨"),
+    (
+        "MFT LSN predates the oldest $LogFile entry",
+        "MFT LSN이 가장 오래된 $LogFile 기록보다 이전임",
+    ),
+    (
+        "no $UsnJrnl or $LogFile corroboration",
+        "$UsnJrnl·$LogFile 뒷받침 없음",
+    ),
+    ("LZNT1 compressed stream", "LZNT1 압축 스트림"),
+    (
+        "sparse stream with zero-filled holes",
+        "빈 구간이 0인 sparse 스트림",
+    ),
+    (
+        "named Alternate Data Stream",
+        "이름 있는 대체 데이터 스트림(ADS)",
+    ),
+    ("EFS encrypted; key required", "EFS로 암호화됨(키 필요)"),
+    (
+        "parent folder MFT record was reused",
+        "부모 폴더 MFT 기록이 재사용됨",
+    ),
+    (
+        "some $ATTRIBUTE_LIST extents were missing",
+        "일부 $ATTRIBUTE_LIST 확장 기록이 빠짐",
+    ),
+    (
+        "no surviving $FILE_NAME attribute",
+        "남아 있는 $FILE_NAME 속성 없음",
+    ),
     ("Read folders", "폴더 읽기"),
     ("Check deleted files", "지워진 파일 검사"),
     ("Hash the whole source", "원본 전체 해시 계산"),

@@ -16,12 +16,15 @@ use std::{
 };
 
 pub(super) const STATES: [&str; 4] = ["VERIFIED", "PARTIAL", "UNVERIFIED", "TRIMMED_SUSPECT"];
-pub(super) const ENGINES: [Engine; 5] = [
+pub(super) const ENGINES: [Engine; 8] = [
     Engine::Journal,
     Engine::Orphan,
     Engine::Carve,
     Engine::Auxiliary,
     Engine::Directory,
+    Engine::Snapshot,
+    Engine::Checkpoint,
+    Engine::Mft,
 ];
 
 /// One committed or damaged journal transaction, without its block contents.
@@ -302,7 +305,7 @@ pub(super) struct Filter {
     pub uid: Option<u32>,
     pub name: String,
     pub states: [bool; 4],
-    pub engines: [bool; 5],
+    pub engines: [bool; 8],
 }
 
 impl Default for Filter {
@@ -313,7 +316,7 @@ impl Default for Filter {
             uid: None,
             name: String::new(),
             states: [true; 4],
-            engines: [true; 5],
+            engines: [true; 8],
         }
     }
 }

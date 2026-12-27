@@ -152,3 +152,22 @@ Every FAT and exFAT image is built in code, byte by byte from fatgen103 and the 
 `cargo test --test fat` runs the real program with an empty PATH: an MBR disk with an exFAT partition is listed by `devices`, inspected with its live tree, scanned quick and full, filtered by `engine:directory`, dumped and compared byte for byte, answered by `journal` with NO_JOURNAL and planned without a timeline step; the image is unchanged. FAT32 and FAT16 images are scanned and dumped the same way. `cargo test --bin necrofs tui::tests::an_exfat` opens, scans, previews and explains an exFAT volume through the screen's door in English and Korean.
 
 Not done: a volume written by Windows, macOS, a camera, mkfs.fat or mkexfatfs. Running those tools would need a root or a container and is left to a person (TESTING 7.2 describes the procedure for Ext).
+
+## HFS+, HFSX and APFS
+
+Every HFS+, HFSX and APFS image is built byte by byte in Rust (`tests/common/mac.rs`) strictly from Apple TN1150, Apple File System Reference and Apple's BSD-3-Clause LZFSE format specification. No `mkfs`, `hdiutil`, `newfs_*`, `mount`, `losetup`, `sudo` or real device is ever used.
+
+- `cargo test --locked --bin necrofs fs_mac::` covers HFS+ journaled recovery (`EXACT_EXTENT` / `VERIFIED`), resource forks (`.rsrc`), hard links via `HFS+ Private Data/iNode<N>`, Extents Overflow B-trees (10 extents), reused blocks (`PARTIAL` + `reused_by`), zero-filled blocks (`TRIMMED_SUSPECT`), case-sensitive HFSX with Alternate Volume Header fallback and wrapped journal (`JOURNAL_WRAPPED`), APFS snapshots (`SNAPSHOT`), prior checkpoints (`CHECKPOINT`), orphan leftover B-tree nodes (`MAPPED_ORPHAN`), clones (`CLONED_EXTENT`), all six `com.apple.decmpfs` modes (zlib 3/4, LZVN 7/8, LZFSE 11/12), non-macOS NFD→NFC normalization, encrypted APFS refusal (`ENCRYPTED_APFS`), and 200 rounds of random corruption fuzzing bounded to 60 seconds.
+- `cargo test --locked --test mac` runs the real `necrofs` binary with an empty `PATH` through `devices --source`, `inspect --live-tree`, `journal`, `timeline`, `scan --quick`, `scan --full`, `filter` (`engine:journal`, `engine:snapshot`, `engine:checkpoint`), and `dump`, comparing SHA-256 byte for byte and verifying the source images remain unchanged.
+
+Not done: volumes written by macOS itself (or `libcompression`-encoded `decmpfs` files). Checking against real macOS-written images is left to a person on a Mac.
+
+## NTFS
+
+Every NTFS image is built in Rust code strictly from public format documentation (`tests/common/ntfs.rs`): no `mkntfs`, `mount`, `losetup`, `sudo`, or real block devices.
+
+`cargo test --locked --bin necrofs fs_ntfs::` (10 tests) checks boot sector vs BitLocker vs garbage detection, backup boot sector fallback, `$MFTMirr` fallback, signed-delta and sparse data runs, LZNT1 round-trip compression/decompression (compressible, incompressible, overlapping RLE, bad headers/tokens/caps), FILETIME and USA fixup verification (`FIXUP_MISMATCH`), live tree with fragmented `$MFT`, Win32 vs DOS 8.3 alias, fragmented non-resident file, sparse file, LZNT1-compressed file, Alternate Data Stream (ADS), `$ATTRIBUTE_LIST` extension record, `INDX` B+tree child, EFS detection, deleted files (`MFT_RESIDENT`, `RECORDED_RUN` with USN V2/V3, `HEURISTIC` uncorroborated + `JOURNAL_WRAPPED`, `PARTIAL` with `reused_by`, `TRIMMED_SUSPECT`), and `random_corruption_fuzz_never_panics_or_hangs` (300 randomly corrupted images with whole-sector wipes under a 60-second timeout).
+
+`cargo test --locked --test ntfs` (3 tests) runs the real binary with an empty `PATH` on MBR-wrapped NTFS (listing via `devices`, `inspect --live-tree` with SHA-256 and ADS/EFS, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, and `dump` SHA-256 comparison with unchanged source image), backup boot sector fallback + BitLocker refusal, and GPT NTFS partition detection. `cargo test --locked --bin necrofs tui::tests::an_ntfs` checks the TUI open/scan/preview/trace path in English and Korean.
+
+Not done: volumes formatted by Windows or `mkntfs`.

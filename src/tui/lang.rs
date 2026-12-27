@@ -165,6 +165,9 @@ impl Lang {
             Engine::Carve => self.t("free space contents"),
             Engine::Auxiliary => self.t("Git/Vim trace"),
             Engine::Directory => self.t("FAT/exFAT directory entry"),
+            Engine::Snapshot => self.t("APFS snapshot"),
+            Engine::Checkpoint => self.t("APFS checkpoint"),
+            Engine::Mft => self.t("NTFS MFT record"),
         }
     }
 
@@ -180,6 +183,15 @@ impl Lang {
             "superblock_search" => self.t("Search the disk for ext"),
             "fat_directories" => self.t("Read folders"),
             "fat_candidates" => self.t("Check deleted files"),
+            "hfs_catalog" => self.t("Read HFS+ catalog"),
+            "hfs_journal" => self.t("Read HFS+ journal"),
+            "hfs_candidates" => self.t("Check HFS+ journal candidates"),
+            "apfs_volumes" => self.t("Read APFS volumes"),
+            "apfs_checkpoints" => self.t("Scan APFS checkpoints"),
+            "apfs_orphans" => self.t("Scan leftover APFS nodes"),
+            "apfs_candidates" => self.t("Check APFS candidates"),
+            "ntfs_mft" => self.t("Read MFT records"),
+            "ntfs_candidates" => self.t("Check deleted MFT records"),
             "dump_files" => self.t("Write recovered files"),
             "verify_files" => self.t("Read back and verify"),
             other => other,
