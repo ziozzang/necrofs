@@ -781,13 +781,14 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "image",
-        "Creates raw .img (optional --used-only, --compress none|zst|gzip, and --split BYTES), E01 (EWF v1, optional --used-only and --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --used-only and --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, used_only/allocated_bytes/skipped_free_bytes/savings_ratio for --used-only, and optional case/evidence/examiner/description fields), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "Creates raw .img (optional --used-only, --compress none|zst|gzip, and --split BYTES), E01 (EWF v1, optional --used-only and --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --used-only and --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, used_only/allocated_bytes/skipped_free_bytes/savings_ratio for --used-only, and optional case/evidence/examiner/description fields), performs filesystem-aware multi-pass bad-sector rescue imaging (`image rescue` with atomic GNU-ddrescue-compatible mapfiles, --priority metadata|files|allocated|none, --only patterns, --max-bytes, and --resume; read-only on --source and permitted in --agent mode), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
         "outputs",
         "create --source disk.img --out backup.img",
         "create --source disk.img --used-only --compress zst --out backup.img.zst",
         "create --source disk.img --out backup.img.zst --compress zst --split 4GiB",
         "create --source disk.img --format e01 --out case01.E01 --case-number 2026-01 --examiner \"Alice\"",
         "create --source disk.img --format aff4 --out case01.aff4 --compression deflate",
+        "rescue --source failing.img --out rescued.img --mapfile rescue.map --priority files --only report.txt",
         "write --source backup.img --target /dev/sdX --dry-run"
     ),
     entry!(
