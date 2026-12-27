@@ -557,6 +557,32 @@ fn execute_on_slice(
     res.map_err(map_refusal)
 }
 
+/// Put raw bytes at `dest_path` inside `[offset, offset + len)` on a validated raw disk/image.
+///
+/// Reuses the exact same filesystem writer dispatch and refusal mapping as `necrofs fs put`.
+pub(crate) fn put_bytes_on_slice(
+    target_path: &Path,
+    offset: u64,
+    len: u64,
+    dest_path: &str,
+    data: &[u8],
+    overwrite: bool,
+    apply: bool,
+) -> Result<FsWritePlan> {
+    let parts = normalize_fs_path(dest_path)?;
+    execute_on_slice(
+        target_path,
+        SliceSpan { offset, len },
+        FsRequest {
+            op: FsOp::Put,
+            parts: &parts,
+            data: Some(data),
+            overwrite,
+        },
+        apply,
+    )
+}
+
 /// Read-only dry-run plan for injecting a local file into `[offset, offset + len)` (used by TUI).
 pub(crate) fn dry_run_put_file(
     source_path: &Path,
