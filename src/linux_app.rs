@@ -25,6 +25,10 @@ struct Report<'a> {
     /// Byte range of the source that was read, when a part of a disk was chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     region: Option<RegionReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container_info: Option<&'a crate::disk::container::ContainerInfo>,
     warnings: Vec<&'a str>,
     bad_ranges: &'a [safety::reader::BadRange],
 }
@@ -83,6 +87,8 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         region: src
             .region()
             .map(|(start, length)| RegionReport { start, length }),
+        container: reader.container_format(),
+        container_info: reader.container_info(),
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
@@ -118,6 +124,32 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
                     row.sha256.as_deref().unwrap_or("-"),
                     row.path
                 )?;
+            }
+        }
+        if let Some(fmt) = report.container {
+            writeln!(out, "Container: {fmt}")?;
+        }
+        if let Some(info) = report.container_info {
+            if let Some(v) = &info.case_number {
+                writeln!(out, "Case: {v}")?;
+            }
+            if let Some(v) = &info.evidence_number {
+                writeln!(out, "Evidence: {v}")?;
+            }
+            if let Some(v) = &info.examiner {
+                writeln!(out, "Examiner: {v}")?;
+            }
+            if let Some(v) = &info.urn {
+                writeln!(out, "URN: {v}")?;
+            }
+            if let Some(v) = &info.md5 {
+                writeln!(out, "Stored MD5: {v}")?;
+            }
+            if let Some(v) = &info.sha1 {
+                writeln!(out, "Stored SHA-1: {v}")?;
+            }
+            if let Some(v) = &info.sha256 {
+                writeln!(out, "Stored SHA-256: {v}")?;
             }
         }
         for warning in report.warnings {

@@ -134,7 +134,7 @@ pub(crate) enum Cmd {
     Update(crate::update::UpdateArgs),
     /// Selectively zero-fill matched file data, metadata and journal records (dry-run by default).
     Wipe(WipeArgs),
-    /// Create a raw backup image or write an image to an unmounted target.
+    /// Create a raw, E01, or AFF4 backup image, or write an image to an unmounted target.
     Image(crate::image::ImageArgs),
     /// Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes).
     Part(crate::part::PartArgs),
@@ -688,10 +688,12 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "image",
-        "Creates raw .img backups from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume, and SHA-256 sidecar metadata), or writes raw/container images to an unmounted target. Supports --compress none|zst|gzip and --split BYTES (recording both raw_sha256 and compressed_sha256 plus per-part hashes). image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "Creates raw .img (optional --compress none|zst|gzip and --split BYTES), E01 (EWF v1, optional --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, and optional case/evidence/examiner/description fields), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
         "outputs",
         "create --source disk.img --out backup.img",
         "create --source disk.img --out backup.img.zst --compress zst --split 4GiB",
+        "create --source disk.img --format e01 --out case01.E01 --case-number 2026-01 --examiner \"Alice\"",
+        "create --source disk.img --format aff4 --out case01.aff4 --compression deflate",
         "write --source backup.img --target /dev/sdX --dry-run"
     ),
     entry!(

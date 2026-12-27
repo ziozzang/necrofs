@@ -1542,7 +1542,7 @@ pub(crate) fn refuse_readonly_container(path: &Path) -> Result<()> {
     }
     match crate::disk::container::detect(path, &file, raw_len) {
         Ok(Some(c)) => Err(Error::Output(format!(
-            "READONLY_CONTAINER: {} is a virtual disk container ({}), which necrofs opens read-only. Convert it to a raw .img file with `necrofs image create` before editing partitions.",
+            "READONLY_CONTAINER: {} is a virtual disk or forensic container ({}), which necrofs opens read-only. Convert it to a raw .img file with `necrofs image create` before editing partitions.",
             path.display(),
             c.format()
         ))),

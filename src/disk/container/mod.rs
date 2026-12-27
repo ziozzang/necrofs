@@ -7,11 +7,16 @@
 //! - VMDK (`KDMV` monolithicSparse, streamOptimized, and safe single-extent flat descriptors)
 //! - VDI (VirtualBox Fixed and Dynamic)
 //! - DMG (Apple UDIF `koly`/`blkx`/`mish` with raw, zero, zlib, and LZFSE chunks)
+//! - E01 / EWF v1 (single- and multi-segment `.E01`/`.E02`… with Adler-32 & zlib; EWF v2 refused)
+//! - AFF4 v1.0 (ZIP/ZIP64, `information.turtle`, Bevy stored/deflate/snappy/lz4, `aff4:Map`)
 //!
 //! No GPL source code is used. All header offsets, table lengths, block sizes, XML sizes,
 //! and decompressed chunk sizes are strictly bounded, with checked arithmetic throughout.
 
+pub(crate) mod aff4;
 mod dmg;
+pub(crate) mod e01;
+pub(crate) mod forensic_codecs;
 mod qcow;
 mod vdi;
 mod vhd;
@@ -25,7 +30,66 @@ use crate::{
     error::{Error, Result},
     safety::platform::{Input, ReadOnlyInput},
 };
+use serde::Serialize;
 use std::{io, path::Path};
+
+/// Forensic acquisition metadata and stored digests exposed by E01 and AFF4 containers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct ContainerInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub examiner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquisition_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha512: Option<String>,
+}
+
+impl ContainerInfo {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.case_number.is_none()
+            && self.evidence_number.is_none()
+            && self.examiner.is_none()
+            && self.description.is_none()
+            && self.acquisition_date.is_none()
+            && self.notes.is_none()
+            && self.urn.is_none()
+            && self.compression.is_none()
+            && self.segment_count.is_none()
+            && self.md5.is_none()
+            && self.sha1.is_none()
+            && self.sha256.is_none()
+            && self.sha512.is_none()
+    }
+}
+
+/// Optional forensic case metadata passed when creating E01 or AFF4 images.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ForensicWriteMeta {
+    pub case_number: Option<String>,
+    pub evidence_number: Option<String>,
+    pub examiner: Option<String>,
+    pub description: Option<String>,
+}
 
 pub(crate) const SECTOR: u64 = 512;
 /// Maximum byte size loaded for any single metadata table (BAT, L1, VDI map, GD).
@@ -43,6 +107,8 @@ pub(crate) enum Container {
     Vmdk(vmdk::Vmdk),
     Vdi(vdi::Vdi),
     Dmg(dmg::Dmg),
+    E01(e01::E01),
+    Aff4(aff4::Aff4),
 }
 
 impl Container {
@@ -55,6 +121,8 @@ impl Container {
             Self::Vmdk(c) => c.format(),
             Self::Vdi(c) => c.format(),
             Self::Dmg(_) => "dmg",
+            Self::E01(c) => c.format(),
+            Self::Aff4(c) => c.format(),
         }
     }
 
@@ -67,7 +135,19 @@ impl Container {
             Self::Vmdk(c) => c.virtual_size(),
             Self::Vdi(c) => c.virtual_size(),
             Self::Dmg(c) => c.virtual_size(),
+            Self::E01(c) => c.virtual_size(),
+            Self::Aff4(c) => c.virtual_size(),
         }
+    }
+
+    /// Forensic acquisition metadata and stored digests when supplied by the container.
+    pub(crate) fn info(&self) -> Option<&ContainerInfo> {
+        let info = match self {
+            Self::E01(c) => c.info(),
+            Self::Aff4(c) => c.info(),
+            _ => return None,
+        };
+        (!info.is_empty()).then_some(info)
     }
 
     /// Non-fatal format warnings collected when opening the container.
@@ -76,6 +156,7 @@ impl Container {
             Self::Qcow(c) => c.warnings(),
             Self::Vhdx(c) => c.warnings(),
             Self::Vmdk(c) => c.warnings(),
+            Self::E01(c) => c.warnings(),
             _ => &[],
         }
     }
@@ -101,6 +182,8 @@ impl Container {
             Self::Vmdk(c) => c.read_at(file, offset, out),
             Self::Vdi(c) => c.read_at(file, offset, out),
             Self::Dmg(c) => c.read_at(file, offset, out),
+            Self::E01(c) => c.read_at(file, offset, out),
+            Self::Aff4(c) => c.read_at(file, offset, out),
         }
     }
 }
@@ -116,7 +199,16 @@ pub(crate) fn has_container_extension(path: &Path) -> bool {
         .is_some_and(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "vhd" | "vhdx" | "qcow" | "qcow2" | "vmdk" | "vdi" | "dmg"
+                "vhd"
+                    | "vhdx"
+                    | "qcow"
+                    | "qcow2"
+                    | "vmdk"
+                    | "vdi"
+                    | "dmg"
+                    | "e01"
+                    | "ex01"
+                    | "aff4"
             )
         })
 }
@@ -132,6 +224,19 @@ pub(crate) fn detect(path: &Path, file: &Input, raw_len: u64) -> Result<Option<C
         let mut head = vec![0u8; head_len];
         file.read_exact_at(&mut head, 0)?;
 
+        if head.starts_with(e01::EWF2_MAGIC) {
+            return Err(err_invalid(
+                "EWF_V2_UNSUPPORTED: EWF v2 (.Ex01) format is not supported",
+            ));
+        }
+        if head.starts_with(e01::EWF1_MAGIC) {
+            return e01::open(path, file, raw_len).map(|c| Some(Container::E01(c)));
+        }
+        if (head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06"))
+            && let Some(aff) = aff4::try_open(file, raw_len)?
+        {
+            return Ok(Some(Container::Aff4(aff)));
+        }
         if head.starts_with(b"vhdxfile") {
             return vhdx::open(file, raw_len).map(|c| Some(Container::Vhdx(c)));
         }

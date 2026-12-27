@@ -857,6 +857,7 @@ pub(crate) fn inspect(
     let mac_kind = kind(&reader).ok_or_else(|| Error::Invalid("not a macOS volume".into()))?;
     let opened = OpenedMac::open(mac_kind, &mut reader, &progress)?;
     let mut warnings = opened.warnings().to_vec();
+    warnings.extend(reader.container_warnings().iter().cloned());
     warnings.extend(src.warnings());
     if src.discard == Some(true) {
         warnings.push("DISCARD_SUPPORTED".into());
@@ -895,6 +896,12 @@ pub(crate) fn inspect(
                 }
             }
         }
+    }
+    if let Some(fmt) = reader.container_format() {
+        report["container"] = json!(fmt);
+    }
+    if let Some(info) = reader.container_info() {
+        report["container_info"] = json!(info);
     }
     if opts.json || output.agent {
         return output.report(&report);

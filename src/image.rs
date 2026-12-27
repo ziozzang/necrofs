@@ -1,8 +1,9 @@
 //! Read-only imaging (`image create`) and explicitly authorized restoration (`image write`).
 //!
 //! Supports both `whole_disk` (with MBR/GPT partition tables) and `partition` (single
-//! filesystem) scopes. Container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG) are
-//! transparently unpacked on the fly through `BlockReader`.
+//! filesystem) scopes. Container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01,
+//! AFF4) are transparently unpacked on the fly through `BlockReader`.
+//! `image create --format e01|aff4` also writes forensic EWF v1 and AFF4 v1.0 images.
 //!
 //! `image write` defaults to `--dry-run`, enforces scope compatibility (`SCOPE_MISMATCH`),
 //! refuses mounted/system/source-overlapping targets, requires BOTH `--allow-write` and
@@ -11,7 +12,10 @@
 
 use crate::{
     agent::Output,
-    disk::{self, FsKind, Origin, Selection, TableKind},
+    disk::{
+        self, FsKind, Origin, Selection, TableKind,
+        container::{ForensicWriteMeta, aff4, e01},
+    },
     error::{Error, Result},
     safety::{
         guard::Source,
@@ -43,10 +47,49 @@ pub(crate) struct ImageArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum ImageCmd {
-    /// Copy a whole disk, partition, or container image read-only into a raw .img file with bad-sector mapping, resume support, and SHA-256 metadata.
+    /// Copy a whole disk, partition, or container image read-only into raw, E01 (EWF v1), or AFF4 v1.0 format with SHA-256 metadata.
     Create(CreateArgs),
     /// Restore a raw or container image to an unmounted target device or file (defaults to --dry-run; refuses --agent).
     Write(WriteArgs),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ImageFormat {
+    #[default]
+    Raw,
+    E01,
+    Aff4,
+}
+
+impl ImageFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::E01 => "e01",
+            Self::Aff4 => "aff4",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum CompressionChoice {
+    Stored,
+    #[default]
+    Deflate,
+    Snappy,
+    Lz4,
+}
+
+impl CompressionChoice {
+    fn to_aff4(self) -> aff4::Aff4Codec {
+        match self {
+            Self::Stored => aff4::Aff4Codec::Stored,
+            Self::Deflate => aff4::Aff4Codec::Deflate,
+            Self::Snappy => aff4::Aff4Codec::Snappy,
+            Self::Lz4 => aff4::Aff4Codec::Lz4,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -56,21 +99,39 @@ pub(crate) struct CreateArgs {
     pub source: PathBuf,
     #[command(flatten)]
     pub region: Selection,
-    /// Destination path for the new raw .img file (sidecar metadata written to <OUT>.json).
+    /// Output image format: raw (default), e01 (EWF v1), or aff4 (AFF4 v1.0 ZIP64).
+    #[arg(long, value_enum, default_value_t = ImageFormat::Raw)]
+    pub format: ImageFormat,
+    /// Destination path for the new image file (sidecar metadata written to <OUT>.json).
     #[arg(long)]
     pub out: PathBuf,
-    /// Path for the bad-sector / checkpoint progress JSON map (defaults to <OUT>.map.json).
+    /// Path for the bad-sector / checkpoint progress JSON map (defaults to <OUT>.map.json; raw only).
     #[arg(long)]
     pub map: Option<PathBuf>,
-    /// Resume an interrupted copy from its checkpoint map after verifying source identity.
+    /// Resume an interrupted raw copy from its checkpoint map after verifying source identity.
     #[arg(long)]
     pub resume: bool,
-    /// Real-time streaming compression applied during imaging: none, zst, or gzip.
+    /// Real-time streaming compression applied to --format raw: none, zst, or gzip.
     #[arg(long, value_enum, default_value = "none")]
     pub compress: CompressArg,
-    /// Split the output stream into <OUT>.part001, <OUT>.part002, ... of at most this many bytes (accepts KiB, MiB, GiB, TiB).
-    #[arg(long, value_parser = parse_split_bytes, value_name = "BYTES")]
+    /// Split raw output into <OUT>.part001... or E01 output into .E01/.E02... of at most BYTES (accepts KiB, MiB, GiB, TiB).
+    #[arg(long, alias = "segment-size", value_parser = parse_split_bytes, value_name = "BYTES")]
     pub split: Option<u64>,
+    /// Optional case number embedded in E01/AFF4 forensic metadata.
+    #[arg(long)]
+    pub case_number: Option<String>,
+    /// Optional evidence number embedded in E01/AFF4 forensic metadata.
+    #[arg(long)]
+    pub evidence_number: Option<String>,
+    /// Optional examiner name embedded in E01/AFF4 forensic metadata.
+    #[arg(long)]
+    pub examiner: Option<String>,
+    /// Optional acquisition description embedded in E01/AFF4 forensic metadata.
+    #[arg(long)]
+    pub description: Option<String>,
+    /// Chunk compression codec for --format aff4 (default: deflate).
+    #[arg(long, value_enum)]
+    pub compression: Option<CompressionChoice>,
     /// Emit machine-readable JSON.
     #[arg(long)]
     pub json: bool,
@@ -146,7 +207,7 @@ impl Scope {
 
 #[derive(Args)]
 pub(crate) struct WriteArgs {
-    /// Raw .img or supported container image (.vhd/.vhdx/.qcow2/.vmdk/.vdi/.dmg) to restore.
+    /// Raw .img or supported container image (.vhd/.vhdx/.qcow2/.vmdk/.vdi/.dmg/.E01/.aff4) to restore.
     #[arg(long)]
     pub source: PathBuf,
     /// Unmounted destination block device or pre-sized regular file.
@@ -228,6 +289,24 @@ struct SidecarMeta {
     filesystem: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     container_format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    md5: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha1: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    urn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segments: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    case_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    examiner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     bad_ranges: Vec<RecordedRange>,
     created_at: String,
     resumed: bool,
@@ -417,6 +496,161 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
     let mut warnings: Vec<String> = reader.container_warnings().to_vec();
     warnings.extend(src.warnings());
 
+    let forensic_meta = ForensicWriteMeta {
+        case_number: opts.case_number.clone(),
+        evidence_number: opts.evidence_number.clone(),
+        examiner: opts.examiner.clone(),
+        description: opts.description.clone(),
+    };
+
+    if opts.format != ImageFormat::Raw {
+        if opts.resume {
+            return Err(Error::Usage(
+                "--resume is supported only with --format raw".into(),
+            ));
+        }
+        if explicit_map {
+            return Err(Error::Usage(
+                "--map is supported only with --format raw".into(),
+            ));
+        }
+        if opts.compress != CompressArg::None {
+            return Err(Error::Usage(
+                "--compress is supported only with --format raw (use --compression for --format aff4)".into(),
+            ));
+        }
+        if opts.format == ImageFormat::Aff4 && opts.split.is_some() {
+            return Err(Error::Usage(
+                "--split/--segment-size is supported only with --format raw or --format e01".into(),
+            ));
+        }
+        if opts.format == ImageFormat::E01 && opts.compression.is_some() {
+            return Err(Error::Usage(
+                "--compression is supported only with --format aff4".into(),
+            ));
+        }
+        if out_path.exists() {
+            return Err(Error::Output(format!(
+                "output image {} already exists; pick a new path",
+                out_path.display()
+            )));
+        }
+
+        let (sha256, md5, sha1, urn, compression, segments) = match opts.format {
+            ImageFormat::Raw => unreachable!(),
+            ImageFormat::E01 => {
+                let res = e01::write_e01(
+                    &mut reader,
+                    &out_path,
+                    &forensic_meta,
+                    opts.split,
+                    |p| assert_separate_file(&src, p),
+                )?;
+                let segs: Vec<String> = res
+                    .segments
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                (
+                    res.sha256,
+                    Some(res.md5),
+                    Some(res.sha1),
+                    None,
+                    Some("deflate".to_owned()),
+                    Some(segs),
+                )
+            }
+            ImageFormat::Aff4 => {
+                let codec = opts.compression.unwrap_or_default().to_aff4();
+                let res = aff4::write_aff4(&mut reader, &out_path, &forensic_meta, codec)?;
+                (
+                    res.sha256,
+                    Some(res.md5),
+                    None,
+                    Some(res.urn),
+                    Some(res.compression.to_owned()),
+                    None,
+                )
+            }
+        };
+
+        let bad_ranges: Vec<RecordedRange> =
+            reader.bad_ranges.iter().map(RecordedRange::from).collect();
+        if !bad_ranges.is_empty() {
+            warnings.push("BAD_RANGES".to_owned());
+        }
+        let sidecar = SidecarMeta {
+            schema: 1,
+            scope,
+            source_kind: src.kind.to_owned(),
+            source_path: src.path.to_string_lossy().into_owned(),
+            partition: opts.region.partition,
+            source_offset,
+            size_bytes: total,
+            sha256: sha256.clone(),
+            compression,
+            raw_sha256: Some(sha256.clone()),
+            compressed_sha256: None,
+            compressed_size_bytes: None,
+            parts: Vec::new(),
+            table_kind: table_kind.name().to_owned(),
+            filesystem: fs_name,
+            container_format: container_format.map(str::to_owned),
+            format: Some(opts.format.as_str().to_owned()),
+            md5: md5.clone(),
+            sha1: sha1.clone(),
+            urn: urn.clone(),
+            segments: segments.clone(),
+            case_number: forensic_meta.case_number,
+            evidence_number: forensic_meta.evidence_number,
+            examiner: forensic_meta.examiner,
+            description: forensic_meta.description,
+            bad_ranges,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            resumed: false,
+            complete: true,
+        };
+        write_json_atomic(&meta_path, &sidecar)?;
+
+        if opts.json || output.agent {
+            let mut report = serde_json::to_value(&sidecar)?;
+            report["output_path"] = serde_json::json!(out_path.to_string_lossy());
+            report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
+            report["warnings"] = serde_json::json!(warnings);
+            return output.report(&report);
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "Created {} ({}, {}, {} bytes, SHA-256 {})",
+            out_path.display(),
+            opts.format.as_str(),
+            scope.as_str(),
+            total,
+            sha256
+        )?;
+        if let Some(m) = md5 {
+            writeln!(stdout, "MD5: {m}")?;
+        }
+        if let Some(s) = sha1 {
+            writeln!(stdout, "SHA-1: {s}")?;
+        }
+        if let Some(u) = urn {
+            writeln!(stdout, "URN: {u}")?;
+        }
+        if let Some(segs) = segments
+            && segs.len() > 1
+        {
+            writeln!(stdout, "Segments: {}", segs.len())?;
+        }
+        writeln!(stdout, "Metadata: {}", meta_path.display())?;
+        return Ok(());
+    }
+    if opts.compression.is_some() {
+        return Err(Error::Usage(
+            "--compression is supported only with --format aff4".into(),
+        ));
+    }
     if opts.compress != CompressArg::None || opts.split.is_some() {
         if opts.resume {
             return Err(Error::Usage(
@@ -591,6 +825,15 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         table_kind: table_kind.name().to_owned(),
         filesystem: fs_name,
         container_format: container_format.map(str::to_owned),
+        format: None,
+        md5: None,
+        sha1: None,
+        urn: None,
+        segments: None,
+        case_number: None,
+        evidence_number: None,
+        examiner: None,
+        description: None,
         bad_ranges,
         created_at: chrono::Utc::now().to_rfc3339(),
         resumed,
@@ -755,6 +998,15 @@ fn create_streaming(
         table_kind: table_kind.name().to_owned(),
         filesystem: fs_name,
         container_format: container_format.map(str::to_owned),
+        format: Some("raw".to_owned()),
+        md5: None,
+        sha1: None,
+        urn: None,
+        segments: None,
+        case_number: None,
+        evidence_number: None,
+        examiner: None,
+        description: None,
         bad_ranges,
         created_at: chrono::Utc::now().to_rfc3339(),
         resumed: false,

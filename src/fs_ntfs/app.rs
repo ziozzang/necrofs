@@ -718,6 +718,7 @@ pub(crate) fn inspect(
     };
     let mut warnings = vec![NTFS_NOTICE.to_owned()];
     warnings.extend(volume.warnings.iter().cloned());
+    warnings.extend(reader.container_warnings().iter().cloned());
     warnings.extend(src.warnings());
     if src.discard == Some(true) {
         warnings.push("DISCARD_SUPPORTED".into());
@@ -738,6 +739,12 @@ pub(crate) fn inspect(
     }
     if let Some(rows) = &live_tree {
         report["live_tree"] = json!(rows);
+    }
+    if let Some(fmt) = reader.container_format() {
+        report["container"] = json!(fmt);
+    }
+    if let Some(info) = reader.container_info() {
+        report["container_info"] = json!(info);
     }
     if opts.json || output.agent {
         return output.report(&report);
