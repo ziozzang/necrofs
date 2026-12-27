@@ -15,8 +15,8 @@ use super::{
 use crate::{
     error::{Error, Result},
     safety::{
-        platform::{Identify, Input, ReadOnlyInput},
-        reader::BlockReader,
+        platform::{Identify, Input as LocalInput, ReadOnlyInput},
+        reader::{Backing as Input, BlockReader},
     },
 };
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
@@ -265,6 +265,11 @@ pub(crate) fn open(path: &Path, first_file: &Input, first_len: u64) -> Result<E0
         match parsed {
             SegEnd::Done => break,
             SegEnd::Next => {
+                if first_file.is_remote() {
+                    return Err(err_invalid(
+                        "multi-segment remote HTTP/HTTPS E01 images are not supported yet (use a single-segment .E01)",
+                    ));
+                }
                 seg_num = seg_num
                     .checked_add(1)
                     .ok_or_else(|| err_invalid("E01 segment number overflow"))?;
@@ -285,10 +290,10 @@ pub(crate) fn open(path: &Path, first_file: &Input, first_len: u64) -> Result<E0
                     )));
                 }
                 let expected_id = sym_meta.identify(&next_path)?;
-                let (next_input, next_len) = Input::open(&next_path, expected_id.as_ref())?;
+                let (next_input, next_len) = LocalInput::open(&next_path, expected_id.as_ref())?;
                 cur_path = next_path;
                 cur_len = next_len;
-                extra_holder = Some(next_input);
+                extra_holder = Some(Input::Local(next_input));
             }
         }
     }

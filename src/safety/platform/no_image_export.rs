@@ -3,7 +3,7 @@
 //! Writing a new Ext filesystem needs mke2fs and debugfs. Rather than pretend, both
 //! target kinds are refused by name before any work starts. Directory output is
 //! complete on its own and does not come through here.
-use super::guard::Source;
+use crate::safety::guard::Source;
 use crate::{
     cli::{Dump, TargetKind},
     error::{Error, Result},

@@ -1,7 +1,55 @@
 use super::platform::{Fault, Identify, Input, ReadOnlyInput};
+use crate::disk::remote::RemoteReader;
 use crate::error::{Error, Result};
 use serde::Serialize;
 use std::{io, path::Path};
+
+/// Underlying random-access read-only source: either a local OS handle or a remote HTTP/HTTPS range reader.
+pub(crate) enum Backing {
+    Local(Input),
+    Remote(RemoteReader),
+}
+
+impl Backing {
+    pub(crate) fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        match self {
+            Self::Local(file) => file.read_exact_at(buf, offset),
+            Self::Remote(remote) => remote.read_exact_at(buf, offset),
+        }
+    }
+
+    pub(crate) fn sector_size(&self) -> u32 {
+        match self {
+            Self::Local(file) => file.sector_size(),
+            Self::Remote(_) => SECTOR as u32,
+        }
+    }
+
+    pub(crate) fn fault(&self, error: &io::Error) -> Fault {
+        match self {
+            Self::Local(file) => file.fault(error),
+            Self::Remote(_) => Fault::Other,
+        }
+    }
+
+    pub(crate) fn is_device(&self) -> bool {
+        match self {
+            Self::Local(file) => file.is_device(),
+            Self::Remote(_) => false,
+        }
+    }
+
+    pub(crate) fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
+    }
+
+    pub(crate) fn present(&self) -> bool {
+        match self {
+            Self::Local(file) => file.present(),
+            Self::Remote(_) => true,
+        }
+    }
+}
 
 /// Largest single read. Callers choose their own size up to this.
 pub(crate) const CHUNK: usize = 8 * 1024 * 1024;
@@ -16,10 +64,10 @@ pub struct BadRange {
     pub length: u64,
 }
 
-/// Backing storage for [`BlockReader`]: raw/container file or transparent volume/decryption layer.
-enum Backing {
+/// Backing storage for [`BlockReader`]: raw/container source (local or remote) or transparent volume/decryption layer.
+enum ReaderBacking {
     Raw {
-        file: Input,
+        file: Backing,
         container: Option<Box<crate::disk::container::Container>>,
     },
     Volume(Box<crate::disk::volmgr::VolumeLayer>),
@@ -27,7 +75,7 @@ enum Backing {
 
 /// Reads one byte range of the source. Offsets are relative to the range and never leave it.
 pub struct BlockReader {
-    backing: Backing,
+    backing: ReaderBacking,
     /// First byte of the selected region within the opened source. Zero for the whole source.
     base: u64,
     /// Size of the whole opened source (virtual size for containers/volumes), whatever part of it is selected.
@@ -83,7 +131,8 @@ impl BlockReader {
     /// Regular files whose magic bytes match a supported virtual disk container are exposed
     /// transparently as their linear virtual block stream.
     pub(crate) fn open(path: &Path, expected: &impl Identify) -> Result<Self> {
-        let (file, raw_length) = Input::open(path, expected.identify(path)?.as_ref())?;
+        let (local, raw_length) = Input::open(path, expected.identify(path)?.as_ref())?;
+        let file = Backing::Local(local);
         let container = if !file.is_device() {
             crate::disk::container::detect(path, &file, raw_length)?.map(Box::new)
         } else {
@@ -91,7 +140,25 @@ impl BlockReader {
         };
         let total = container.as_ref().map_or(raw_length, |c| c.virtual_size());
         Ok(Self {
-            backing: Backing::Raw { file, container },
+            backing: ReaderBacking::Raw { file, container },
+            base: 0,
+            total,
+            length: total,
+            bad_ranges: Vec::new(),
+        })
+    }
+
+    /// Open a remote HTTP/HTTPS URL strictly read-only via byte-range requests and LRU caching.
+    /// Supported virtual/forensic containers are detected transparently from magic bytes.
+    pub(crate) fn open_remote(url: &str) -> Result<Self> {
+        let remote = RemoteReader::open(url)?;
+        let raw_length = remote.size();
+        let file = Backing::Remote(remote);
+        let container =
+            crate::disk::container::detect(Path::new(url), &file, raw_length)?.map(Box::new);
+        let total = container.as_ref().map_or(raw_length, |c| c.virtual_size());
+        Ok(Self {
+            backing: ReaderBacking::Raw { file, container },
             base: 0,
             total,
             length: total,
@@ -102,10 +169,10 @@ impl BlockReader {
     /// Open a previously identified file or device strictly as raw bytes, without container
     /// detection or recursion (used for VMDK flat extents and post-write verification).
     pub(crate) fn open_raw(path: &Path, expected: &impl Identify) -> Result<Self> {
-        let (file, length) = Input::open(path, expected.identify(path)?.as_ref())?;
+        let (local, length) = Input::open(path, expected.identify(path)?.as_ref())?;
         Ok(Self {
-            backing: Backing::Raw {
-                file,
+            backing: ReaderBacking::Raw {
+                file: Backing::Local(local),
                 container: None,
             },
             base: 0,
@@ -119,7 +186,7 @@ impl BlockReader {
     pub(crate) fn from_layer(layer: crate::disk::volmgr::VolumeLayer) -> Self {
         let total = layer.virtual_size();
         Self {
-            backing: Backing::Volume(Box::new(layer)),
+            backing: ReaderBacking::Volume(Box::new(layer)),
             base: 0,
             total,
             length: total,
@@ -127,27 +194,35 @@ impl BlockReader {
         }
     }
 
+    /// True when this reader fetches byte ranges over HTTP/HTTPS.
+    pub fn is_remote(&self) -> bool {
+        match &self.backing {
+            ReaderBacking::Raw { file, .. } => file.is_remote(),
+            ReaderBacking::Volume(v) => v.primary_reader().is_remote(),
+        }
+    }
+
     /// Format name when the opened source is a virtual disk container (e.g. `"qcow2-v3"`).
     pub fn container_format(&self) -> Option<&'static str> {
         match &self.backing {
-            Backing::Raw { container, .. } => container.as_ref().map(|c| c.format()),
-            Backing::Volume(v) => v.primary_reader().container_format(),
+            ReaderBacking::Raw { container, .. } => container.as_ref().map(|c| c.format()),
+            ReaderBacking::Volume(v) => v.primary_reader().container_format(),
         }
     }
 
     /// Format name when a volume-manager or decryption layer is active (e.g. `"luks2"`).
     pub fn volume_format(&self) -> Option<&'static str> {
         match &self.backing {
-            Backing::Raw { .. } => None,
-            Backing::Volume(v) => Some(v.format()),
+            ReaderBacking::Raw { .. } => None,
+            ReaderBacking::Volume(v) => Some(v.format()),
         }
     }
 
     /// Non-fatal warnings recorded when parsing a virtual disk container or volume layer header.
     pub fn container_warnings(&self) -> &[String] {
         match &self.backing {
-            Backing::Raw { container, .. } => container.as_ref().map_or(&[], |c| c.warnings()),
-            Backing::Volume(v) => {
+            ReaderBacking::Raw { container, .. } => container.as_ref().map_or(&[], |c| c.warnings()),
+            ReaderBacking::Volume(v) => {
                 if !v.warnings().is_empty() {
                     v.warnings()
                 } else {
@@ -160,16 +235,16 @@ impl BlockReader {
     /// Forensic acquisition metadata and stored digests for E01 and AFF4 containers.
     pub(crate) fn container_info(&self) -> Option<&crate::disk::container::ContainerInfo> {
         match &self.backing {
-            Backing::Raw { container, .. } => container.as_ref().and_then(|c| c.info()),
-            Backing::Volume(v) => v.primary_reader().container_info(),
+            ReaderBacking::Raw { container, .. } => container.as_ref().and_then(|c| c.info()),
+            ReaderBacking::Volume(v) => v.primary_reader().container_info(),
         }
     }
 
     /// Logical sector size of the opened source in bytes.
     pub fn sector_size(&self) -> u32 {
         match &self.backing {
-            Backing::Raw { file, .. } => file.sector_size(),
-            Backing::Volume(v) => v.primary_reader().sector_size(),
+            ReaderBacking::Raw { file, .. } => file.sector_size(),
+            ReaderBacking::Volume(v) => v.primary_reader().sector_size(),
         }
     }
 
@@ -222,7 +297,7 @@ impl BlockReader {
         // `end` was checked against the region, and the region against the source.
         let base = self.base;
         match &self.backing {
-            Backing::Raw { file, container } => {
+            ReaderBacking::Raw { file, container } => {
                 let container = container.as_deref();
                 for chunk in out.chunks_mut(CHUNK) {
                     if let Some(container) = container {
@@ -246,7 +321,7 @@ impl BlockReader {
                     pos += chunk.len() as u64; // Bounded by the checked end above.
                 }
             }
-            Backing::Volume(layer) => {
+            ReaderBacking::Volume(layer) => {
                 for chunk in out.chunks_mut(CHUNK) {
                     layer.read_at(base + pos, chunk)?;
                     pos += chunk.len() as u64;
@@ -270,7 +345,7 @@ impl BlockReader {
             return Err(Error::Invalid("read beyond source length".into()));
         }
         match &self.backing {
-            Backing::Raw { file, container } => {
+            ReaderBacking::Raw { file, container } => {
                 let container = container.as_deref();
                 settled(&|e: &io::Error| file.fault(e), || match container {
                     Some(c) => c.read_at(file, self.base + offset, out),
@@ -284,7 +359,7 @@ impl BlockReader {
                     }
                 })
             }
-            Backing::Volume(layer) => layer.read_at(self.base + offset, out),
+            ReaderBacking::Volume(layer) => layer.read_at(self.base + offset, out),
         }
     }
 }

@@ -465,6 +465,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Smart(args) => crate::smart::run(args, output),
         Cmd::Clone(args) => crate::clone::run(args, output),
         Cmd::Diff(args) => crate::diff::run(args, output),
+        Cmd::Artifacts(args) => crate::artifacts::run(args, output),
     }
 }
 

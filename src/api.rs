@@ -1456,3 +1456,12 @@ pub mod diff {
         })
     }
 }
+
+/// Read-only forensic OS artifact extraction (SQLite deleted records, `.lnk`, `.pf`, `.evtx`,
+/// Windows Registry hives, `Zone.Identifier` ADS, and macOS `com.apple.quarantine` xattrs).
+pub mod artifacts {
+    pub use crate::artifacts::{
+        ArtifactKind, ArtifactOptions, ArtifactsReport, evtx, extract_artifacts, lnk, prefetch,
+        provenance, registry, sqlite,
+    };
+}

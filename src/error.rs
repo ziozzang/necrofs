@@ -21,6 +21,8 @@ pub enum Error {
     SystemDisk(String),
     /// User-supplied passphrase, raw key, or recovery password was missing, invalid, or unsupported.
     Unlock(String),
+    /// A write operation targeted a strictly read-only remote HTTP/HTTPS source.
+    RemoteReadOnly(String),
 }
 
 /// Convenience result alias using [`Error`].
@@ -32,6 +34,7 @@ impl Error {
         match self {
             Self::Live(_) => "LIVE_SOURCE",
             Self::SystemDisk(_) => "SYSTEM_DISK",
+            Self::RemoteReadOnly(_) => "REMOTE_SOURCE_READONLY",
             Self::AgentOverride => "HUMAN_REQUIRED",
             Self::Output(_) => "UNSAFE_OUTPUT",
             Self::Usage(_) => "USAGE",
@@ -47,7 +50,9 @@ impl Error {
     pub fn code(&self) -> u8 {
         match self {
             Self::Output(_) | Self::Unlock(_) => 20,
-            Self::Live(_) | Self::SystemDisk(_) | Self::AgentOverride => 22,
+            Self::Live(_) | Self::SystemDisk(_) | Self::RemoteReadOnly(_) | Self::AgentOverride => {
+                22
+            }
             Self::Usage(_) | Self::Region(_) => 2,
             Self::Gone(_) => 23,
             _ => 1,
@@ -84,7 +89,10 @@ impl fmt::Display for Error {
                 "the source device is no longer connected ({detail}). Nothing was recorded as unreadable and nothing was written as recovered from the missing part. Reconnect the same disk and run the command again; an interrupted full scan continues from its last checkpoint when the bytes are the same."
             ),
             Self::Region(s) => f.write_str(s),
-            Self::Live(detail) | Self::SystemDisk(detail) | Self::Unlock(detail) => {
+            Self::Live(detail)
+            | Self::SystemDisk(detail)
+            | Self::Unlock(detail)
+            | Self::RemoteReadOnly(detail) => {
                 f.write_str(detail)
             }
         }

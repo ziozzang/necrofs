@@ -499,6 +499,45 @@ impl Write for SplitWriter {
     }
 }
 
+/// Output sink hashing all bytes written to any underlying writer (file or stdout).
+pub(crate) struct HashingWriter<W: Write> {
+    inner: W,
+    hasher: Sha256,
+    written: u64,
+}
+
+impl<W: Write> HashingWriter<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+            written: 0,
+        }
+    }
+
+    pub(crate) fn finish_stream(mut self) -> io::Result<(W, u64, String)> {
+        self.inner.flush()?;
+        Ok((
+            self.inner,
+            self.written,
+            format!("{:x}", self.hasher.finalize()),
+        ))
+    }
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Output sink hashing all compressed bytes written to a single file.
 pub(crate) struct HashingFileWriter {
     file: File,

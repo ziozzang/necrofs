@@ -7,10 +7,7 @@ use super::{
     MAX_BLOCK_BYTES, MAX_TABLE_BYTES, MAX_VIRTUAL_BYTES, SECTOR, be32, be64, err_invalid,
     invalid_data, read_bounded, valid_pow2, vhd_checksum,
 };
-use crate::{
-    error::Result,
-    safety::platform::{Input, ReadOnlyInput},
-};
+use crate::{error::Result, safety::reader::Backing as Input};
 use std::{io, sync::Mutex};
 
 const COOKIE_FOOTER: &[u8] = b"conectix";

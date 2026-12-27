@@ -10,10 +10,7 @@ use super::{
 };
 use crate::{
     error::Result,
-    safety::{
-        platform::{Input, ReadOnlyInput},
-        reader::BlockReader,
-    },
+    safety::reader::{Backing as Input, BlockReader},
 };
 use flate2::read::ZlibDecoder;
 use std::{
@@ -378,6 +375,11 @@ pub(crate) fn open_sparse(file: &Input, raw_len: u64) -> Result<Vmdk> {
 
 /// Parse a small VMware text descriptor pointing to one safe sibling flat extent file.
 pub(crate) fn open_descriptor(path: &Path, file: &Input, raw_len: u64) -> Result<Vmdk> {
+    if file.is_remote() {
+        return Err(err_invalid(
+            "remote HTTP/HTTPS VMDK text descriptors with external flat extents are not supported (use monolithicSparse/streamOptimized VMDK)",
+        ));
+    }
     if raw_len > MAX_DESCRIPTOR_BYTES {
         return Err(err_invalid("VMDK descriptor exceeds safety bound"));
     }

@@ -503,6 +503,12 @@ pub(crate) fn put_file_direct(
     overwrite: bool,
 ) -> Result<FsWritePlan> {
     crate::part::refuse_readonly_container(source_path)?;
+    if crate::disk::remote::is_remote_url(source_path) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: fs write operations cannot modify remote HTTP/HTTPS source {}",
+            source_path.display()
+        )));
+    }
     let meta = fs::symlink_metadata(source_path)?;
     if meta.file_type().is_symlink() {
         return Err(Error::Output(format!(

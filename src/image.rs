@@ -107,9 +107,12 @@ pub(crate) struct CreateArgs {
     /// Output image format: raw (default), e01 (EWF v1), or aff4 (AFF4 v1.0 ZIP64).
     #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t = ImageFormat::Raw))]
     pub format: ImageFormat,
-    /// Destination path for the new image file (sidecar metadata written to <OUT>.json).
+    /// Destination path for the new image file, or `-` to stream raw/zst/gzip bytes to stdout.
     #[cfg_attr(feature = "cli", arg(long))]
     pub out: PathBuf,
+    /// Explicit path for sidecar JSON metadata (defaults to <OUT>.json; optional with --out -).
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
+    pub meta: Option<PathBuf>,
     /// Path for the bad-sector / checkpoint progress JSON map (defaults to <OUT>.map.json; raw only).
     #[cfg_attr(feature = "cli", arg(long))]
     pub map: Option<PathBuf>,
@@ -471,6 +474,39 @@ fn assert_separate_file(src: &Source, path: &Path) -> Result<()> {
 }
 
 fn create(opts: CreateArgs, output: Output) -> Result<()> {
+    let to_stdout = opts.out == Path::new("-");
+    if to_stdout {
+        if opts.format != ImageFormat::Raw {
+            return Err(Error::Usage(
+                "--out - streaming stdout imaging is supported only with --format raw".into(),
+            ));
+        }
+        if opts.split.is_some() {
+            return Err(Error::Usage(
+                "--split cannot be combined with --out -".into(),
+            ));
+        }
+        if opts.resume {
+            return Err(Error::Usage(
+                "--resume cannot be combined with --out -".into(),
+            ));
+        }
+        if opts.map.is_some() {
+            return Err(Error::Usage("--map cannot be combined with --out -".into()));
+        }
+        if opts.compression.is_some() {
+            return Err(Error::Usage(
+                "--compression is supported only with --format aff4".into(),
+            ));
+        }
+        if opts.json || output.agent {
+            return Err(Error::Usage(
+                "--json and --agent cannot be combined with --out - (stdout carries image bytes); pass --meta <PATH> for JSON metadata"
+                    .into(),
+            ));
+        }
+    }
+
     let (src, mut reader) = if opts.region.is_set() {
         opts.region.open(&opts.source)?
     } else {
@@ -478,28 +514,66 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
     };
     src.access()?;
 
-    let out_path = std::path::absolute(&opts.out)?;
-    let parent = out_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| Error::Output("missing output parent directory".into()))?;
-    if !parent.is_dir() {
-        return Err(Error::Output(format!(
-            "output parent directory {} does not exist",
-            parent.display()
-        )));
-    }
-    assert_separate_file(&src, &out_path)?;
-    let meta_path = sidecar_path(&out_path);
-    assert_separate_file(&src, &meta_path)?;
-    let explicit_map = opts.map.is_some();
-    let map_path = std::path::absolute(opts.map.unwrap_or_else(|| default_map_path(&out_path)))?;
-    assert_separate_file(&src, &map_path)?;
-    if out_path == meta_path || out_path == map_path || meta_path == map_path {
-        return Err(Error::Usage(
-            "--out, --map, and sidecar <OUT>.json must be distinct paths".into(),
-        ));
-    }
+    let (out_path, meta_path_opt, map_path_opt, explicit_map) = if to_stdout {
+        let meta_path = if let Some(ref mp) = opts.meta {
+            let abs = std::path::absolute(mp)?;
+            let parent = abs
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| Error::Output("missing --meta parent directory".into()))?;
+            if !parent.is_dir() {
+                return Err(Error::Output(format!(
+                    "--meta parent directory {} does not exist",
+                    parent.display()
+                )));
+            }
+            assert_separate_file(&src, &abs)?;
+            Some(abs)
+        } else {
+            None
+        };
+        (PathBuf::from("-"), meta_path, None, false)
+    } else {
+        let out_path = std::path::absolute(&opts.out)?;
+        let parent = out_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| Error::Output("missing output parent directory".into()))?;
+        if !parent.is_dir() {
+            return Err(Error::Output(format!(
+                "output parent directory {} does not exist",
+                parent.display()
+            )));
+        }
+        assert_separate_file(&src, &out_path)?;
+        let meta_path = if let Some(ref mp) = opts.meta {
+            let abs = std::path::absolute(mp)?;
+            let mp_parent = abs
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| Error::Output("missing --meta parent directory".into()))?;
+            if !mp_parent.is_dir() {
+                return Err(Error::Output(format!(
+                    "--meta parent directory {} does not exist",
+                    mp_parent.display()
+                )));
+            }
+            abs
+        } else {
+            sidecar_path(&out_path)
+        };
+        assert_separate_file(&src, &meta_path)?;
+        let explicit_map = opts.map.is_some();
+        let map_path =
+            std::path::absolute(opts.map.unwrap_or_else(|| default_map_path(&out_path)))?;
+        assert_separate_file(&src, &map_path)?;
+        if out_path == meta_path || out_path == map_path || meta_path == map_path {
+            return Err(Error::Usage(
+                "--out, --map, and sidecar JSON must be distinct paths".into(),
+            ));
+        }
+        (out_path, Some(meta_path), Some(map_path), explicit_map)
+    };
 
     let (byte_scope, table_kind, fs_name) = detect_byte_scope(&reader);
     let scope = if opts.region.is_set() {
@@ -537,6 +611,29 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         examiner: opts.examiner.clone(),
         description: opts.description.clone(),
     };
+
+    if to_stdout {
+        return create_to_stdout(
+            &src,
+            &mut reader,
+            meta_path_opt.as_deref(),
+            scope,
+            opts.region.partition,
+            opts.compress,
+            table_kind,
+            fs_name,
+            container_format,
+            smart_map,
+            warnings,
+        );
+    }
+
+    let meta_path = meta_path_opt.expect("non-stdout always has sidecar path");
+    let map_path = map_path_opt.expect("non-stdout always has map path");
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| Error::Output("missing output parent directory".into()))?;
 
     if opts.format != ImageFormat::Raw {
         if opts.resume {
@@ -1036,6 +1133,112 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn create_to_stdout(
+    src: &Source,
+    reader: &mut BlockReader,
+    meta_path: Option<&Path>,
+    scope: Scope,
+    partition: Option<u32>,
+    compress: CompressArg,
+    table_kind: TableKind,
+    fs_name: Option<String>,
+    container_format: Option<&str>,
+    smart_map: Option<crate::clone::DiskSmartMap>,
+    mut warnings: Vec<String>,
+) -> Result<()> {
+    use crate::forensics::archive::{HashingWriter, StreamEncoder};
+
+    let total = reader.length;
+    let source_offset = reader.base();
+    let mut raw_hasher = Sha256::new();
+    let mut bad_ranges: Vec<RecordedRange> = Vec::new();
+    let mut buf = vec![0u8; COPY_CHUNK];
+
+    let (compressed_size_bytes, compressed_sha256) = {
+        let stdout = io::stdout().lock();
+        let hashing = HashingWriter::new(stdout);
+        let mut encoder = StreamEncoder::new(hashing, compress.mode())?;
+        let mut pos = 0u64;
+        while pos < total {
+            let take = (total - pos).min(buf.len() as u64) as usize;
+            let before = reader.bad_ranges.len();
+            match &smart_map {
+                Some(m) => {
+                    crate::clone::read_smart_chunk(reader, &m.ranges, pos, &mut buf[..take])?
+                }
+                None => reader.read(pos, &mut buf[..take])?,
+            }
+            let slice = &buf[..take];
+            raw_hasher.update(slice);
+            encoder.write_all(slice)?;
+            let new_bad = reader
+                .bad_ranges
+                .get(before..)
+                .unwrap_or(&[])
+                .iter()
+                .map(RecordedRange::from);
+            merge_ranges(&mut bad_ranges, new_bad);
+            pos += take as u64;
+        }
+        let hashing = encoder.finish()?;
+        let (_stdout, written, stream_sha) = hashing.finish_stream()?;
+        (written, stream_sha)
+    };
+
+    let raw_sha256 = format!("{:x}", raw_hasher.finalize());
+    if !bad_ranges.is_empty() {
+        warnings.push("BAD_RANGES".to_owned());
+    }
+    let sidecar = SidecarMeta {
+        schema: 1,
+        scope,
+        source_kind: src.kind.to_owned(),
+        source_path: src.path.to_string_lossy().into_owned(),
+        partition,
+        source_offset,
+        size_bytes: total,
+        sha256: raw_sha256.clone(),
+        compression: Some(compress.as_str().to_owned()),
+        raw_sha256: Some(raw_sha256),
+        compressed_sha256: Some(compressed_sha256),
+        compressed_size_bytes: Some(compressed_size_bytes),
+        parts: Vec::new(),
+        table_kind: table_kind.name().to_owned(),
+        filesystem: fs_name,
+        container_format: container_format.map(str::to_owned),
+        format: Some("raw".to_owned()),
+        md5: None,
+        sha1: None,
+        urn: None,
+        segments: None,
+        case_number: None,
+        evidence_number: None,
+        examiner: None,
+        description: None,
+        used_only: smart_map.as_ref().map(|_| true),
+        logical_bytes: smart_map.as_ref().map(|m| m.logical_bytes),
+        allocated_bytes: smart_map.as_ref().map(|m| m.allocated_bytes),
+        skipped_free_bytes: smart_map.as_ref().map(|m| m.skipped_free_bytes),
+        savings_ratio: smart_map.as_ref().map(|m| m.savings_ratio),
+        partitions: smart_map
+            .as_ref()
+            .map_or_else(Vec::new, |m| m.partitions.clone()),
+        bad_ranges,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        resumed: false,
+        complete: true,
+    };
+    if let Some(path) = meta_path {
+        write_json_atomic(path, &sidecar)?;
+    } else {
+        let mut stderr = io::stderr().lock();
+        serde_json::to_writer(&mut stderr, &sidecar)?;
+        writeln!(stderr)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn create_streaming(
     src: &Source,
     reader: &mut BlockReader,
@@ -1333,6 +1536,12 @@ fn write(opts: WriteArgs, output: Output) -> Result<()> {
     .unwrap_or(Scope::WholeDisk);
 
     // Resolve and safety-check the destination target.
+    if crate::disk::remote::is_remote_url(&opts.target) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: image write --target {} is a remote HTTP/HTTPS URL; remote sources are strictly read-only",
+            opts.target.display()
+        )));
+    }
     let target_meta = fs::symlink_metadata(&opts.target)
         .map_err(|e| Error::Output(format!("target {} unavailable: {e}", opts.target.display())))?;
     if target_meta.file_type().is_symlink() {
@@ -1377,7 +1586,7 @@ fn write(opts: WriteArgs, output: Output) -> Result<()> {
     } else if is_block {
         os_device_scope(&target_src.path).unwrap_or(Scope::WholeDisk)
     } else {
-        let raw_tgt = BlockReader::open_raw(&target_src.path, &target_src.metadata)?;
+        let raw_tgt = BlockReader::open_raw(&target_src.path, target_src.local_metadata()?)?;
         detect_byte_scope(&raw_tgt).0.unwrap_or(image_scope)
     };
 
@@ -1647,9 +1856,9 @@ pub(crate) fn verify_target_identity(
     }
     if (actual.dev(), actual.ino(), actual.rdev())
         != (
-            expected.metadata.dev(),
-            expected.metadata.ino(),
-            expected.metadata.rdev(),
+            expected.local_metadata()?.dev(),
+            expected.local_metadata()?.ino(),
+            expected.local_metadata()?.rdev(),
         )
     {
         return Err(Error::Output(

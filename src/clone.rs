@@ -1761,6 +1761,12 @@ pub(crate) fn run(opts: CloneArgs, output: Output) -> Result<()> {
     warnings.extend(src.warnings());
 
     // Validate and resolve destination target.
+    if crate::disk::remote::is_remote_url(&opts.target) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: clone --target {} is a remote HTTP/HTTPS URL; remote sources are strictly read-only",
+            opts.target.display()
+        )));
+    }
     let target_meta = fs::symlink_metadata(&opts.target)
         .map_err(|e| Error::Output(format!("target {} unavailable: {e}", opts.target.display())))?;
     if target_meta.file_type().is_symlink() {
@@ -2479,7 +2485,7 @@ mod tests {
         let img = dir.path().join("rand.bin");
         fs::write(&img, vec![0xa5u8; 64 * 1024]).unwrap();
         let src = Source::resolve(&img).unwrap();
-        let reader = BlockReader::open_raw(&src.path, &src.metadata).unwrap();
+        let reader = BlockReader::open_raw(&src.path, src.local_metadata().unwrap()).unwrap();
         let m = allocated_ranges(&reader, 0, reader.length);
         assert!(!m.exact_bitmap);
         assert_eq!(m.allocated_bytes, reader.length);
@@ -2501,7 +2507,7 @@ mod tests {
         data[4096..8192].fill(0x42);
         fs::write(&img, &data).unwrap();
         let src = Source::resolve(&img).unwrap();
-        let mut reader = BlockReader::open_raw(&src.path, &src.metadata).unwrap();
+        let mut reader = BlockReader::open_raw(&src.path, src.local_metadata().unwrap()).unwrap();
         let ranges = vec![ByteRange {
             offset: 4096,
             length: 4096,

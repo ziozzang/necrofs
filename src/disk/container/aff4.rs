@@ -16,7 +16,7 @@ use super::{
 use crate::{
     disk::crc32,
     error::{Error, Result},
-    safety::{platform::Input, reader::BlockReader},
+    safety::reader::{Backing as Input, BlockReader},
 };
 use flate2::{
     Compression,

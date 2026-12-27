@@ -168,6 +168,8 @@ pub(crate) enum Cmd {
     Clone(crate::clone::CloneArgs),
     /// Compare two disk or container images read-only across live files, ransomware indicators, and optional byte blocks.
     Diff(crate::diff::DiffArgs),
+    /// Extract forensic OS artifacts (SQLite deleted rows, .lnk, .pf, .evtx, Registry, Zone.Identifier, com.apple.quarantine) strictly read-only.
+    Artifacts(crate::artifacts::ArtifactsArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -792,6 +794,14 @@ const HELP: &[ManualEntry] = &[
         "--before before.img --after after.img --json",
         "--before before.img --after after.qcow2 --blocks --block-size 4096 --json",
         "--before before.img --after after.img --partition 1"
+    ),
+    entry!(
+        "artifacts",
+        "Extracts forensic OS artifacts strictly read-only (0 bytes written; permitted in --agent mode) across all supported filesystems, virtual/forensic containers, and remote HTTP/HTTPS byte-range sources. Parses SQLite databases and sibling -wal files (recovering deleted rows with FREELIST, UNALLOCATED_CELL, and WAL_FRAME provenance), Windows .lnk shortcuts, Prefetch .pf (SCCA v17/23/26/30 and MAM header detection), Event Log .evtx, Registry hives (regf, Run/RunOnce, ComputerName, UserAssist), NTFS Zone.Identifier ADS, and macOS com.apple.quarantine xattrs across live and deleted files.",
+        "outputs",
+        "--source disk.img --json",
+        "--source disk.img --partition 1 --kind sqlite --json",
+        "--source http://127.0.0.1:8080/disk.img --partition 1 --kind all"
     ),
 ];
 

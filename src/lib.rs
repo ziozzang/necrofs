@@ -32,6 +32,7 @@
 
 mod agent;
 pub mod api;
+pub mod artifacts;
 mod catalog;
 pub mod check;
 mod cli;

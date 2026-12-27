@@ -472,3 +472,71 @@ pub(crate) fn read_attr(
     });
     Ok(found)
 }
+
+/// List all inline extended attributes matching `attr_name` across the HFS+ Attributes B-tree.
+pub(crate) fn list_inline_attrs(
+    media: &mut impl Media,
+    vh: &VolumeHeader,
+    extents_map: &ExtentsMap,
+    attr_name: &str,
+) -> Vec<(u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    if vh.attributes_file.is_empty() {
+        return out;
+    }
+    let (attr_extents, _) = extents_map.resolve(
+        L::CNID_ATTRIBUTES_FILE,
+        L::FORK_TYPE_DATA,
+        &vh.attributes_file,
+    );
+    if attr_extents.is_empty() {
+        return out;
+    }
+    let fork = ForkReader::new(attr_extents, vh.attributes_file.logical_size, vh.block_size);
+    let Ok(hdr) = btree::read_header(&fork, media, vh) else {
+        return out;
+    };
+    let _ = btree::walk_leaves(&fork, &hdr, media, vh, |rec| {
+        if out.len() >= 4096 {
+            return Ok(());
+        }
+        let Some(key_len) = be16(rec, 0).map(usize::from) else {
+            return Ok(());
+        };
+        let Some(data_off) = 2usize.checked_add(key_len) else {
+            return Ok(());
+        };
+        if key_len < 12 || data_off > rec.len() {
+            return Ok(());
+        }
+        let Some(fid) = be32(rec, 4) else {
+            return Ok(());
+        };
+        if be32(rec, 8) != Some(0) {
+            return Ok(());
+        }
+        let Some(nlen) = be16(rec, 12).map(usize::from) else {
+            return Ok(());
+        };
+        let Some(nend) = 14usize.checked_add(nlen.saturating_mul(2)) else {
+            return Ok(());
+        };
+        if nend > data_off {
+            return Ok(());
+        }
+        let (name, _) = btree::decode_utf16be(&rec[14..nend]);
+        if name != attr_name {
+            return Ok(());
+        }
+        let data = &rec[data_off..];
+        if be32(data, 0) == Some(L::ATTR_INLINE_DATA)
+            && let Some(size) = be32(data, 12).map(|v| v as usize)
+            && size <= 16 * 1024
+            && let Some(slice) = data.get(16..16usize.saturating_add(size))
+        {
+            out.push((fid, slice.to_vec()));
+        }
+        Ok(())
+    });
+    out
+}

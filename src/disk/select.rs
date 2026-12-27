@@ -208,8 +208,16 @@ impl Selection {
     /// the reader is narrowed to that part, so offsets found by looking at it are the
     /// offsets [`Selection::open`] takes for the same path.
     pub fn open_all(path: &Path) -> Result<(Source, BlockReader)> {
+        if super::remote::is_remote_url(path) {
+            let url = path
+                .to_str()
+                .ok_or_else(|| Error::Usage("remote URL must be valid UTF-8".into()))?;
+            let source = Source::resolve_remote(url);
+            let reader = BlockReader::open_remote(url)?;
+            return Ok((source, reader));
+        }
         let source = Source::resolve(path)?;
-        let mut reader = BlockReader::open(&source.path, &source.metadata)?;
+        let mut reader = BlockReader::open(&source.path, source.local_metadata()?)?;
         if let Some((start, len)) = source.implied_region() {
             reader.narrow(start, len)?;
         }
@@ -220,12 +228,20 @@ impl Selection {
     /// safety checks to the chosen region. Fails as `Source::resolve`,
     /// `BlockReader::open` and [`Selection::locate`] do.
     pub fn open(&self, path: &Path) -> Result<(Source, BlockReader)> {
+        if super::remote::is_remote_url(path) {
+            let (mut source, mut reader) = Self::open_all(path)?;
+            if let Some((start, len)) = self.locate(&reader)? {
+                source.select(start, len)?;
+                reader.narrow(start, len)?;
+            }
+            return Ok((source, reader));
+        }
         let raw_window = self.offset.is_some()
             && self.length.is_some()
             && !super::container::has_container_extension(path);
         let (mut source, mut reader) = if raw_window {
             let source = Source::resolve(path)?;
-            let mut reader = BlockReader::open_raw(&source.path, &source.metadata)?;
+            let mut reader = BlockReader::open_raw(&source.path, source.local_metadata()?)?;
             if let Some((start, len)) = source.implied_region() {
                 reader.narrow(start, len)?;
             }

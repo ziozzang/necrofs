@@ -63,7 +63,8 @@ pub(crate) fn regions(
         member_readers.push(mr);
     }
     let options = Options {
-        sector_size: (source.kind != "ImageFile").then_some(reader.sector_size()),
+        sector_size: (!matches!(source.kind, "ImageFile" | "RemoteHttp"))
+            .then_some(reader.sector_size()),
         search_bytes: if deep {
             u64::MAX
         } else {
@@ -77,11 +78,17 @@ pub(crate) fn regions(
         .iter()
         .find(|r| r.fs.readable())
         .map(|r| r.start);
+    // Avoid downloading a full 1 MiB prefix from remote HTTP/HTTPS sources unless comparing identities.
+    let content_hash = if reader.is_remote() && earlier.is_none() {
+        None
+    } else {
+        identity::content(&reader, first).ok()
+    };
     let disk = identity::describe(
         &source.path,
         reader.source_length(),
         reader.sector_size(),
-        identity::content(&reader, first).ok(),
+        content_hash,
     );
     let mut report = layout_report(&found);
     report["source"] = json!(source.path.to_string_lossy());

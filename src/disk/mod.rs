@@ -12,6 +12,7 @@
 
 pub(crate) mod container;
 pub(crate) mod probe;
+pub(crate) mod remote;
 pub(crate) mod report;
 mod search;
 mod select;

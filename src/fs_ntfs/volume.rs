@@ -1833,6 +1833,39 @@ impl Volume {
         Ok(Ok(format!("{:x}", hash.finalize())))
     }
 
+    /// Extract all `Zone.Identifier` NTFS Alternate Data Streams across live and deleted files.
+    pub(crate) fn extract_zone_identifiers(
+        &self,
+        media: &mut impl Media,
+    ) -> Vec<(String, bool, Vec<u8>)> {
+        const MAX_ZONE_BYTES: u64 = 64 * 1024;
+        let mut out = Vec::new();
+        for plan in &self.plans {
+            if !plan.stream_name.eq_ignore_ascii_case("Zone.Identifier") {
+                continue;
+            }
+            let Some(rec) = self.records.get(&plan.mft_rec) else {
+                continue;
+            };
+            let Some(stream) = rec
+                .data_streams()
+                .into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case("Zone.Identifier"))
+            else {
+                continue;
+            };
+            if stream.data_size > MAX_ZONE_BYTES || stream.encrypted || stream.compressed {
+                continue;
+            }
+            if let Ok(bytes) = read_plain_stream(media, &self.geometry, &stream, MAX_ZONE_BYTES)
+                && !bytes.is_empty()
+            {
+                out.push((plan.path.clone(), !plan.is_live, bytes));
+            }
+        }
+        out
+    }
+
     /// JSON metadata for `inspect` and agent reports.
     pub(crate) fn report(&self) -> serde_json::Value {
         serde_json::json!({
