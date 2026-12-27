@@ -480,6 +480,7 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
             members,
             http_headers,
             http_token_file,
+            overlay,
             ..
         } => output.report(&disk::report::regions(
             &source,
@@ -488,6 +489,7 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
             &members,
             &http_headers,
             http_token_file.as_deref(),
+            overlay.as_deref(),
         )?),
         Cmd::Devices {
             usb, watch: true, ..
@@ -550,6 +552,7 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
         Cmd::Report(args) => crate::report::run(args, output),
         Cmd::Serve(args) => crate::serve::run(args, output),
         Cmd::Boot(args) => crate::boot::run(args, output),
+        Cmd::Overlay(args) => crate::overlay::run(args, output),
     }
 }
 

@@ -260,7 +260,11 @@ fn count_artifacts(rep: &ArtifactsReport) -> usize {
         + rep.quarantine.len()
 }
 
-fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData> {
+fn gather_report_data(
+    source: &Path,
+    opts: &ReportOptions,
+    overlay: Option<&Path>,
+) -> Result<ReportData> {
     let rules = if opts.rules.is_empty() {
         None
     } else {
@@ -272,9 +276,14 @@ fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData>
         partition: opts.partition,
         offset: opts.offset,
         length: opts.length,
+        overlay: overlay.map(Path::to_path_buf),
         unlock: Default::default(),
         http_headers: Vec::new(),
         http_token_file: None,
+    };
+    let before_region = Selection {
+        overlay: None,
+        ..region.clone()
     };
     let (src, reader) = region.open(source)?;
     src.access()?;
@@ -285,7 +294,7 @@ fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData>
     drop(reader);
 
     if let Some(before_path) = opts.before.as_deref() {
-        let (b_src, _) = region.open(before_path)?;
+        let (b_src, _) = before_region.open(before_path)?;
         b_src.access()?;
         b_src.assert_not_on_source(&opts.out_path)?;
     }
@@ -296,11 +305,12 @@ fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData>
         container,
         rows: mut scanned_rows,
         warnings: scan_warnings,
-    } = api::scan_for_report(
+    } = api::scan_for_report_with_overlay(
         source,
         opts.partition,
         opts.offset,
         opts.length,
+        overlay,
         rules.as_ref(),
     )?;
     let mut rows = std::mem::take(&mut scanned_rows);
@@ -312,14 +322,7 @@ fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData>
     });
 
     let check = if opts.include_check {
-        let rep = api::check::check_image(
-            source,
-            &api::check::CheckOptions {
-                partition: opts.partition,
-                offset: opts.offset,
-                length: opts.length,
-            },
-        )?;
+        let rep = api::check::check_image_with_selection(source, &region)?;
         for w in &rep.warnings {
             push_unique_warning(&mut warnings, w.clone());
         }
@@ -329,16 +332,12 @@ fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData>
     };
 
     let diff = if let Some(before_path) = opts.before.as_deref() {
-        let rep = api::diff::diff_images(
+        let rep = api::diff::diff_images_with_selection(
             before_path,
             source,
-            &api::diff::DiffOptions {
-                partition: opts.partition,
-                offset: opts.offset,
-                length: opts.length,
-                blocks: false,
-                block_size: crate::diff::DEFAULT_BLOCK_SIZE,
-            },
+            &region,
+            false,
+            crate::diff::DEFAULT_BLOCK_SIZE,
         )?;
         for w in &rep.warnings {
             push_unique_warning(&mut warnings, w.clone());
@@ -349,15 +348,19 @@ fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData>
     };
 
     let artifacts = if opts.include_artifacts {
-        let rep = extract_artifacts(
-            source,
-            &ArtifactOptions {
-                partition: opts.partition,
-                offset: opts.offset,
-                length: opts.length,
-                kind: ArtifactKind::All,
-            },
-        )?;
+        let rep = if region.overlay.is_some() {
+            crate::artifacts::extract_artifacts_with_selection(source, &region, ArtifactKind::All)?
+        } else {
+            extract_artifacts(
+                source,
+                &ArtifactOptions {
+                    partition: opts.partition,
+                    offset: opts.offset,
+                    length: opts.length,
+                    kind: ArtifactKind::All,
+                },
+            )?
+        };
         for w in &rep.warnings {
             push_unique_warning(&mut warnings, w.clone());
         }
@@ -463,8 +466,16 @@ fn write_report_file(path: &Path, content: &str) -> Result<()> {
 
 /// Public library entry point generating an offline HTML or Markdown forensic report.
 pub fn generate_report(source: impl AsRef<Path>, opts: &ReportOptions) -> Result<ReportSummary> {
+    generate_report_with_overlay(source.as_ref(), opts, None)
+}
+
+fn generate_report_with_overlay(
+    source: &Path,
+    opts: &ReportOptions,
+    overlay: Option<&Path>,
+) -> Result<ReportSummary> {
     let format = ReportFormat::resolve(opts.format, &opts.out_path);
-    let data = gather_report_data(source.as_ref(), opts)?;
+    let data = gather_report_data(source, opts, overlay)?;
     let summary = summarize(&data, &opts.out_path, format);
     let rendered = match format {
         ReportFormat::Html => render_html(&data, &summary),
@@ -491,7 +502,8 @@ pub(crate) fn run(args: ReportArgs, output: crate::agent::Output) -> Result<()> 
         include_check: args.include_check,
         include_smart: args.include_smart,
     };
-    let summary = generate_report(&args.source, &opts)?;
+    let summary =
+        generate_report_with_overlay(&args.source, &opts, args.region.overlay.as_deref())?;
     if args.json || output.agent {
         return output.report(&summary);
     }

@@ -121,6 +121,9 @@ pub(crate) enum Cmd {
             )
         )]
         http_token_file: Option<PathBuf>,
+        /// Read through an NFOVL001 shadow repair overlay without modifying --source.
+        #[cfg_attr(feature = "cli", arg(long, value_name = "PATH", requires = "source"))]
+        overlay: Option<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -211,6 +214,8 @@ pub(crate) enum Cmd {
     Serve(crate::serve::ServeArgs),
     /// Inspect or safely repair UEFI/BIOS bootloaders, Windows BCD, Linux loader/fstab UUIDs, and MBR flags (dry-run by default).
     Boot(crate::boot::BootArgs),
+    /// Inspect, safely apply, or roll back NFOVL001 Copy-on-Write shadow repair overlays.
+    Overlay(crate::overlay::OverlayArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -880,6 +885,15 @@ const HELP: &[ManualEntry] = &[
         "check --source disk.img --json",
         "repair --source disk.img --dry-run",
         "repair --source disk.img --out-image repaired.img --json"
+    ),
+    entry!(
+        "overlay",
+        "Inspects, previews, safely commits, or rolls back NFOVL001 Copy-on-Write shadow repair overlays created with --shadow-overlay. `overlay inspect` is strictly read-only and verifies source size/identity (OVERLAY_SOURCE_MISMATCH, exit 20). `overlay apply` and `overlay rollback` default to --dry-run (0 bytes written), save a reversible .nfovlbak backup before writing, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse --agent writes (HUMAN_REQUIRED, exit 22), refuse mounted/system disks (exit 22), refuse read-only containers (READONLY_CONTAINER, exit 20), and write strictly to disk without notifying the OS kernel.",
+        "safety",
+        "inspect --source disk.img --overlay fix.ovl --json",
+        "apply --source disk.img --overlay fix.ovl --dry-run",
+        "apply --source disk.img --overlay fix.ovl --allow-write --i-understand-this-erases disk.img",
+        "rollback --source disk.img --backup fix.nfovlbak --allow-write --i-understand-this-erases disk.img"
     ),
 ];
 

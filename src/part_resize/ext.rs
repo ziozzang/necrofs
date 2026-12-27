@@ -7,9 +7,8 @@
 use super::types::ResizePlan;
 use crate::error::{Error, Result};
 use crate::fs_ext::{dirent, kernel_crc32c, layout::*};
+use crate::overlay::TargetFile;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 // Additional Ext2/Ext3/Ext4 on-disk offsets (relative to superblock / descriptor / inode).
@@ -134,7 +133,7 @@ fn crc16(mut crc: u16, data: &[u8]) -> u16 {
 
 /// Read/write wrapper restricted to a single partition region `[base, base + len)`.
 struct PartIo {
-    file: File,
+    file: TargetFile,
     base: u64,
     len: u64,
     writable: bool,
@@ -142,8 +141,8 @@ struct PartIo {
 
 impl PartIo {
     fn open_read(path: &Path, offset: u64, current_len: u64) -> Result<Self> {
-        let file = OpenOptions::new().read(true).open(path)?;
-        let total = file.metadata()?.len();
+        let file = TargetFile::open_ro(path)?;
+        let total = file.file_len()?;
         let end = offset
             .checked_add(current_len)
             .ok_or_else(|| Error::Invalid("partition range overflows u64".into()))?;
@@ -161,7 +160,7 @@ impl PartIo {
     }
 
     fn open_write(path: &Path, offset: u64, span_len: u64) -> Result<Self> {
-        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let file = TargetFile::open_rw(path)?;
         let _end = offset
             .checked_add(span_len)
             .ok_or_else(|| Error::Invalid("target partition range overflows u64".into()))?;
@@ -180,8 +179,7 @@ impl PartIo {
         if end > self.len {
             return Err(Error::Invalid("read beyond partition boundary".into()));
         }
-        self.file.seek(SeekFrom::Start(self.base + rel_off))?;
-        self.file.read_exact(buf)?;
+        self.file.read_exact_at(buf, self.base + rel_off)?;
         Ok(())
     }
 
@@ -195,8 +193,7 @@ impl PartIo {
         if end > self.len {
             return Err(Error::Invalid("write beyond partition boundary".into()));
         }
-        self.file.seek(SeekFrom::Start(self.base + rel_off))?;
-        self.file.write_all(buf)?;
+        self.file.write_all_at(buf, self.base + rel_off)?;
         Ok(())
     }
 
@@ -221,15 +218,14 @@ impl PartIo {
             .base
             .checked_add(target_len)
             .ok_or_else(|| Error::Invalid("target end offset overflows u64".into()))?;
-        if self.file.metadata()?.len() < required {
+        if self.file.file_len()? < required {
             self.file.set_len(required)?;
         }
         Ok(())
     }
 
-    fn sync_all(&self) -> Result<()> {
-        self.file.sync_all()?;
-        Ok(())
+    fn sync_all(&mut self) -> Result<()> {
+        self.file.sync_all()
     }
 }
 

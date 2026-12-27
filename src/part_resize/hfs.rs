@@ -17,11 +17,10 @@ use crate::{
         },
         layout::hfs as L,
     },
+    overlay::TargetFile,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -83,7 +82,7 @@ fn put_be64(b: &mut [u8], at: usize, v: u64) {
 }
 
 struct SliceReader<'a> {
-    file: &'a mut File,
+    file: &'a mut TargetFile,
     base: u64,
     len: u64,
 }
@@ -107,8 +106,7 @@ impl Media for SliceReader<'_> {
             .base
             .checked_add(at)
             .ok_or_else(|| invalid("HFS+ partition offset overflow"))?;
-        self.file.seek(SeekFrom::Start(abs))?;
-        self.file.read_exact(out)?;
+        self.file.read_exact_at(out, abs)?;
         Ok(())
     }
 
@@ -117,17 +115,14 @@ impl Media for SliceReader<'_> {
     }
 }
 
-fn read_exact_at(file: &mut File, at: u64, len: usize) -> Result<Vec<u8>> {
+fn read_exact_at(file: &mut TargetFile, at: u64, len: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
-    file.seek(SeekFrom::Start(at))?;
-    file.read_exact(&mut buf)?;
+    file.read_exact_at(&mut buf, at)?;
     Ok(buf)
 }
 
-fn write_all_at(file: &mut File, at: u64, data: &[u8]) -> Result<()> {
-    file.seek(SeekFrom::Start(at))?;
-    file.write_all(data)?;
-    Ok(())
+fn write_all_at(file: &mut TargetFile, at: u64, data: &[u8]) -> Result<()> {
+    file.write_all_at(data, at)
 }
 
 /// MSB-first HFS+ Allocation File bitmap helpers (bit 7 of byte 0 = block 0).
@@ -364,7 +359,7 @@ fn check_system_fork_in_tail(name: &str, extents: &[(u32, u32)], limit: u32) -> 
 
 /// Write a contiguous slice of bytes across a fork's physical extent list.
 fn write_fork_bytes(
-    file: &mut File,
+    file: &mut TargetFile,
     offset: u64,
     block_size: u64,
     extents: &[(u32, u32)],
@@ -392,7 +387,7 @@ fn write_fork_bytes(
 
 /// Write a single B-tree node back to its physical block(s) inside the fork.
 fn write_btree_node(
-    file: &mut File,
+    file: &mut TargetFile,
     offset: u64,
     block_size: u64,
     fork: &ForkReader,
@@ -717,8 +712,8 @@ struct PreparedHfs {
 }
 
 fn prepare_hfs(path: &Path, offset: u64, current_len: u64, target_len: u64) -> Result<PreparedHfs> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
+    let mut file = TargetFile::open_ro(path)?;
+    let file_len = file.file_len()?;
     let part_end = offset
         .checked_add(current_len)
         .ok_or_else(|| invalid("HFS+ partition offset + current_len overflow"))?;
@@ -1395,14 +1390,14 @@ pub(crate) fn apply_hfs(
         return Ok(prep.plan);
     }
 
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    let meta = file.metadata()?;
-    let file_len = meta.len();
+    let mut file = TargetFile::open_rw(path)?;
+    let is_regular = file.is_regular_file()?;
+    let file_len = file.file_len()?;
     let target_end = offset
         .checked_add(prep.target_len)
         .ok_or_else(|| invalid("HFS+ target end offset overflow"))?;
     if prep.plan.direction == "grow" && file_len < target_end {
-        if meta.is_file() && (offset == 0 || file_len == offset.saturating_add(current_len)) {
+        if is_regular && (offset == 0 || file_len == offset.saturating_add(current_len)) {
             file.set_len(target_end)?;
         } else {
             return Err(invalid(format!(
@@ -1429,10 +1424,8 @@ pub(crate) fn apply_hfs(
                     .checked_add(u64::from(dst_blk).saturating_mul(bs))
                     .and_then(|b| b.checked_add(done))
                     .ok_or_else(|| invalid("HFS+ copy dst offset overflow"))?;
-                file.seek(SeekFrom::Start(src_off))?;
-                file.read_exact(&mut buf[..take])?;
-                file.seek(SeekFrom::Start(dst_off))?;
-                file.write_all(&buf[..take])?;
+                file.read_exact_at(&mut buf[..take], src_off)?;
+                file.write_all_at(&buf[..take], dst_off)?;
                 done += take as u64;
             }
         }

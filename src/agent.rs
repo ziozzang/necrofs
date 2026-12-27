@@ -135,6 +135,10 @@ impl Output {
                 "safety",
                 "boot check is strictly read-only. boot repair defaults to --dry-run, saves a .nfpart backup before in-place writes, writes strictly to disk (kernel_notified: false), and refuses unsafe or ambiguous edits.",
             ),
+            "overlay" => (
+                "safety",
+                "Preview repaired files through --overlay before committing with overlay apply --allow-write --i-understand-this-erases <EXACT_SOURCE>. Keep the .nfovlbak rollback backup until verified.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.

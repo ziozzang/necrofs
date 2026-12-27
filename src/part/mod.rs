@@ -1534,6 +1534,63 @@ impl PartPlan {
             notice: DISK_ONLY_NOTICE_EN.into(),
         })
     }
+
+    /// Execute strict shrink -> table -> grow -> format ordering inside a disposable `NFOVL001`
+    /// shadow overlay while keeping `--source` strictly `O_RDONLY` (0 bytes written to source).
+    pub(crate) fn apply_shadow_overlay(
+        &self,
+        overlay_path: &Path,
+        operation: &str,
+    ) -> Result<(crate::overlay::OverlayWriteStats, usize)> {
+        let table_changed = self.has_table_change();
+        let writes = if table_changed {
+            self.planned_writes()?
+        } else {
+            Vec::new()
+        };
+        validate_sector_writes(&writes, self.disk_size)?;
+        let src = Source::resolve(&self.source_path)?;
+        let abs_out = crate::overlay::guard_overlay_output(&src, overlay_path)?;
+
+        let writer = std::rc::Rc::new(std::cell::RefCell::new(
+            crate::overlay::OverlayWriter::open_source(&src.path, operation)?,
+        ));
+        crate::overlay::with_active_overlay(writer.clone(), || {
+            for r in self
+                .pending_resizes
+                .iter()
+                .filter(|r| r.plan.direction == "shrink")
+            {
+                crate::part_resize::apply_resize(&src.path, r.offset, r.current_len, r.target_len)?;
+            }
+            {
+                let mut ov = writer.borrow_mut();
+                for w in &writes {
+                    ov.write_at(w.offset, &w.bytes)?;
+                }
+            }
+            for r in self
+                .pending_resizes
+                .iter()
+                .filter(|r| r.plan.direction == "grow")
+            {
+                crate::part_resize::apply_resize(&src.path, r.offset, r.current_len, r.target_len)?;
+            }
+            for f in &self.pending_formats {
+                crate::part_format::format_slice(
+                    &src.path,
+                    f.offset,
+                    f.len_bytes,
+                    f.fs,
+                    self.sector_size,
+                    f.label.as_deref(),
+                )?;
+            }
+            Ok(())
+        })?;
+        let stats = writer.borrow().finish(&abs_out)?;
+        Ok((stats, writes.len()))
+    }
 }
 
 fn validate_sector_writes(writes: &[SectorWrite], disk_size: u64) -> Result<()> {
@@ -1907,6 +1964,9 @@ pub(crate) struct CommonWriteArgs {
     /// Preview exact before/after table and sectors without writing any bytes (default).
     #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
+    /// Keep --source strictly O_RDONLY and write all changes into a disposable NFOVL001 shadow overlay file.
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
+    pub shadow_overlay: Option<PathBuf>,
     /// Human mode only: authorize writing partition table sectors to disk. Requires --i-understand-this-erases.
     #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub allow_write: bool,
@@ -2353,13 +2413,22 @@ fn cmd_resize(a: ResizeArgs, output: Output) -> Result<()> {
     if output.agent && (a.write.allow_write || a.write.i_understand_this_erases.is_some()) {
         return Err(Error::AgentOverride);
     }
+    if a.write.shadow_overlay.is_some()
+        && (a.out_image.is_some()
+            || a.write.allow_write
+            || a.write.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --shadow-overlay with --out-image or in-place write flags (--allow-write / --i-understand-this-erases)".into(),
+        ));
+    }
     if a.out_image.is_some() && (a.write.allow_write || a.write.i_understand_this_erases.is_some())
     {
         return Err(Error::Usage(
             "cannot combine --out-image with in-place write flags (--allow-write / --i-understand-this-erases)".into(),
         ));
     }
-    let do_in_place = if a.out_image.is_some() {
+    let do_in_place = if a.out_image.is_some() || a.write.shadow_overlay.is_some() {
         false
     } else {
         resolve_write_mode(
@@ -2418,13 +2487,22 @@ fn cmd_format(a: FormatArgs, output: Output) -> Result<()> {
     if output.agent && (a.write.allow_write || a.write.i_understand_this_erases.is_some()) {
         return Err(Error::AgentOverride);
     }
+    if a.write.shadow_overlay.is_some()
+        && (a.out_image.is_some()
+            || a.write.allow_write
+            || a.write.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --shadow-overlay with --out-image or in-place write flags (--allow-write / --i-understand-this-erases)".into(),
+        ));
+    }
     if a.out_image.is_some() && (a.write.allow_write || a.write.i_understand_this_erases.is_some())
     {
         return Err(Error::Usage(
             "cannot combine --out-image with in-place write flags (--allow-write / --i-understand-this-erases)".into(),
         ));
     }
-    let do_in_place = if a.out_image.is_some() {
+    let do_in_place = if a.out_image.is_some() || a.write.shadow_overlay.is_some() {
         false
     } else {
         resolve_write_mode(
@@ -2476,7 +2554,11 @@ fn cmd_format(a: FormatArgs, output: Output) -> Result<()> {
         return Ok(());
     }
 
-    if !do_in_place && !a.write.json && !output.agent {
+    if !do_in_place
+        && (a.write.shadow_overlay.is_none() || a.write.dry_run)
+        && !a.write.json
+        && !output.agent
+    {
         let mut out = io::stdout().lock();
         let fp = &pending.plan;
         writeln!(
@@ -2683,6 +2765,67 @@ fn finish_plan(
     output: Output,
     extra: Option<serde_json::Value>,
 ) -> Result<()> {
+    if write.shadow_overlay.is_some()
+        && (write.allow_write || write.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --shadow-overlay with in-place write flags (--allow-write / --i-understand-this-erases)".into(),
+        ));
+    }
+    if let Some(ref ov_path) = write.shadow_overlay
+        && !write.dry_run
+    {
+        let op_name = plan
+            .ops
+            .last()
+            .map(|o| format!("part_{:?}", o.kind).to_ascii_lowercase())
+            .unwrap_or_else(|| "part_edit".into());
+        let (stats, sectors_written) = plan.apply_shadow_overlay(ov_path, &op_name)?;
+        let mut report = serde_json::json!({
+            "mode": "shadow_overlay",
+            "written": false,
+            "source_modified": false,
+            "shadow_overlay": stats.path,
+            "bytes_written": 0u64,
+            "bytes_written_to_source": 0u64,
+            "bytes_written_to_overlay": stats.file_bytes,
+            "total_changed_bytes": stats.total_changed_bytes,
+            "overlay_ranges": stats.range_count,
+            "overlay_sha256": stats.overlay_sha256,
+            "sectors_written": sectors_written,
+            "source": plan.source_path.to_string_lossy(),
+            "operations": plan.ops,
+            "before": serialize_table(&plan.before, None),
+            "after": serialize_table(&plan.after, None),
+            "kernel_notified": false,
+            "notice": "Changes recorded in shadow overlay only; --source was not modified and the OS kernel was not notified.",
+            "warnings": plan.warnings,
+        });
+        if let Some(extra_obj) = extra.and_then(|v| v.as_object().cloned())
+            && let Some(map) = report.as_object_mut()
+        {
+            for (k, v) in extra_obj {
+                map.insert(k, v);
+            }
+        }
+        if write.json || output.agent {
+            return output.report(&report);
+        }
+        let mut out = io::stdout().lock();
+        for op in &plan.ops {
+            writeln!(out, "Staged (shadow overlay): {}", op.summary)?;
+        }
+        writeln!(
+            out,
+            "Shadow overlay written to: {} (source_modified=false, bytes_written_to_source=0, bytes_written_to_overlay={}, kernel_notified=false)",
+            stats.path, stats.file_bytes
+        )?;
+        for warn in &plan.warnings {
+            writeln!(out, "Warning: {warn}")?;
+        }
+        return Ok(());
+    }
+
     let planned_writes = plan.planned_writes()?;
     let write_descs: Vec<serde_json::Value> = planned_writes
         .iter()

@@ -33,6 +33,7 @@ Commands:
   report       Generate a self-contained offline HTML or Markdown forensic case report (strictly read-only)
   serve        Serve a disk, partition, raw image, or container strictly read-only over HTTP/1.1 byte ranges
   boot         Inspect or safely repair UEFI/BIOS bootloaders, Windows BCD, Linux loader/fstab UUIDs, and MBR flags (dry-run by default)
+  overlay      Inspect, safely apply, or roll back NFOVL001 Copy-on-Write shadow repair overlays
   help         Print this message or the help of the given subcommand(s)
 
 Options:

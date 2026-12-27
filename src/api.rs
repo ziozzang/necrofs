@@ -250,6 +250,7 @@ fn make_selection(
         partition,
         offset,
         length,
+        overlay: None,
         unlock: Default::default(),
         http_headers: Vec::new(),
         http_token_file: None,
@@ -555,14 +556,17 @@ pub(crate) struct ReportScanData {
     pub warnings: Vec<String>,
 }
 
-/// Collect candidates for `necrofs report` strictly read-only, optionally applying YARA-lite rules.
-pub(crate) fn scan_for_report(
+/// Collect candidates for `necrofs report` strictly read-only with an optional `NFOVL001` overlay.
+pub(crate) fn scan_for_report_with_overlay(
     source_path: &Path,
     partition: Option<u32>,
     offset: Option<u64>,
     length: Option<u64>,
+    overlay: Option<&Path>,
     rules: Option<&crate::forensics::yara::RuleSet>,
 ) -> Result<ReportScanData> {
+    let mut region = make_selection(partition, offset, length);
+    region.overlay = overlay.map(Path::to_path_buf);
     let mut collected = collect_candidates(
         source_path,
         &CollectRequest {
@@ -573,13 +577,12 @@ pub(crate) fn scan_for_report(
             quick: false,
             catalog: None,
             filters: &[],
-            selection: None,
+            selection: Some(&region),
         },
     )?;
     if let Some(ruleset) = rules
         && !collected.rows.is_empty()
     {
-        let region = make_selection(partition, offset, length);
         let (src, mut reader) = region.open(source_path)?;
         src.access()?;
         let progress = silent_progress();
@@ -1280,11 +1283,19 @@ pub mod check {
     /// Check partition-table or filesystem integrity strictly read-only (0 bytes written).
     pub fn check_image(path: impl AsRef<Path>, opts: &CheckOptions) -> Result<CheckReport> {
         let region = make_selection(opts.partition, opts.offset, opts.length);
-        let whole_disk = opts.partition.is_none() && opts.offset.is_none() && opts.length.is_none();
-        let (src, mut reader) = if whole_disk {
-            crate::disk::Selection::open_all(path.as_ref())?
+        check_image_with_selection(path.as_ref(), &region)
+    }
+
+    /// Internal variant preserving `--overlay` (and unlock/HTTP options) from [`crate::disk::Selection`].
+    pub(crate) fn check_image_with_selection(
+        path: &Path,
+        region: &crate::disk::Selection,
+    ) -> Result<CheckReport> {
+        let whole_disk = !region.has_region();
+        let (src, mut reader) = if region.is_set() {
+            region.open(path)?
         } else {
-            region.open(path.as_ref())?
+            crate::disk::Selection::open_all(path)?
         };
         src.access()?;
         let outcome = crate::check::check_reader(&mut reader, whole_disk);
@@ -1871,13 +1882,17 @@ pub mod diff {
             return Err(Error::Usage("block_size must be greater than 0".into()));
         }
 
+        let before_region = crate::disk::Selection {
+            overlay: None,
+            ..region.clone()
+        };
         let before_col = collect_candidates(
             before_path,
             &CollectRequest {
-                partition: region.partition,
-                offset: region.offset,
-                length: region.length,
-                selection: Some(region),
+                partition: before_region.partition,
+                offset: before_region.offset,
+                length: before_region.length,
+                selection: Some(&before_region),
                 only: &[],
                 quick: true,
                 catalog: None,
@@ -1930,7 +1945,7 @@ pub mod diff {
         }
 
         let block_diff = if blocks {
-            let (b_src, mut b_reader) = region.open(before_path)?;
+            let (b_src, mut b_reader) = before_region.open(before_path)?;
             b_src.access()?;
             let (a_src, mut a_reader) = region.open(after_path)?;
             a_src.access()?;
@@ -2010,4 +2025,42 @@ pub mod boot {
         BootIssue, BootPartitionInfo, BootRepairAction, BootRepairOutcome, BootRepairPlan,
         BootReport, BootSeverity, BootloaderEntry, check_boot, plan_boot_repair,
     };
+}
+
+/// Copy-on-Write shadow repair overlay inspection, safe commit, and rollback (`NFOVL001`).
+pub mod overlay {
+    use crate::error::Result;
+    pub use crate::overlay::{
+        OverlayApplyOptions, OverlayApplyReport, OverlayInspectReport, OverlayRangeReport,
+    };
+    use std::path::Path;
+
+    /// Inspect an `NFOVL001` overlay file against `source_path` strictly read-only.
+    ///
+    /// Returns `OVERLAY_SOURCE_MISMATCH` (exit code 20) if the source size or identity
+    /// fingerprint does not match the overlay base metadata.
+    pub fn inspect_overlay(
+        source_path: impl AsRef<Path>,
+        overlay_path: impl AsRef<Path>,
+    ) -> Result<OverlayInspectReport> {
+        crate::overlay::inspect_overlay(source_path.as_ref(), overlay_path.as_ref())
+    }
+
+    /// Preview (default dry-run) or safely commit a verified `NFOVL001` overlay onto `source_path`.
+    pub fn apply_overlay(
+        source_path: impl AsRef<Path>,
+        overlay_path: impl AsRef<Path>,
+        opts: &OverlayApplyOptions,
+    ) -> Result<OverlayApplyReport> {
+        crate::overlay::apply_overlay(source_path.as_ref(), overlay_path.as_ref(), opts)
+    }
+
+    /// Preview (default dry-run) or revert original pre-patch bytes from a `.nfovlbak` rollback backup.
+    pub fn rollback_overlay(
+        source_path: impl AsRef<Path>,
+        backup_path: impl AsRef<Path>,
+        opts: &OverlayApplyOptions,
+    ) -> Result<OverlayApplyReport> {
+        crate::overlay::rollback_overlay(source_path.as_ref(), backup_path.as_ref(), opts)
+    }
 }

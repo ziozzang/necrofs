@@ -191,6 +191,7 @@ pub fn extract_artifacts(
         partition: opts.partition,
         offset: opts.offset,
         length: opts.length,
+        overlay: None,
         unlock: Default::default(),
         http_headers: Vec::new(),
         http_token_file: None,
