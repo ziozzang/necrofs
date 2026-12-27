@@ -945,7 +945,9 @@ fn human_bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::{Compression, write::DeflateEncoder, write::GzEncoder};
+    #[cfg(unix)]
+    use flate2::write::GzEncoder;
+    use flate2::{Compression, write::DeflateEncoder};
     use std::cmp::Ordering;
     use std::ffi::OsString;
     use std::net::TcpListener;
