@@ -219,6 +219,8 @@ pub(crate) enum Cmd {
     Boot(crate::boot::BootArgs),
     /// Inspect, safely apply, or roll back NFOVL001 Copy-on-Write shadow repair overlays.
     Overlay(crate::overlay::OverlayArgs),
+    /// Inspect or safely edit volume labels, UUIDs/serials, GPT/MBR IDs, and dirty flags (dry-run by default).
+    Meta(crate::meta::MetaArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -898,6 +900,15 @@ const HELP: &[ManualEntry] = &[
         "apply --source disk.img --overlay fix.ovl --dry-run",
         "apply --source disk.img --overlay fix.ovl --allow-write --i-understand-this-erases disk.img",
         "rollback --source disk.img --backup fix.nfovlbak --allow-write --i-understand-this-erases disk.img"
+    ),
+    entry!(
+        "meta",
+        "Inspects or safely edits volume labels, UUIDs/serials, GPT disk/partition GUIDs and names, MBR disk signatures, and dirty flags across Ext2/3/4, FAT16/32, exFAT, NTFS, HFS+/HFSX, XFS v4/v5, and GPT/MBR. `meta show` is strictly read-only (allowed in --agent mode; supports --overlay). `meta set` defaults to --dry-run (0 bytes written), supports --shadow-overlay (allowed in --agent mode) and --out-image (keeps --source O_RDONLY). In-place writes require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, save a reversible .nfovlbak backup (unless --no-backup), refuse --agent writes (HUMAN_REQUIRED, exit 22), refuse mounted/system disks (exit 22), refuse read-only containers (READONLY_CONTAINER, exit 20), maintain exact checksums and backup copies, and write strictly to disk without notifying the OS kernel (kernel_notified: false).",
+        "safety",
+        "show --source disk.img --partition 1 --json",
+        "set --source disk.img --partition 1 --label DATA --uuid random --dry-run",
+        "set --source disk.img --partition 1 --label DATA --shadow-overlay meta.ovl",
+        "set --source disk.img --partition 1 --label DATA --allow-write --i-understand-this-erases disk.img"
     ),
 ];
 

@@ -1546,6 +1546,39 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier (origem da web)",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    ("Edit volume metadata", "Editar metadados do volume"),
+    ("Cannot read metadata", "Não é possível ler os metadados"),
+    ("Volume metadata", "Metadados do volume"),
+    (
+        "Metadata changes are written to disk only. The OS kernel is not notified.",
+        "As alterações são gravadas apenas no disco. O kernel não é notificado.",
+    ),
+    ("Label", "Rótulo"),
+    ("UUID / Serial", "UUID / Serial"),
+    ("GPT Partition Name", "Nome da partição GPT"),
+    ("Dirty flag", "Sinalizador sujo"),
+    ("Clear dirty flag", "Limpar sinalizador sujo"),
+    ("Preview (dry-run)", "Prévia (simulação)"),
+    ("Confirm metadata edit", "Confirmar edição de metadados"),
+    (
+        "Type the exact filename to write metadata to disk only:",
+        "Digite o nome exato do arquivo para gravar apenas no disco:",
+    ),
+    ("Filename", "Nome do arquivo"),
+    (
+        "Metadata preview (0 bytes written)",
+        "Prévia de metadados (0 bytes gravados)",
+    ),
+    (
+        "Metadata updated on disk only",
+        "Metadados atualizados apenas no disco",
+    ),
+    (
+        "Filename did not match; metadata was not modified.",
+        "O nome não coincidiu; metadados não alterados.",
+    ),
+    ("No metadata fields changed.", "Nenhum campo alterado."),
+    ("Metadata edit failed", "Falha ao editar metadados"),
 ];
 
 const HELP: &str = "\

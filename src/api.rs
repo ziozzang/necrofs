@@ -2064,3 +2064,38 @@ pub mod overlay {
         crate::overlay::rollback_overlay(source_path.as_ref(), backup_path.as_ref(), opts)
     }
 }
+
+/// Mount-free volume and partition metadata inspection and safe disk-only editing.
+pub mod meta {
+    use crate::error::Result;
+    pub use crate::meta::{
+        MetaByteRange, MetaChange, MetaEditOptions, MetaEditOutcome, MetaRegion, MetaReport,
+        PartitionMeta,
+    };
+    use std::path::Path;
+
+    /// Inspect filesystem label, UUID/serial, dirty flag, and GPT/MBR identifiers read-only.
+    pub fn inspect_metadata(
+        source_path: impl AsRef<Path>,
+        partition: Option<u32>,
+        offset: Option<u64>,
+        length: Option<u64>,
+        overlay_path: Option<&Path>,
+    ) -> Result<MetaReport> {
+        crate::meta::inspect_metadata(
+            source_path.as_ref(),
+            partition,
+            offset,
+            length,
+            overlay_path,
+        )
+    }
+
+    /// Preview (default dry-run) or safely apply metadata edits on `source_path`.
+    pub fn edit_metadata(
+        source_path: impl AsRef<Path>,
+        opts: &MetaEditOptions,
+    ) -> Result<MetaEditOutcome> {
+        crate::meta::edit_metadata(source_path.as_ref(), opts)
+    }
+}

@@ -187,6 +187,10 @@ pub(super) enum FormId {
     Unlock,
     /// Prompt for the "before" image path when diffing against the selected target.
     Diff,
+    /// Edit volume label, UUID/serial, GPT partition name, and dirty flag.
+    MetaEdit,
+    /// Typed filename confirmation before writing metadata changes to disk.
+    MetaConfirm,
 }
 
 #[derive(Debug, PartialEq, Eq)]

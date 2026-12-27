@@ -1403,23 +1403,22 @@ fn dialog(app: &mut App, s: &mut Screen, i: usize, top: bool) {
                 .iter()
                 .map(|(label, _)| text::width(l.t(label)) + 4)
                 .sum::<usize>();
-            let r = Rect::new(
-                x.min(s.w.saturating_sub(width + 2)),
-                1,
-                width,
-                entries.len() + 2,
-            );
+            let max_visible = s.h.saturating_sub(4).max(1);
+            let visible = entries.len().min(max_visible);
+            let scroll = row.saturating_add(1).saturating_sub(visible);
+            let r = Rect::new(x.min(s.w.saturating_sub(width + 2)), 1, width, visible + 2);
             form::shadowed(s, r, t.menu(), t);
-            for (n, e) in entries.iter().enumerate() {
+            for (v, n) in (scroll..(scroll + visible)).enumerate() {
+                let e = &entries[n];
                 let style = if n == row { t.menu_open() } else { t.menu() };
                 let line = format!(
                     " {}{} ",
                     text::left(label(e), width - 8),
                     text::right(e.2, 4)
                 );
-                s.field(r.x + 1, r.y + 1 + n, width - 2, &line, style);
+                s.field(r.x + 1, r.y + 1 + v, width - 2, &line, style);
                 app.hits
-                    .push((Rect::new(r.x + 1, r.y + 1 + n, width - 2, 1), Hit::Entry(n)));
+                    .push((Rect::new(r.x + 1, r.y + 1 + v, width - 2, 1), Hit::Entry(n)));
             }
         }
     }
