@@ -61,6 +61,10 @@ enum PartModal {
         form: Form,
         number: u32,
     },
+    Format {
+        form: Form,
+        number: u32,
+    },
     Recover {
         form: Form,
         candidates: Vec<RecoveredFs>,
@@ -85,6 +89,7 @@ impl PartModal {
             | Self::Edit { form: f, .. }
             | Self::Grow { form: f, .. }
             | Self::Resize { form: f, .. }
+            | Self::Format { form: f, .. }
             | Self::Recover { form: f, .. }
             | Self::ConfirmWrite { form: f, .. }
             | Self::Result { form: f, .. }
@@ -99,6 +104,7 @@ impl PartModal {
             | Self::Edit { form: f, .. }
             | Self::Grow { form: f, .. }
             | Self::Resize { form: f, .. }
+            | Self::Format { form: f, .. }
             | Self::Recover { form: f, .. }
             | Self::ConfirmWrite { form: f, .. }
             | Self::Result { form: f, .. }
@@ -124,6 +130,7 @@ fn badge_text(kind: DiffKind, l: Lang) -> &'static str {
         DiffKind::Edit => l.t("~ EDIT"),
         DiffKind::Grow => l.t("^ GROW"),
         DiffKind::Resize => l.t("↔ RESIZE"),
+        DiffKind::Format => l.t("! FORMAT"),
         DiffKind::InitGpt => l.t("! INIT GPT"),
         DiffKind::InitMbr => l.t("! INIT MBR"),
         DiffKind::Repair => l.t("↺ REPAIR"),
@@ -279,6 +286,7 @@ impl PartEditor {
             KeyCode::Char('e') => self.open_edit(l),
             KeyCode::Char('g') => self.open_grow(l),
             KeyCode::Char('s') => self.open_resize(l),
+            KeyCode::Char('f') => self.open_format(l),
             KeyCode::Char('r') => self.open_recover(l),
             KeyCode::Char('u') => {
                 if self.plan.undo() {
@@ -635,6 +643,76 @@ impl PartEditor {
         });
     }
 
+    fn open_format(&mut self, l: Lang) {
+        let Some(PartRow::Entry {
+            entry,
+            deleted: false,
+            ..
+        }) = self.selected_row()
+        else {
+            self.message = Some(l.t("Select an active partition row to format.").to_owned());
+            return;
+        };
+        let len_bytes = entry.len_bytes(self.plan.sector_size);
+        let mut form = Form::new(
+            FormId::Part,
+            l.t("Format partition"),
+            vec![
+                Field::Strong(
+                    l.t("Formatting erases all data inside this partition (staged until write).")
+                        .into(),
+                ),
+                Field::Note(format!(
+                    "{}: #{} ({})",
+                    l.t("Partition"),
+                    entry.number,
+                    short(len_bytes)
+                )),
+                Field::Gap,
+                Field::Choice {
+                    label: "FAT32".into(),
+                    note: String::new(),
+                    on: true,
+                },
+                Field::Choice {
+                    label: "exFAT".into(),
+                    note: String::new(),
+                    on: false,
+                },
+                Field::Choice {
+                    label: "Ext4".into(),
+                    note: String::new(),
+                    on: false,
+                },
+                Field::Choice {
+                    label: "NTFS".into(),
+                    note: String::new(),
+                    on: false,
+                },
+                Field::Choice {
+                    label: "FAT16".into(),
+                    note: String::new(),
+                    on: false,
+                },
+                Field::Gap,
+                Field::Text {
+                    label: l.t("Volume label (optional)").into(),
+                    input: Input::default(),
+                },
+                Field::Gap,
+                Field::Buttons {
+                    labels: vec![l.t("Stage format").into(), l.t("Cancel").into()],
+                    at: 0,
+                },
+            ],
+        );
+        form.alert = true;
+        self.modal = Some(PartModal::Format {
+            form,
+            number: entry.number,
+        });
+    }
+
     fn open_recover(&mut self, l: Lang) {
         let can_repair = self.plan.after.gpt_needs_repair();
         let candidates = self.plan.scan_recoverable().unwrap_or_default();
@@ -898,6 +976,30 @@ impl PartEditor {
                             }
                         }
                     }
+                    PartModal::Format { form, number } => {
+                        let fs = match form.choice() {
+                            0 => crate::part_format::FsType::Fat32,
+                            1 => crate::part_format::FsType::Exfat,
+                            2 => crate::part_format::FsType::Ext4,
+                            3 => crate::part_format::FsType::Ntfs,
+                            _ => crate::part_format::FsType::Fat16,
+                        };
+                        let raw_label = form.input(0).trim();
+                        let label = (!raw_label.is_empty()).then_some(raw_label);
+                        match self.plan.stage_format(number, fs, label) {
+                            Ok(pending) => {
+                                self.message = Some(format!(
+                                    "{} #{} ({})",
+                                    l.t("Staged format for partition"),
+                                    number,
+                                    pending.fs.display_name(),
+                                ));
+                            }
+                            Err(e) => {
+                                self.show_error(l.t("Cannot format partition"), e.to_string(), l)
+                            }
+                        }
+                    }
                     PartModal::Recover {
                         form,
                         candidates,
@@ -1145,6 +1247,7 @@ impl PartEditor {
             ("e", l.t("Edit")),
             ("g", l.t("Grow")),
             ("s", l.t("Resize")),
+            ("f", l.tag("part:Format")),
             ("r", l.t("Recover")),
             ("u", l.t("Undo")),
             ("w", l.t("Write")),

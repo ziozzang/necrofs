@@ -136,3 +136,4 @@ LVM2_TEXT_CHECKSUM_BAD	The LVM2 metadata text CRC-32 failed verification.
 RAID_SUPERBLOCK_CHECKSUM_BAD	An mdadm v1.x member superblock failed sb_csum verification.
 RAID_MEMBER_SKIPPED	A supplied mdadm member was marked spare or faulty and was ignored during assembly.
 LUKS2_HEADER_CHECKSUM_BAD	A LUKS2 binary+JSON header failed its checksum; check whether the backup header was intact.
+PARTITION_TOO_SMALL	The partition is too small to hold a valid filesystem of the requested type.
