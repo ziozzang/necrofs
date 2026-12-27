@@ -409,3 +409,15 @@ NTFS 볼륨은 Ext·FAT/exFAT·HFS+/APFS 옆의 `src/fs_ntfs`가 읽으며 같�
   - `--only`를 주면 `--catalog` 없이 메모리에서 바로 실행하며, `--full --only` 조합은 거부한다.
   - 전체 디스크 SHA-256(`source_hash`), `orphan_map`, `free_block_sweep`을 건너뛰고 일치하는 파일만 읽고 해시한다.
   - `scan_kind: "targeted"`, `only: [...]`, `not_examined: [...]`, `source_sha256: null`을 보고하고, 일치 결과가 없으면 이름 없는 카빙 데이터는 `--full`이 필요하다고 알리는 `TARGETED_NO_MATCH` 경고를 낸다.
+
+### 6.19 안전한 GPT/MBR 파티션 편집기 (`necrofs part`·TUI)
+
+- **하위 명령**: `part list`, `init`, `add`, `delete`, `edit`, `grow`, `repair`, `recover`, `backup`, `restore-backup`.
+- **디스크 전용 기록**: 파티션 테이블 변경은 디스크·이미지 섹터에만 기록하고(`sync_all()`), OS 커널에는 알리지 않는다(`BLKPG`, `BLKRRPART`, `IOCTL_DISK_UPDATE_PROPERTIES` 미호출). CLI와 TUI 완료 안내 모두 커널 미통지를 명시하며 JSON에 `kernel_notified: false`를 남긴다.
+- **안전장치**:
+  - 읽기 전용 가상 디스크 컨테이너(`.vhd`·`.vhdx`·`.qcow`·`.qcow2`·`.vmdk`·`.vdi`·`.dmg`)는 `READONLY_CONTAINER`로 정직하게 거부한다.
+  - 변경 명령은 기본적으로 `--dry-run`(0바이트 기록)이며, 실제 기록은 `--allow-write`와 `--i-understand-this-erases <정확한_원본_경로>` 둘 다 필요하다.
+  - `--agent` 모드는 모든 파티션 쓰기를 무조건 거부한다(`HUMAN_REQUIRED`, 종료 22). `part list`와 `--dry-run`은 허용한다.
+  - 실행 중인 OS의 시스템·부팅 디스크는 `SYSTEM_DISK`(종료 22)로 거부한다. `init`·`repair`·`recover`·`restore-backup`은 디스크의 어느 파티션이라도 마운트돼 있으면 거부하고, `delete`·`edit`·`grow`는 대상 파티션이 마운트돼 있으면 거부한다(`LIVE_SOURCE`, 종료 22).
+- **쓰기 전 자동 백업과 롤백**: `--no-backup`을 주지 않으면 기록 전 LBA `0..34`와 끝 34섹터를 덮어쓰지 않는 `.nfpart` 파일(SHA-256 검증)에 저장한다. `part restore-backup`은 매직·헤더·SHA-256·디스크 크기 일치를 검증한 뒤 복원한다.
+- **TUI 대화형 파티션 편집기**: 대상 고르기 화면에서 `p`(또는 `파일 -> 파티션 편집`)로 연다. 메모리 대기 모드로 변경 배지를 미리 보여 주며(`i`/`a`/`d`/`e`/`g`/`r`/`u`/`U`/`w`/`Esc`), `w` 시 대상 파일 이름 직접 입력 확인, 자동 백업, 커널 미통지 안내, 즉시 `app.disk` 다시 읽기를 수행한다.

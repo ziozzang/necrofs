@@ -270,3 +270,15 @@ Read-only container parsers in `src/disk/container/` expose VHD (Fixed/Dynamic),
   - `--catalog` is optional when `--only` is passed (runs in memory when omitted). `--full --only` is rejected because targeted mode skips full-disk sweeps.
   - Skips whole-disk `source_hash`, `orphan_map`, and `free_block_sweep`; reads and hashes only matching files.
   - Reports `scan_kind: "targeted"`, `only: [...]`, `not_examined: [...]`, and `source_sha256: null`. When nothing matches, emits warning `TARGETED_NO_MATCH` noting that unnamed carved data requires `--full`.
+
+### 6.19 Safe GPT/MBR partition editor (`necrofs part` and TUI)
+
+- **Subcommands**: `part list`, `init`, `add`, `delete`, `edit`, `grow`, `repair`, `recover`, `backup`, and `restore-backup`.
+- **Disk-only writes**: Writes go strictly to disk/image sectors only (plus `sync_all()`). The OS kernel is NEVER notified (no `BLKPG`, `BLKRRPART`, or `IOCTL_DISK_UPDATE_PROPERTIES`). Both CLI output and TUI post-write confirmation state explicitly that the kernel was not notified (`kernel_notified: false` in JSON).
+- **Safety gates**:
+  - Read-only virtual disk containers (`.vhd`, `.vhdx`, `.qcow`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`) are refused honestly with `READONLY_CONTAINER`.
+  - Mutating subcommands default to `--dry-run` (0 bytes written). Actual writes require BOTH `--allow-write` and `--i-understand-this-erases <EXACT_SOURCE>` (without `--dry-run`).
+  - `--agent` unconditionally refuses every write attempt (`HUMAN_REQUIRED`, exit 22) while permitting `part list` and `--dry-run`.
+  - System/boot disks are refused (`SYSTEM_DISK`, exit 22). Whole-disk changes (`init`, `repair`, `recover`, `restore-backup`) refuse if any partition on the disk is mounted (`LIVE_SOURCE`, exit 22); per-partition changes (`delete`, `edit`, `grow`) refuse if the target partition is mounted (`LIVE_SOURCE`, exit 22).
+- **Pre-write backup & rollback**: Automatically saves LBA `0..34` and the last 34 sectors (plus any non-default GPT entry ranges) in a non-clobbering `.nfpart` file with SHA-256 verification before modifying the disk (unless `--no-backup`). `part restore-backup` verifies magic, header, payload SHA-256, and exact disk size before restoring.
+- **Interactive TUI Partition Editor**: Opened with `p` (or `File -> Partition editor`) from the Pick/Regions screen. Operates in memory-staged preview mode with diff badges, `i`/`a`/`d`/`e`/`g`/`r`/`u`/`U`/`w`/`Esc`, mandatory typed filename confirmation, automatic backup, disk-only notice, and immediate `app.disk` reload.

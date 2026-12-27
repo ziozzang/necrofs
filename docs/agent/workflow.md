@@ -79,3 +79,16 @@ necrofs plan --source copy.img --only report.pdf --target /recovery/selected
 ```
 
 If nothing matches, `necrofs` emits `TARGETED_NO_MATCH`: unnamed carved data requires a full scan (`--full`).
+
+## Partition table editing (read-only planning and disk-only writes)
+
+Use the `part` subcommand to inspect, plan, repair, recover, or back up GPT/MBR partition tables on raw disks or raw `.img` files:
+
+```sh
+necrofs part list --source copy.img --json
+necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part recover --source copy.img --dry-run
+necrofs part backup --source copy.img --out table.nfpart
+```
+
+Agents can run `part list`, `part backup`, and `--dry-run` previews, but any write flags (`--allow-write`, `--i-understand-this-erases`) are unconditionally refused with `HUMAN_REQUIRED` (exit 22). Human writes update disk sectors only without notifying the OS kernel (`kernel_notified: false`).

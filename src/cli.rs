@@ -136,6 +136,8 @@ pub(crate) enum Cmd {
     Wipe(WipeArgs),
     /// Create a raw backup image or write an image to an unmounted target.
     Image(crate::image::ImageArgs),
+    /// Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes).
+    Part(crate::part::PartArgs),
 }
 
 #[derive(clap::Args)]
@@ -578,6 +580,14 @@ const HELP: &[ManualEntry] = &[
         "create --source disk.img --out backup.img",
         "create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume",
         "write --source backup.img --target /dev/sdX --dry-run"
+    ),
+    entry!(
+        "part",
+        "Inspects or safely edits GPT/MBR partition tables on raw disks or raw .img files (refuses virtual disk containers with READONLY_CONTAINER). Mutating subcommands default to --dry-run (0 bytes written), save an automatic .nfpart backup before writing, write strictly to disk sectors only without notifying the OS kernel, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse mounted/system disks (exit 22), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED).",
+        "safety",
+        "list --source disk.img",
+        "init --source disk.img --scheme gpt --dry-run",
+        "add --source disk.img --size 10MiB --type linux --name data --dry-run"
     ),
 ];
 

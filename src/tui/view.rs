@@ -42,6 +42,12 @@ pub(super) fn draw(app: &mut App, s: &mut Screen) {
         p.draw(s, app.lang, app.theme, loading);
         target_bar(app, s);
         preview_keys(app, s);
+    } else if app.part_editor.is_some() {
+        menu_bar(app, s);
+        target_bar(app, s);
+        if let Some(editor) = &mut app.part_editor {
+            editor.draw(s, app.lang, app.theme);
+        }
     } else {
         menu_bar(app, s);
         target_bar(app, s);

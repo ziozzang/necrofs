@@ -208,3 +208,20 @@ necrofs wipe --source copy.img --match "secret.txt" --allow-write --i-understand
 - Supported formats: Ext3/Ext4 (including JBD2 `csum_v2`/`csum_v3` checksum updates), FAT12/16/32 & exFAT, NTFS (with USA fixup resealing and `$UsnJrnl:$J`/`$LogFile` masking), and HFS+/HFSX (including circular journal checksum updates). Add `--clear-journal` to zero the whole journal area.
 - **APFS** is honestly refused (`APFS_COW_UNSUPPORTED`) because copy-on-write snapshots and chained Fletcher-64 checksums cannot be partially zeroed in place safely.
 - **Physical limit (`SSD_WEAR_LEVELING_CAVEAT`)**: zero-filling logical blocks on SSD, NVMe, or USB flash storage cannot guarantee physical flash cell erasure because of FTL wear leveling.
+
+## Partition table editor (`part` and TUI)
+
+Inspect, initialize (GPT/MBR), add, edit, grow, delete, repair damaged GPT copies, recover lost partitions by filesystem signatures (Ext2/3/4, FAT12/16/32/exFAT, NTFS, HFS+/HFSX, APFS), and back up/restore `.nfpart` partition tables on raw disks or raw `.img` files — from the CLI (`necrofs part ...`) or by pressing **`p`** in the TUI target screen (`File -> Partition editor`).
+
+```sh
+# Read-only inspection and dry-run preview (default; writes 0 bytes)
+necrofs part list --source copy.img
+necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part recover --source copy.img --dry-run
+
+# Authorized write to disk only (both flags required; auto .nfpart backup; refused in --agent)
+necrofs part init --source copy.img --scheme gpt --allow-write --i-understand-this-erases copy.img
+```
+
+- **Disk-only writes**: `necrofs` writes strictly to disk/image sectors only (plus `sync_all()`) and never notifies the OS kernel (`BLKPG`, `BLKRRPART`, and `IOCTL_DISK_UPDATE_PROPERTIES` are never called). Re-plug the disk or run your OS reload tool (e.g. `partprobe`) if you want the OS to see the new layout.
+- **Safety**: refuses virtual disk containers (`READONLY_CONTAINER`), system/boot disks (`SYSTEM_DISK`, exit 22), mounted disks/partitions (`LIVE_SOURCE`, exit 22), and `--agent` writes (`HUMAN_REQUIRED`, exit 22). Automatically saves a verified `.nfpart` backup before writing (restore byte-for-byte with `necrofs part restore-backup`).

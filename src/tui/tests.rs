@@ -1084,3 +1084,126 @@ fn an_ntfs_volume_is_scanned_previewed_and_explained() {
     }
     assert!(catalog.exists());
 }
+
+#[test]
+fn partition_editor_stages_undos_discards_and_writes_with_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("tui_part.img");
+    let size = 32 * MIB;
+    {
+        let f = std::fs::File::create(&img).unwrap();
+        f.set_len(size).unwrap();
+    }
+    let orig = std::fs::read(&img).unwrap();
+
+    let open_app = |lang: Lang| {
+        let mut a = app(lang);
+        a.reply(Reply::Opened(
+            img.clone(),
+            Ok(Disk {
+                path: img.clone(),
+                size,
+                regions: Vec::new(),
+                refused: Vec::new(),
+                notes: Vec::new(),
+                deep: false,
+            }),
+        ));
+        a.side = Side::Right;
+        a
+    };
+
+    // 1. Open with `p`, stage init GPT, press Esc -> DiscardConfirm -> discard leaves .img untouched.
+    let mut a = open_app(Lang::EN);
+    press(&mut a, KeyCode::Char('p'));
+    assert!(a.part_editor.is_some());
+    press(&mut a, KeyCode::Char('i'));
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 1);
+    press(&mut a, KeyCode::Esc); // opens DiscardConfirm (default button is Stay)
+    press(&mut a, KeyCode::Enter); // Stay keeps staged changes
+    assert!(a.part_editor.is_some());
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 1);
+    press(&mut a, KeyCode::Esc); // reopen DiscardConfirm
+    press(&mut a, KeyCode::Left); // select Discard
+    press(&mut a, KeyCode::Enter); // confirms Discard
+    assert!(a.part_editor.is_none());
+    assert_eq!(std::fs::read(&img).unwrap(), orig);
+
+    // 2. Stage init GPT -> add -> delete -> undo delete -> wrong confirm writes 0 bytes -> right confirm writes GPT + disk-only notice.
+    let mut a = open_app(Lang::EN);
+    press(&mut a, KeyCode::Char('p'));
+    press(&mut a, KeyCode::Char('i'));
+    press(&mut a, KeyCode::Enter); // init GPT
+    press(&mut a, KeyCode::Char('a'));
+    press(&mut a, KeyCode::Enter); // add default linux partition
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 2);
+    assert_eq!(
+        a.part_editor.as_ref().unwrap().plan.after.entries().len(),
+        1
+    );
+    // Row 0 is the 34..=2047 alignment gap; row 1 is the newly added 1 MiB-aligned partition.
+    press(&mut a, KeyCode::Home);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char('d')); // stage delete
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 3);
+    assert_eq!(
+        a.part_editor.as_ref().unwrap().plan.after.entries().len(),
+        0
+    );
+    press(&mut a, KeyCode::Char('u')); // undo delete
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 2);
+    assert_eq!(
+        a.part_editor.as_ref().unwrap().plan.after.entries().len(),
+        1
+    );
+
+    // Render one frame in English and Korean to ensure clean layout with no panics.
+    let mut scr = Screen::new(100, 30, Charset::Full);
+    view::draw(&mut a, &mut scr);
+    a.lang = Lang::KO;
+    let mut scr_ko = Screen::new(100, 30, Charset::Full);
+    view::draw(&mut a, &mut scr_ko);
+    a.lang = Lang::EN;
+
+    // Wrong confirmation string writes 0 bytes.
+    press(&mut a, KeyCode::Char('w'));
+    for ch in "wrong.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(std::fs::read(&img).unwrap(), orig);
+    press(&mut a, KeyCode::Enter); // dismiss error dialog
+
+    // Exact filename confirmation writes valid GPT, shows disk-only notice, and triggers reload.
+    press(&mut a, KeyCode::Char('w'));
+    for ch in "tui_part.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let written_bytes = std::fs::read(&img).unwrap();
+    assert_eq!(&written_bytes[510..512], &[0x55, 0xaa]);
+    assert_eq!(&written_bytes[512..520], b"EFI PART");
+    assert_eq!(
+        &written_bytes[written_bytes.len() - 512..written_bytes.len() - 504],
+        b"EFI PART"
+    );
+    // Draw Result dialog and confirm disk-only notice and backup path are shown.
+    let shown_en = show(&mut a, 100, 30);
+    assert!(
+        shown_en.contains("kernel was not") && shown_en.contains("notified; re-plug"),
+        "{shown_en}"
+    );
+    assert!(shown_en.contains(".nfpart"), "{shown_en}");
+    // Dismiss Result dialog -> editor closes cleanly and app.engine.job is reloading app.disk.
+    press(&mut a, KeyCode::Enter);
+    assert!(a.part_editor.is_none());
+    assert!(a.engine.job.is_some(), "reload job should have started");
+    let reply = a
+        .engine
+        .replies
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    a.reply(reply);
+    assert_eq!(a.disk.as_ref().unwrap().as_ref().unwrap().regions.len(), 1);
+}

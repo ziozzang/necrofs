@@ -138,3 +138,14 @@ ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이�
 | VMDK (`KDMV` sparse / streamOptimized / flat) | Sparse 헤더(512 B LE): `"KDMV"` 0x00, 판 0x04/u32(1~3), flags 0x08/u32(비트 16 압축, 비트 17 마커), 용량 0x0C/u64 섹터, `grainSize` 0x14/u64 섹터, `numGTEsPerGT` 0x2C/u32, `gdOffset` 0x38/u64(`u64::MAX`이면 끝 − 1536 마커 3과 끝 − 1024 꼬리 헤더 사용), `overHead` 0x40/u64 섹터, `compressAlgorithm` 0x4D/u16(0 없음, 1 zlib). GTE `0` 미할당, `1` 0 채움. 압축 grain 앞에는 12 B `(lba: u64, size: u32)` 마커 뒤 zlib 데이터. 평면 서술 파일(`# Disk DescriptorFile`)은 심볼릭 링크·경로 이탈 없는 같은 폴더의 단일 `FLAT` 일반 파일만 허용 | VMware *Virtual Disk Format 5.0* |
 | VDI (고정/동적) | 리틀엔디언: 0x40에 서명 `0xbeda107f`, 판 0x44/u32(주 판 1), 종류 0x4C/u32(1 동적, 2 고정), `offBlocks` 0x154/u32, `offData` 0x158/u32, `cbDisk` 0x170/u64, `cbBlock` 0x178/u32, `cbBlockExtra` 0x17C/u32, `cBlocks` 0x180/u32. 동적 블록 지도는 LE u32 색인(`0xFFFFFFFF` 미할당, `0xFFFFFFFE` 0/discard) | VirtualBox 공개 VDI 헤더 배치 |
 | DMG (Apple UDIF) | 빅엔디언: 파일 끝 512 B `koly` 꼬리표(`"koly"` 0x00, 판 0x04/u32 = 4, 헤더 크기 0x08/u32 = 512, `DataForkOffset` 0x18/u64, `DataForkLength` 0x20/u64, `XMLOffset` 0xD8/u64, `XMLLength` 0xE0/u64, `SectorCount` 0x1EC/u64). XML plist `resource-fork -> blkx -> [] -> Data`에서 base64 `mish` 헤더(204 B, `first_sector` 0x08/u64, `data_fork_offset` 0x18/u64, 청크 수 0xC8/u32)와 40 B 청크 항목(`type` 0x00, `sector_num` 0x08, `sector_count` 0x10, `comp_off` 0x18, `comp_len` 0x20)을 읽는다. `0x00000000`/`0x00000002` 0 채움, `0x00000001` raw, `0x80000005` zlib(`flate2`), `0x80000007` LZFSE(`fs_mac::apfs::decmpfs::decode_lzfse`)를 지원하며, `encrcdsa`·ADC·bzip2·LZMA/XZ는 정직하게 거부한다 | 공개 Apple UDIF `koly`/`blkx`/`mish` 배치; LZFSE BSD-3-Clause(`docs/licenses/lzfse.txt`) |
+
+## 파티션 테이블 편집 (`src/part/`)
+
+GPT 배치는 UEFI 명세 §5.3("GUID Partition Table (GPT) Disk Layout")을, MBR 배치는 오프셋 446의 고전 16바이트 PC 파티션 항목과 오프셋 510의 `0x55 0xAA` 서명을 따른다. IEEE 802.3 CRC-32는 기존 `crate::disk::crc32`를 재사용한다. 쓰기 전 자동 백업은 `NFPART01` 형식(매직 + LE `u32` 헤더 길이 + JSON 메타데이터 + SHA-256으로 검증되는 원본 섹터 바이트)을 쓴다. GPL 소스는 읽지 않았고 새 외부 크레이트도 없다.
+
+| 구조 | 주요 필드(오프셋, 너비) | 공개 명세 |
+|---|---|---|
+| 보호 MBR / PC MBR | 부트 코드 0x000(446 B, GPT 편집 시 440 B 보존), 0x1BE부터 항목 4개(각 16 B: 상태 0x00, CHS 0x01~0x04, 종류 0x04, 끝 CHS 0x05~0x08, 시작 LBA 0x08/u32 LE, 섹터 수 0x0C/u32 LE), 서명 `55 AA` 0x1FE. GPT 보호 형식은 `0xEE` | PC BIOS MBR 배치, UEFI §5.2.3 |
+| GPT 헤더(주 LBA 1, 백업 마지막 LBA) | `"EFI PART"` 0x00, 판 0x08/u32(`0x00010000`), 헤더 크기 0x0C/u32(92), 헤더 CRC32 0x10/u32, `my_lba` 0x18/u64, `alternate_lba` 0x20/u64, `first_usable_lba` 0x28/u64, `last_usable_lba` 0x30/u64, 디스크 GUID 0x38/16 B, `entries_lba` 0x48/u64, 항목 수 0x50/u32(128), 항목 크기 0x54/u32(128), 항목 CRC32 0x58/u32 | UEFI 명세 §5.3.2 |
+| GPT 파티션 항목 | 종류 GUID 0x00/16 B, 고유 GUID 0x10/16 B, `first_lba` 0x20/u64, `last_lba` 0x28/u64, 속성 0x30/u64, UTF-16LE 이름 0x38/72 B(36 단위) | UEFI 명세 §5.3.3 |
+| `.nfpart` 백업 | 매직 `"NFPART01"` 0x00/8 B, 헤더 길이 0x08/u32 LE(1 MiB 이하), UTF-8 JSON 헤더(`schema: 1`, `disk_size`, `sector_size`, `ranges`, `payload_sha256`), 원본 섹터 페이로드 | necrofs 내부 형식(`src/part/backup.rs`) |

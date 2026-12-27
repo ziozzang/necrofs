@@ -340,6 +340,7 @@ mod tests {
             include_str!("view.rs"),
             include_str!("help.rs"),
             include_str!("model.rs"),
+            include_str!("part_ui.rs"),
         ]
         .map(|file| {
             file.split("#[cfg(test)]\nmod tests {")

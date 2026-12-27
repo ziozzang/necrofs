@@ -85,6 +85,11 @@ pub(crate) fn probe(first: &[u8]) -> Option<(Kind, Option<String>)> {
     boot::recognize(first).map(|b| (b.kind, b.label))
 }
 
+/// Recognize a FAT or exFAT boot sector and also report its volume length in bytes.
+pub(crate) fn probe_geometry(first: &[u8]) -> Option<(Kind, u64, Option<String>)> {
+    boot::recognize(first).map(|b| (b.kind, b.geometry.volume_bytes, b.label))
+}
+
 /// Like `probe`, but also looks where FAT32 (sector 6) and exFAT (sector 12) keep their
 /// backup boot sectors, as far as `head` reaches. Used to list regions.
 pub(crate) fn probe_head(head: &[u8]) -> Option<(Kind, Option<String>)> {

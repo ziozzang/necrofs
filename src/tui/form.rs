@@ -143,6 +143,7 @@ pub(super) enum FormId {
     Mark,
     Unmark,
     Recover,
+    Part,
     Quit,
 }
 

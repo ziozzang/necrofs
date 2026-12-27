@@ -98,6 +98,10 @@ impl Output {
                 "outputs",
                 "Review image scope, SHA-256 checksums, and any bad-sector ranges.",
             ),
+            "part" => (
+                "safety",
+                "Review staged partition changes, backup paths, and note that writes go to disk only without notifying the OS kernel.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -684,6 +688,9 @@ mod tests {
             "CONTAINER_DIRTY",
             "SCOPE_METADATA_DIFFERS",
             "TARGETED_NO_MATCH",
+            "SYSTEM_DISK",
+            "READONLY_CONTAINER",
+            "part",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

@@ -11,7 +11,7 @@
 //! the end: every count is capped and every sum is checked.
 
 pub(crate) mod container;
-mod probe;
+pub(crate) mod probe;
 pub(crate) mod report;
 mod search;
 mod select;

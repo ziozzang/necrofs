@@ -63,6 +63,7 @@ pub(super) enum Action {
     Previous,
     Warnings,
     Refresh,
+    PartEditor,
 }
 
 /// The function-key row, left to right.
@@ -86,6 +87,7 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
         "File",
         &[
             (Action::Pick, "Choose target", "c"),
+            (Action::PartEditor, "Partition editor", "p"),
             (Action::Scan, "Scan", "F2"),
             (Action::Recover, "Recover", "F5"),
             (Action::Refresh, "Refresh", "r"),
@@ -239,6 +241,7 @@ pub(super) struct App {
     pub folder: Folder,
     pub catalog: PathBuf,
     pub dialogs: Vec<Dialog>,
+    pub part_editor: Option<super::part_ui::PartEditor>,
     pub preview: Option<Preview>,
     /// Escape was pressed and a digit may follow, for terminals without function keys.
     pub escape: bool,
@@ -329,6 +332,7 @@ impl App {
             folder: Folder::open(home),
             catalog: PathBuf::new(),
             dialogs: Vec::new(),
+            part_editor: None,
             preview: None,
             escape: false,
             message: None,
@@ -716,6 +720,23 @@ impl App {
         self.disk = None;
         self.slot_cursor = Cursor::default();
         self.engine.open(path, false);
+    }
+
+    fn open_part_editor(&mut self) {
+        let Some(Ok(disk)) = &self.disk else {
+            self.say("Open a disk or image first.");
+            return;
+        };
+        let path = disk.path.clone();
+        match link::load_part_plan(&path) {
+            Ok(plan) => {
+                self.part_editor = Some(super::part_ui::PartEditor::new(plan));
+            }
+            Err(e) => {
+                let trouble = Trouble::from(e);
+                self.trouble(self.lang.t("Cannot open partition editor"), &trouble);
+            }
+        }
     }
 
     fn pick_left(&mut self) {
@@ -1791,6 +1812,7 @@ impl App {
                     self.dialogs.push(Dialog::Page(page));
                 }
             }
+            Action::PartEditor => self.open_part_editor(),
             _ if self.found.is_none() => self.no_results(),
             _ if !results => {
                 self.place = Place::Files;
@@ -1882,6 +1904,20 @@ impl App {
         if !self.dialogs.is_empty() {
             return self.dialog_key(key);
         }
+        if let Some(editor) = &mut self.part_editor {
+            editor.key(key, self.lang);
+            let close = editor.close;
+            let reload = (close && editor.written).then(|| editor.plan.source_path.clone());
+            if close {
+                self.part_editor = None;
+            }
+            if let Some(path) = reload {
+                self.disk = None;
+                self.slot_cursor = Cursor::default();
+                self.engine.open(path, false);
+            }
+            return;
+        }
         if let Some(p) = &mut self.preview {
             match p.key(key.code) {
                 Move::Stay => {}
@@ -1948,6 +1984,7 @@ impl App {
                     'N' => Action::Previous,
                     'w' => Action::Warnings,
                     'r' => Action::Refresh,
+                    'p' if self.place == Place::Pick => Action::PartEditor,
                     _ => return,
                 };
                 self.act(action);
@@ -2194,6 +2231,8 @@ impl App {
         if let Some(Dialog::Form(f)) = self.dialogs.last_mut() {
             let outcome = f.paste(s);
             self.outcome(outcome);
+        } else if let Some(editor) = &mut self.part_editor {
+            editor.paste(s);
         }
     }
 

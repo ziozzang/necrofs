@@ -1,5 +1,6 @@
 ---
 source: src/tui/tests.rs
+assertion_line: 185
 ---
    File    Mark    View    Help                                   necrofs 0.6.0
  ╔═══════════════════════════════════ Help ═══════════════════════════════════╗
@@ -22,6 +23,7 @@ source: src/tui/tests.rs
 ║║   Tab other panel    Enter open        Backspace parent folder             ║║
 ║║   Space, Insert mark    + - mark, unmark by pattern    * invert            ║║
 ║║   n N next, previous match    r reread folders and disks                   ║║
+║║   p partition editor (on target screen, writes to disk only)               ║║
 ║║                                                                            ║║
 ║║ Without function keys, press Esc and then a digit. Esc 5 = F5, Esc 0 = F10 ║║
 ║║                                                                            ║║
@@ -34,10 +36,9 @@ source: src/tui/tests.rs
 ║║ Verified does not mean compared with a hash from before the deletion.      ║║
 ║║ Compare with one if you have it.                                           ║║
 ║║                                                                            ║║
-║║ In the viewer                                                              ║║
-╟║   Tab text/hex    d next damaged range    Home End first, last             ║╢
+╟║ In the viewer                                                              ║╢
+║║   Tab text/hex    d next damaged range    Home End first, last             ║║
 ║║   ! before a line marks damage. 0 marks ranges filled with zeros.          ║║
-║║                                                                            ║║
 ╚║                                                                            ║╝
  ╚════════════════════════════════ Esc close ═════════════════════════════════╝
 1Help   2Scan   3View   4Filter 5Rescue 6Time   7Find   8Unmark 9Menu   10Exit

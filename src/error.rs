@@ -15,6 +15,9 @@ pub(crate) enum Error {
     Gone(String),
     /// The source holds several regions and one has to be chosen.
     Region(String),
+    /// The target belongs to the running operating system's system/boot disk.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    SystemDisk(String),
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -23,6 +26,7 @@ impl Error {
     pub(crate) fn key(&self) -> &'static str {
         match self {
             Self::Live(_) => "LIVE_SOURCE",
+            Self::SystemDisk(_) => "SYSTEM_DISK",
             Self::AgentOverride => "HUMAN_REQUIRED",
             Self::Output(_) => "UNSAFE_OUTPUT",
             Self::Usage(_) => "USAGE",
@@ -36,7 +40,7 @@ impl Error {
     pub(crate) fn code(&self) -> u8 {
         match self {
             Self::Output(_) => 20,
-            Self::Live(_) | Self::AgentOverride => 22,
+            Self::Live(_) | Self::SystemDisk(_) | Self::AgentOverride => 22,
             Self::Usage(_) | Self::Region(_) => 2,
             Self::Gone(_) => 23,
             _ => 1,
@@ -64,7 +68,7 @@ impl fmt::Display for Error {
                 "the source device is no longer connected ({detail}). Nothing was recorded as unreadable and nothing was written as recovered from the missing part. Reconnect the same disk and run the command again; an interrupted full scan continues from its last checkpoint when the bytes are the same."
             ),
             Self::Region(s) => f.write_str(s),
-            Self::Live(detail) => f.write_str(detail),
+            Self::Live(detail) | Self::SystemDisk(detail) => f.write_str(detail),
         }
     }
 }

@@ -13,6 +13,7 @@ mod image;
 // several branches of work touch it at once.
 mod linux_app;
 mod match_path;
+mod part;
 mod progress;
 mod recover;
 mod safety;

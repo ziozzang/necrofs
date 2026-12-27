@@ -234,3 +234,17 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
   - `filter`가 `kind:live`, `kind:deleted`, `state:live`, `engine:live`, `status:LIVE` 조건을 올바르게 거른다.
   - `dump`가 원본을 건드리지 않고 정상 `LIVE` 파일(`files/`, `ok: true`, `status: "LIVE"`)과 `DELETED` 파일을 모두 바이트 단위로 동일하게 추출한다.
   - `scan --only`, `dump --only`, `plan --only`가 `--catalog` 없이 동작하며 `scan_kind: "targeted"`, `source_sha256: null`, `source_hash`·`free_block_sweep`을 담은 `not_examined`를 보고하고, HFS+/APFS 한글 NFC/NFD 이름을 일치시키며, 일치 항목이 없으면 `TARGETED_NO_MATCH` 경고를 낸다.
+
+## 파티션 테이블 편집기 (`necrofs part`·TUI)
+
+모든 파티션 편집기 시험은 임시 폴더의 합성 raw `.img` 파일만 사용한다(실제 `/dev`, `mount`, `losetup`, `mkfs`, `sudo` 미사용).
+
+- `cargo test --locked --test part_editor`(통합 시험 5개):
+  - `part init --scheme gpt|mbr`: 기본 dry-run 0바이트 기록, 확인 플래그 누락·불일치 종료 22 거부, `--agent` 쓰기 `HUMAN_REQUIRED`(종료 22) 거부 및 `list`/`--dry-run` 허용, GPT 보호 MBR + 주/백업 CRC32 검증과 `kernel_notified: false` 디스크 전용 안내, MBR 재초기화 시 LBA 1과 마지막 LBA의 옛 GPT 헤더 제거.
+  - GPT·MBR 전체 수명 주기(`add`, 겹침 거부, `edit`, 축소 거부, `grow`와 `resize2fs` 안내, `delete`, `necrofs devices --source` 파싱), 쓰기 전 자동 `.nfpart` 백업, `part restore-backup` 바이트 단위 원복, 손상된 백업 체크섬 거부.
+  - `part repair`: 손상된 주 GPT 헤더를 백업 GPT로 복구하고, 손상된 백업 GPT 헤더를 주 GPT로 복구.
+  - `part recover`: 파티션 표 섹터가 모두 0인 디스크에서 Ext4(`F1/deleted.img.zst`)와 FAT32를 다시 찾아 유효한 GPT를 재구성하고, 곧바로 `devices --source`와 `scan --quick --partition 1`으로 확인.
+  - `.qcow2`·`.vhd` 컨테이너에 대한 정직한 `READONLY_CONTAINER` 거부.
+- `src/tui/tests.rs`(`partition_editor_stages_undos_discards_and_writes_with_confirmation`): `p`로 열기, `init GPT` 예약 후 `Esc` 버리기 확인(0바이트 기록), `init GPT`·`add`·`delete`·`u` 되돌리기, 영어·한국어 렌더링, 잘못된 확인 문구 거부(0바이트 기록), 정확한 파일 이름 확인 후 기록(유효한 GPT·`.nfpart` 백업·커널 미통지 안내), 직후 `app.disk` 다시 읽기 확인.
+
+하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작.

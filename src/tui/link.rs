@@ -95,6 +95,11 @@ pub(super) fn in_use(disk: &Path) -> bool {
     matches!(allowed(disk, None), Err(Error::Live(_)))
 }
 
+/// Open a disk or raw image read-only and load its partition table into a staged [`crate::part::PartPlan`].
+pub(super) fn load_part_plan(path: &Path) -> Result<crate::part::PartPlan> {
+    crate::part::PartPlan::load(path)
+}
+
 /// Ask the engine whether a range is free to scan, looking at every use of the whole disk.
 fn allowed(disk: &Path, range: Range) -> Result<()> {
     let mut source = Source::resolve(disk)?;

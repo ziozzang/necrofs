@@ -353,6 +353,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Update(args) => crate::update::run(args, output),
         Cmd::Wipe(args) => crate::wipe::run(args, output),
         Cmd::Image(args) => crate::image::run(args, output),
+        Cmd::Part(args) => crate::part::run(args, output),
     }
 }
 

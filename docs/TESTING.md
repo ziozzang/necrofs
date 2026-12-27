@@ -202,3 +202,17 @@ Not done: containers written by QEMU, Hyper-V, VMware, VirtualBox, or macOS `hdi
   - `filter` handles `kind:live`, `kind:deleted`, `state:live`, `engine:live`, and `status:LIVE`.
   - `dump` extracts both intact `LIVE` files (`files/`, `ok: true`, `status: "LIVE"`) and `DELETED` files byte-for-byte while leaving the source image untouched.
   - `scan --only`, `dump --only`, and `plan --only` run without `--catalog`, report `scan_kind: "targeted"`, `source_sha256: null`, and `not_examined` containing `source_hash` and `free_block_sweep`, match Hangul NFC/NFD names on HFS+/APFS, and emit `TARGETED_NO_MATCH` when no file matches.
+
+## Partition table editor (`necrofs part` and TUI)
+
+All partition-editor tests run exclusively on synthetic raw `.img` files in temporary directories (no real `/dev`, `mount`, `losetup`, `mkfs`, or `sudo`).
+
+- `cargo test --locked --test part_editor` (5 integration tests):
+  - `part init --scheme gpt|mbr`: dry-run writes 0 bytes; single flag and wrong confirmation spelling fail exit 22; `--agent` refuses writes with `HUMAN_REQUIRED` (exit 22) while permitting `part list` and `--dry-run`; double-gated GPT init produces valid Protective MBR + Primary/Backup GPT CRC32s and `kernel_notified: false` with the disk-only notice; MBR re-init clears stale GPT headers at LBA 1 and last LBA.
+  - GPT & MBR full lifecycle (`add`, overlap refusal, `edit`, shrink refusal, `grow` with `resize2fs` notice, `delete`, `necrofs devices --source` parsing), automatic pre-write `.nfpart` backup, exact byte-for-byte rollback with `part restore-backup`, and tampered backup checksum rejection.
+  - `part repair` restoring a corrupted Primary GPT header from Backup GPT and a corrupted Backup GPT header from Primary GPT.
+  - `part recover` rediscovering both Ext4 (`F1/deleted.img.zst`) and FAT32 on a disk with completely zeroed table sectors, rebuilding a valid GPT readable immediately by `devices --source` and `scan --quick --partition 1`.
+  - Honest `READONLY_CONTAINER` refusal on `.qcow2` and `.vhd` files.
+- `src/tui/tests.rs` (`partition_editor_stages_undos_discards_and_writes_with_confirmation`): opens with `p`, stages `init GPT`, tests `Esc` discard prompt (0 bytes written), stages `init GPT` + `add` + `delete` + `u` undo, renders EN and KO frames cleanly, rejects mismatched typed confirmation (0 bytes written), confirms exact filename write (valid GPT + `.nfpart` backup + disk-only notice), and verifies immediate `app.disk` reload.
+
+Not exercised: real physical block devices (`/dev/*`), real OS system-disk rejection on live hardware, or live mounted partition rejection on a mounted block device.
