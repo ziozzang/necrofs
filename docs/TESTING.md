@@ -152,3 +152,12 @@ Every FAT and exFAT image is built in code, byte by byte from fatgen103 and the 
 `cargo test --test fat` runs the real program with an empty PATH: an MBR disk with an exFAT partition is listed by `devices`, inspected with its live tree, scanned quick and full, filtered by `engine:directory`, dumped and compared byte for byte, answered by `journal` with NO_JOURNAL and planned without a timeline step; the image is unchanged. FAT32 and FAT16 images are scanned and dumped the same way. `cargo test --bin necrofs tui::tests::an_exfat` opens, scans, previews and explains an exFAT volume through the screen's door in English and Korean.
 
 Not done: a volume written by Windows, macOS, a camera, mkfs.fat or mkexfatfs. Running those tools would need a root or a container and is left to a person (TESTING 7.2 describes the procedure for Ext).
+
+## HFS+, HFSX and APFS
+
+Every HFS+, HFSX and APFS image is built byte by byte in Rust (`tests/common/mac.rs`) strictly from Apple TN1150, Apple File System Reference and Apple's BSD-3-Clause LZFSE format specification. No `mkfs`, `hdiutil`, `newfs_*`, `mount`, `losetup`, `sudo` or real device is ever used.
+
+- `cargo test --locked --bin necrofs fs_mac::` covers HFS+ journaled recovery (`EXACT_EXTENT` / `VERIFIED`), resource forks (`.rsrc`), hard links via `HFS+ Private Data/iNode<N>`, Extents Overflow B-trees (10 extents), reused blocks (`PARTIAL` + `reused_by`), zero-filled blocks (`TRIMMED_SUSPECT`), case-sensitive HFSX with Alternate Volume Header fallback and wrapped journal (`JOURNAL_WRAPPED`), APFS snapshots (`SNAPSHOT`), prior checkpoints (`CHECKPOINT`), orphan leftover B-tree nodes (`MAPPED_ORPHAN`), clones (`CLONED_EXTENT`), all six `com.apple.decmpfs` modes (zlib 3/4, LZVN 7/8, LZFSE 11/12), encrypted APFS refusal (`ENCRYPTED_APFS`), and 200 rounds of random corruption fuzzing bounded to 60 seconds.
+- `cargo test --locked --test mac` runs the real `necrofs` binary with an empty `PATH` through `devices --source`, `inspect --live-tree`, `journal`, `timeline`, `scan --quick`, `scan --full`, `filter` (`engine:journal`, `engine:snapshot`, `engine:checkpoint`), and `dump`, comparing SHA-256 byte for byte and verifying the source images remain unchanged.
+
+Not done: volumes written by macOS itself (or `libcompression`-encoded `decmpfs` files). Checking against real macOS-written images is left to a person on a Mac.

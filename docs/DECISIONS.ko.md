@@ -208,3 +208,15 @@ D106. 명령마다 문은 하나다. `scan`, `filter`, `dump`, `inspect`, `plan`
 ## 자동 업데이트
 
 D107. `necrofs update`(별칭 `self-update`)는 `ureq`(`rustls`와 `webpki-roots` 내장 루트 인증서 사용)로 HTTPS를 통해 GitHub 릴리스를 조회한다. 시스템 OpenSSL에 기대지 않으므로 리눅스 정적 musl·macOS·Windows 실행 파일이 모두 같은 방식으로 동작한다. 내려받은 `.tar.gz`나 `.zip` 묶음은 풀기 전에 반드시 릴리스의 `SHA256SUMS`와 SHA-256을 대조하며, Unix에서는 기존 `tar` 크레이트로, Windows에서는 기존 `flate2` 크레이트 위에 올린 작은 경계 검사 ZIP 판독기로 실행 파일만 꺼낸 뒤 현재 실행 파일을 원자적으로 교체한다(Windows에서는 실행 중인 파일을 `.old`로 먼저 옮기고 실패 시 되돌림). 일반 대화형 CLI 명령에서는 하루에 한 번 백그라운드 스레드가 새 판 여부를 사용자 캐시에 기록하고 다음 출력에 한 줄로 알린다(`--agent` 모드, 파이프, TUI, `NECROFS_NO_UPDATE_CHECK` 설정 시 비활성, 오프라인에서 차단 없음). `scripts/third_party_licenses.py`에 `ISC`(`ring`·`rustls-webpki`)와 `CDLA-Permissive-2.0`(`webpki-roots`) 허가를 더해 `THIRD-PARTY-LICENSES.txt`에 함께 싣는다.
+
+## macOS 파일시스템 (HFS+, HFSX, APFS)
+
+D108. HFS+와 HFSX는 `src/fs_mac/hfs/`에서 공개 규격인 Apple TN1150(「HFS Plus Volume Format」)만 근거로 읽는다. 주·예비 볼륨 헤더(끝에서 1024바이트 앞), 선택 HFS 래퍼, MSB 우선 할당 비트맵, Extents Overflow B-tree(인라인 8개를 넘는 조각), Catalog B-tree(UTF-16BE 이름, HFS+ 대소문자 무시 및 HFSX 대소문자 구분), `\0\0\0\0HFS+ Private Data/iNode<N>` 하드 링크, 리소스 포크(`.rsrc`와 `RESOURCE_FORK` 표시)를 지원한다. GPL 소스는 보지 않았고 새 의존성도 없다.
+
+D109. HFS+ 저널 탐색기는 활성 구간(`start..end`)만 보지 않고 원형 저널 전체를 훑는다. `journal_header`와 `block_list_header`의 검사합을 확인한 뒤 삭제 전 목록·조각 리프 기록을 꺼낸다. 검사합이 맞는 저널 묶음에서 전체 조각이 남았고 블록이 모두 미할당이며 0이 아닌 내용이면 Ext 저널과 같은 `EXACT_EXTENT`·`VERIFIED`를 줄 수 있다. 덮였거나 손상된 저널은 `JOURNAL_WRAPPED`·`JOURNAL_DAMAGED`, 꺼져 있거나 외부 장치에 있으면 `NO_JOURNAL`·`EXTERNAL_JOURNAL`을 정직하게 알린다. HFS+는 파일별 삭제 시각을 남기지 않으므로 `deleted_at`은 비운다.
+
+D110. APFS는 `src/fs_mac/apfs/`에서 공개 문서인 Apple 「Apple File System Reference」만 근거로 읽고, 모든 물리 객체(`NXSB`, `APSB`, `omap_phys_t`, B-tree 마디)의 Fletcher-64 검사합을 확인한다. 복구 근거는 세 단계로 정직하게 나눈다. (1) **스냅샷**(`Engine::Snapshot`, `SNAPSHOT`, 가장 높은 등급, 바뀌지 않는 시점 상태), (2) **이전 기록 시점**(`Engine::Checkpoint`, `CHECKPOINT`, 높은 등급, Ext·HFS+ 저널에 준함, `xid` 내림차순 `NXSB` 확인), (3) **빈 자리에 남은 옛 B-tree 리프 마디**(`Engine::Orphan`, `MAPPED_ORPHAN`, 중간 등급, 미할당 블록 경계 탐색, 절대 `VERIFIED`를 주지 않음). 읽은 내용이 모두 0이면 `TRIMMED_SUSPECT`, 살아 있는 파일이 덮어쓴 블록은 `PARTIAL`과 `reused_by`로 알린다.
+
+D111. 암호화된 APFS 볼륨(`APFS_FS_UNENCRYPTED` 해제, `APFS_FS_ONEKEY`, 키백 플래그)은 짐작하지 않고 정직하게 거부한다. `inspect`는 `encrypted: true`와 `ENCRYPTED_APFS` 경고를 보여 주며, 비암호화 볼륨이 없으면 `scan`·`dump`·`journal`·`timeline`·화면(TUI)은 `ENCRYPTED_APFS`로 멈춘다. 비밀번호 해제는 이번에 넣지 않는다. 애플 실리콘 맥 내장 SSD처럼 하드웨어로 묶인 암호화는 떼어 낸 디스크로는 풀 수 없음을 문서에 분명히 적는다.
+
+D112. 투명 파일 압축(`com.apple.decmpfs`)은 순수 Rust 경계 검사 디코더로 zlib(종류 3/4, 기존 `flate2` 사용), LZVN(종류 7/8), LZFSE(종류 11/12: `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$`)를 지원한다. Apple의 BSD-3-Clause 공개 LZFSE 규격(`docs/licenses/lzfse.txt`)만 따랐다. 새 크레이트가 전혀 없으므로 다섯 개 릴리스 대상 모두 `--locked`로 그대로 빌드된다.

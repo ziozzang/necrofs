@@ -75,3 +75,34 @@ ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이�
 [fatgen103](https://download.microsoft.com/download/1/6/1/161ba512-40e2-4cc9-843a-923143f3456c/fatgen103.doc) · [exFAT 파일 시스템 규격](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification)
 
 만든 그림 파일로 시험한 값: 512바이트 클러스터 2,847개의 FAT12, 4,200개의 FAT16, 65,600개의 FAT32, 4 KiB 클러스터 1,024개와 60바이트로 압축한 대문자 표를 가진 exFAT. exFAT에는 NoFatChain 파일과 FAT로 연결된 조각난 파일을 넣었다.
+
+## HFS+와 HFSX (Apple TN1150)
+
+모든 값은 빅엔디언이다(단, HFS+ 저널은 `0x04`의 `endian` 표시가 리틀엔디언이면 리틀엔디언으로 읽는다). 아래 위치 값은 모두 공개 규격인 Apple 기술 문서 TN1150(「HFS Plus Volume Format」)에서만 가져왔고 GPL 소스는 보지 않았다. 모든 줄은 시험에서 바이트 단위로 만든 그림 파일로만 확인했으며, macOS가 실제로 만든 볼륨과는 아직 대조하지 않았다.
+
+| 구조 | 오프셋과 너비 | 근거 |
+|---|---|---|
+| HFS 래퍼 MDB | 서명 `BD` 0x00/u16, 할당 블록 크기 0x14/u32, 첫 블록 섹터 0x1C/u16, 내장 서명 `H+`/`HX` 0x7C/u16, 시작 블록 0x7E/u16, 블록 수 0x80/u16 | Apple TN1150 |
+| 볼륨 헤더(512 B, +1024, 예비는 끝 − 1024) | 서명 0x00/u16(`H+` v4 / `HX` v5), 판 0x02/u16, 속성 0x04/u32(비트 8 언마운트, 비트 13 저널), journalInfoBlock 0x0C/u32, 시각 0x10/0x14(1904-01-01 UTC부터 초), 파일/폴더 수 0x20/0x24, blockSize 0x28/u32, totalBlocks 0x2C/u32, freeBlocks 0x30/u32, nextCatalogID 0x40/u32, allocation/extents/catalog/attributes 포크 0x70/0xC0/0x110/0x160(각 80 B) | Apple TN1150 |
+| ForkData·Extent | logicalSize 0x00/u64, clumpSize 0x08/u32, totalBlocks 0x0C/u32, 인라인 조각 8개 0x10(startBlock u32, blockCount u32) | Apple TN1150 |
+| 할당 비트맵 | 상위 비트 우선(MSB-first): 블록 `b`는 바이트 `b / 8`의 비트 `7 - (b % 8)` | Apple TN1150 |
+| B-tree 마디·헤더 | 기술자(14 B): fLink 0x00/u32, bLink 0x04/u32, 종류 0x08/i8(−1 리프, 0 색인, 1 헤더, 2 지도), 높이 0x09/u8, 기록 수 0x0A/u16. 끝에서 거꾸로 쌓이는 u16 위치 표. 헤더 기록(106 B): 깊이 0x00/u16, rootNode 0x02/u32, leafRecords 0x06/u32, firstLeaf 0x0A/u32, nodeSize 0x12/u16, totalNodes 0x16/u32, keyCompareType 0x25/u8(`0xBC` 대소문자 구분 HFSX, `0xCF` 대소문자 무시 HFS+), 속성 0x26/u32(비트 1 큰 키) | Apple TN1150 |
+| 목록(Catalog) 기록 | 키: keyLength u16, parentID u32, UTF-16BE 이름 길이 u16 + 글자. 폴더(0x0001, 88 B): folderID 0x08/u32, 시각 0x0C/0x10. 파일(0x0002, 248 B): fileID 0x08/u32, 시각 0x0C/0x10, owner/group/mode/special 0x20/0x24/0x2A/0x2C, Finder type/creator 0x30/0x34(하드 링크는 `hlnk`/`hfs+`, `HFS+ Private Data/iNode<N>` 참조), dataFork 0x58, resourceFork 0xA8 | Apple TN1150 |
+| Extents Overflow | 키: keyLength u16(10), forkType u8(0x00 데이터, 0xFF 리소스), pad u8, fileID u32, startBlock u32. 값: 조각 8개(64 B) | Apple TN1150 |
+| 저널 | `JournalInfoBlock`: flags 0x00/u32(비트 0 내부, 비트 1 외부 장치, 비트 2 초기화 필요), offset 0x24/u64, size 0x2C/u64. `journal_header`: magic 0x00(`0x4A4E4C78`), endian 0x04(`0x12345678`), start 0x08/u64, end 0x10/u64, size 0x18/u64, blhdr_size 0x20/u32, checksum 0x24/u32, jhdr_size 0x28/u32, 선택 sequence_num 0x2C/u32. `block_list_header`: max_blocks 0x00/u16, num_blocks 0x02/u16, bytes_used 0x04/u32, checksum 0x08/u32, `binfo[]` 0x10(각 16 B: bnum u64 512바이트 섹터, bsize u32, next u32). 검사합: `cksum = (cksum << 8) ^ (cksum + byte)`, 끝에서 `~cksum` | Apple TN1150 |
+
+## APFS (Apple File System Reference)
+
+모든 값은 리틀엔디언이다. 위치 값은 공개 규격인 Apple 「Apple File System Reference」와 BSD-3-Clause 공개 LZFSE 참고 규격(`docs/licenses/lzfse.txt`)에서만 가져왔고 GPL 소스는 보지 않았다. 모든 줄은 시험에서 만든 합성 그림 파일로만 확인했으며, macOS가 실제로 만든 컨테이너와는 아직 대조하지 않았다.
+
+| 구조 | 오프셋과 너비 | 근거 |
+|---|---|---|
+| `obj_phys_t` (32 B) | Fletcher-64 검사합 0x00/u64(8바이트 이후 `0xFFFFFFFF` 나머지 계산), oid 0x08/u64, xid 0x10/u64, type 0x18/u32(하위 16비트), subtype 0x1C/u32 | Apple File System Reference |
+| `nx_superblock_t` | 매직 `"NXSB"` 0x20/u32, block_size 0x24/u32, block_count 0x28/u64, UUID 0x48/16 B, xp_desc_blocks 0x68/u32, xp_desc_base 0x70/u64, xp_desc_index 0x88/u32, xp_desc_len 0x8C/u32, spaceman_oid 0x98/u64, omap_oid 0xA0/u64, max_file_systems 0xB4/u32, fs_oid[] 0xB8 | Apple File System Reference |
+| `omap_phys_t` (88 B) | flags 0x20/u32, tree_oid 0x30/u64. 키 `(oid u64, xid u64)`, 값 `(flags u32, size u32, paddr u64)` | Apple File System Reference |
+| `apfs_superblock_t` | 매직 `"APSB"` 0x20/u32, fs_index 0x24/u32, meta_crypto 0x60(20 B), omap_oid 0x80/u64, root_tree_oid 0x88/u64, extentref_tree_oid 0x90/u64, snap_meta_tree_oid 0x98/u64, num_snapshots 0xE0/u64, vol_uuid 0xF0/16 B, fs_flags 0x108/u64(`0x01` 비암호화, `0x08` 단일 키, `0x10` 키백), volname 0x2C0/256 B | Apple File System Reference |
+| `btree_node_phys_t` (56 B) | flags 0x20/u16(1 루트, 2 리프, 4 고정 KV), level 0x22/u16, nkeys 0x24/u32, table_space 0x28(off/len u16), free_space 0x2C. 목차(TOC) 0x38(4 B `kvoff_t` 또는 8 B `kvloc_t`). 루트 마디 끝 40 B에 `btree_info_t` | Apple File System Reference |
+| FS-tree 기록 | 키 헤더 u64: 상위 4비트 종류(1 스냅샷 메타, 3 inode, 4 확장 속성, 8 파일 조각, 9 디렉터리 기록), 하위 60비트 객체 ID. inode(92 B + `xf_blob_t`), 해시 디렉터리 기록(len/hash u32 + UTF-8 이름), 파일 조각(logical u64 → len/flags u64 + phys_block u64), 확장 속성(인라인 또는 스트림), 스냅샷 메타(sblock_oid, 이름) | Apple File System Reference |
+| `com.apple.decmpfs` | 매직 `"fpmc"` 0x00/u32, 종류 0x04/u32(3/4 zlib, 7/8 LZVN, 11/12 LZFSE), 원래 크기 0x08/u64. 종류 4는 빅엔디언 리소스 포크 헤더 + 리틀엔디언 `(off, len)` 표, 종류 8/12는 리틀엔디언 u32 청크 위치 표. LZFSE는 `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$` 블록 지원 | Apple BSD-3-Clause LZFSE 공개 규격(`docs/licenses/lzfse.txt`) |
+
+[Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html) · [Apple File System Reference](https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf) · [Apple LZFSE (BSD-3-Clause)](https://github.com/lzfse/lzfse)

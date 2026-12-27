@@ -642,3 +642,34 @@ cargo check --all-targets --target x86_64-unknown-linux-musl            tests/tu
 ```
 
 하지 않은 것: Windows, macOS, 카메라, mkfs.fat, mkexfatfs가 만든 볼륨. macOS와 Windows에서는 컴파일 말고는 아무것도 돌리지 않았다.
+
+## HFS+, HFSX, APFS
+
+맥 디스크(HFS+, 저널 복구가 되는 HFS+/HFSX, 스냅샷·체크포인트·남은 B-tree 노드·클론·`com.apple.decmpfs` zlib/LZVN/LZFSE 압축 해제·암호화 볼륨 거부가 들어간 APFS 컨테이너/볼륨)를 새 `src/fs_mac`이 읽는다(SPEC 6.14, D108~D112). 새 외부 크레이트는 추가하지 않았고 Apple의 BSD-3-Clause LZFSE 라이선스 고지는 `docs/licenses/lzfse.txt`에 두었다. 모든 시험 이미지는 Rust 코드로 만들었고 디스크 도구·마운트·실제 장치는 쓰지 않았다.
+
+최종 게이트 전에 해결한 초기 실패:
+- `tests/mac.rs`가 `necrofs filter`에 `--filter` 대신 `--where`를 넘겨 실패(수정 완료).
+- `src/fs_mac/hfs/volume.rs::build_plans`가 살아 있는 하드링크 프록시의 빈 포크를 사설 inode 대상의 포크와 비교해, 바뀌지 않은 하드링크를 `PREV_VERSION`/`PARTIAL`로 잘못 표시(대상 inode를 먼저 찾도록 수정 완료).
+- 앞서 단위 시험에서 무작위 손상 뒤 크기·extent 범위가 묶이지 않아 60초 시간 초과가 난 문제, `decode_lzfse_v1` 헤더 길이와 FSE 표 구성 오류, Rust 1.100 clippy 경고도 모두 수정했다.
+
+Linux 개발 기계에서 실행한 최종 게이트:
+
+```text
+cargo fmt --check                                       exit 0
+cargo clippy --locked --all-targets -- -D warnings      exit 0 (경고 0)
+cargo test --locked --no-fail-fast                      exit 0: 22 programs, 279 passed, 0 failed, 0 ignored
+  신규: fs_mac:: 5(무작위 손상 200회 포함), tests/mac.rs 2
+scripts/third_party_licenses.py (릴리스 대상 5개 모두)  exit 0
+  x86_64-unknown-linux-musl:  94 components, 88 license texts
+  aarch64-unknown-linux-musl: 94 components, 88 license texts
+  aarch64-apple-darwin:       96 components, 91 license texts
+  x86_64-apple-darwin:        96 components, 91 license texts
+  x86_64-pc-windows-msvc:     88 components, 80 license texts
+cargo check --locked --all-targets --target x86_64-pc-windows-gnu              exit 0 (기존 src/update.rs:948 미사용 import 경고 1개)
+cargo check --locked --target x86_64-unknown-linux-musl --bin necrofs --test mac  exit 0
+cargo check --locked --target aarch64-unknown-linux-musl --bin necrofs         cc-rs에서 실패(aarch64-linux-musl-gcc 미설치)
+cargo check --locked --target {aarch64,x86_64}-apple-darwin --bin necrofs      ring/cc-rs에서 실패(Darwin C 툴체인 미설치)
+cargo check --locked --target x86_64-pc-windows-msvc --bin necrofs             ring/cc-rs에서 실패(lib.exe / MSVC 툴체인 미설치)
+```
+
+하지 않은 것: 실제 macOS(`hdiutil`, `newfs_hfs`, `newfs_apfs`)가 만든 볼륨, 실제 `libcompression`이 압축한 `decmpfs` 파일, LZFSE `bvx2` 왕복 인코더 시험(`bvx-`, `bvxn`, `bvx1`만 왕복 시험 있음; `bvx2`는 명세 기반 구현), macOS·Windows 실기 실행 시험.

@@ -1,6 +1,6 @@
 # necrofs
 
-Ext3·Ext4 디스크, 그리고 USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
+Ext3·Ext4 디스크, USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16, 그리고 macOS의 HFS+·HFSX·비암호화 APFS 볼륨에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
 
 ![왼쪽은 지워진 파일, 오른쪽은 복구할 폴더](docs/images/files.ko.png)
 
@@ -59,7 +59,8 @@ necrofs dump --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite -
 - 덮어쓴 자료, 그리고 SSD가 삭제 뒤 곧 하는 TRIM으로 지워진 자료를 되살리는 것.
 - 모든 파일의 이름을 찾는 것. 빈 공간에서만 찾은 것은 이름이 없거나, 추정한 이름이라고 표시된다.
 - LVM 볼륨, 소프트웨어 RAID 구성원, 암호화 볼륨을 읽는 것. 알아보고 그렇다고 알린다.
-- Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12가 아닌 파일시스템을 읽는 것.
+- Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12, HFS+, HFSX, 비암호화 APFS가 아닌 파일시스템을 읽는 것.
+- 암호화된 APFS 볼륨(FileVault나 하드웨어 묶음 암호화)을 읽는 것. 비밀번호 해제는 아직 없으며, 애플 실리콘 맥 내장 SSD는 하드웨어로 묶여 있어 떼어 낸 디스크로는 풀 수 없다.
 - exFAT·FAT에서 꺼낸 파일이 온전하다고 장담하는 것. 이 형식들은 삭제 기록을 남기지 않아서 이런 파일은 기껏해야 「확인 안 됨」이다. 이름, 크기, 첫 클러스터는 남지만, 큰 파일의 나머지 자리는 짐작하는 경우가 많다. 자리를 다른 파일이 다시 쓴 파일은 손상으로 표시하고 지금 그 자리를 쓰는 파일 이름을 알려 준다. [FAT와 exFAT](#fat와-exfat) 참고.
 - Linux가 아닌 곳에서 새 Ext 이미지나 블록 장치로 내보내는 것.
 
@@ -82,6 +83,24 @@ necrofs dump --source /dev/sdc --partition 1 --catalog /다른디스크/stick.sq
 ```
 
 지금까지는 시험이 만든 그림 파일만 읽어 봤다. Windows, Mac, 카메라가 쓴 실제 메모리는 아직 읽어 보지 않았다.
+
+## 맥 디스크 (HFS+, HFSX, APFS)
+
+necrofs는 HFS+, HFSX(대소문자 구분), 비암호화 APFS 볼륨을 같은 명령과 두 칸 화면으로 읽기 전용 직접 읽는다:
+
+- **HFS+와 HFSX**: 할당 비트맵, 목록(Catalog)·조각(Extents Overflow) B-tree(UTF-16BE 이름, 하드 링크, 리소스 포크), 예비 볼륨 헤더, 원형 저널 전체를 읽는다. 검사합이 맞는 저널 묶음에서 지워지기 전 목록이 남고 블록이 아직 비어 있으면 `EXACT_EXTENT`·`VERIFIED`가 된다. 다른 파일이 덮은 블록은 `PARTIAL`과 `reused_by`, 이미 돌아 덮인 저널은 `JOURNAL_WRAPPED`로 알린다.
+- **APFS**: 컨테이너(`NXSB`)·볼륨(`APSB`)·객체 지도·B-tree 마디의 Fletcher-64 검사합을 확인한다. 근거 등급을 셋으로 정직하게 나눈다: 스냅샷(`SNAPSHOT`, `engine:snapshot`, 가장 높음), 기록 시점(`CHECKPOINT`, `engine:checkpoint`, 높음), 빈 자리에 남은 B-tree 마디(`MAPPED_ORPHAN`, `engine:orphan`, 중간, 절대 `VERIFIED` 아님). 복제(`CLONED_EXTENT`)와 투명 압축(`com.apple.decmpfs`: zlib 3/4, LZVN 7/8, LZFSE 11/12)을 푼다.
+- **암호화된 APFS**: 짐작하지 않고 `ENCRYPTED_APFS`로 정직하게 알린 뒤 멈춘다. 비밀번호 해제는 이번에 넣지 않았다. 애플 실리콘 맥 내장 SSD처럼 하드웨어로 묶인 암호화는 떼어 낸 디스크로는 풀 수 없다.
+
+```sh
+necrofs devices --source mac-disk.img
+necrofs inspect --source mac-disk.img --live-tree --json
+necrofs scan --source mac-disk.img --catalog /다른디스크/mac.sqlite
+necrofs filter --source mac-disk.img --catalog /다른디스크/mac.sqlite --filter engine:snapshot
+necrofs dump --source mac-disk.img --catalog /다른디스크/mac.sqlite --target /다른디스크/recovered
+```
+
+지금까지는 시험에서 만든 그림 파일만 읽어 봤고, macOS가 실제로 만든 디스크는 아직 읽어 보지 않았다.
 
 ## 화면으로 쓰기
 

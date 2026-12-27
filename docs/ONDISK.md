@@ -75,3 +75,34 @@ All values are little endian. Offsets of the boot sector and of directory entrie
 [fatgen103](https://download.microsoft.com/download/1/6/1/161ba512-40e2-4cc9-843a-923143f3456c/fatgen103.doc) · [exFAT file system specification](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification)
 
 The values tested on built images: FAT12 with 2,847 clusters of 512 bytes, FAT16 with 4,200, FAT32 with 65,600, and exFAT with 1,024 clusters of 4 KiB, a compressed up-case table of 60 bytes, NoFatChain files and chained, fragmented files.
+
+## HFS+ and HFSX (Apple TN1150)
+
+All values are big endian except the HFS+ journal when its `endian` marker at offset `0x04` indicates little endian. Offsets below are taken exclusively from Apple Technical Note TN1150 ("HFS Plus Volume Format"). No GPL source was read. Every row was checked only against images built byte by byte in the tests, not against a volume formatted by macOS.
+
+| Structure | Fields (byte offset, width) | Evidence |
+|---|---|---|
+| HFS wrapper MDB | signature `BD` at 0x00/u16, allocation block size 0x14/u32, first block sector 0x1C/u16, embedded signature `H+`/`HX` at 0x7C/u16, start block 0x7E/u16, block count 0x80/u16 | Apple TN1150 |
+| Volume Header (512 B at +1024, alternate at end − 1024) | signature 0x00/u16 (`H+` v4 / `HX` v5), version 0x02/u16, attributes 0x04/u32 (bit 8 unmounted, bit 13 journaled), journalInfoBlock 0x0C/u32, dates 0x10/0x14 (seconds since 1904-01-01 UTC), file/folder counts 0x20/0x24, blockSize 0x28/u32, totalBlocks 0x2C/u32, freeBlocks 0x30/u32, nextCatalogID 0x40/u32, allocation/extents/catalog/attributes forks at 0x70/0xC0/0x110/0x160 (80 B each) | Apple TN1150 |
+| ForkData & Extent | logicalSize 0x00/u64, clumpSize 0x08/u32, totalBlocks 0x0C/u32, 8 inline extents at 0x10 (each: startBlock u32, blockCount u32) | Apple TN1150 |
+| Allocation file | MSB-first bitmap: block `b` is bit `7 - (b % 8)` of byte `b / 8` | Apple TN1150 |
+| B-tree node & header | descriptor (14 B): fLink 0x00/u32, bLink 0x04/u32, kind 0x08/i8 (−1 leaf, 0 index, 1 header, 2 map), height 0x09/u8, numRecords 0x0A/u16; backward u16 record offset table at node end. Header record (106 B): depth 0x00/u16, rootNode 0x02/u32, leafRecords 0x06/u32, firstLeaf 0x0A/u32, nodeSize 0x12/u16, totalNodes 0x16/u32, keyCompareType 0x25/u8 (`0xBC` binary/case-sensitive HFSX, `0xCF` case-folding HFS+), attributes 0x26/u32 (bit 1 big keys) | Apple TN1150 |
+| Catalog records | key: keyLength u16, parentID u32, UTF-16BE name length u16 + code units. Folder (0x0001, 88 B): folderID 0x08/u32, dates 0x0C/0x10. File (0x0002, 248 B): fileID 0x08/u32, dates 0x0C/0x10, owner/group/mode/special 0x20/0x24/0x2A/0x2C, Finder type/creator 0x30/0x34 (`hlnk`/`hfs+` for hard links pointing to `HFS+ Private Data/iNode<N>`), dataFork 0x58, resourceFork 0xA8 | Apple TN1150 |
+| Extents overflow | key: keyLength u16 (10), forkType u8 (0x00 data, 0xFF resource), pad u8, fileID u32, startBlock u32; value: 8 extent descriptors (64 B) | Apple TN1150 |
+| Journal | `JournalInfoBlock`: flags 0x00/u32 (bit 0 in-FS, bit 1 external, bit 2 needs init), offset 0x24/u64, size 0x2C/u64. `journal_header`: magic 0x00 (`0x4A4E4C78`), endian 0x04 (`0x12345678`), start 0x08/u64, end 0x10/u64, size 0x18/u64, blhdr_size 0x20/u32, checksum 0x24/u32, jhdr_size 0x28/u32, optional sequence_num 0x2C/u32. `block_list_header`: max_blocks 0x00/u16, num_blocks 0x02/u16, bytes_used 0x04/u32, checksum 0x08/u32, `binfo[]` at 0x10 (16 B each: bnum u64 512-byte sector, bsize u32, next u32). Rolling checksum: `cksum = (cksum << 8) ^ (cksum + byte)`, finalized with `~cksum` | Apple TN1150 |
+
+## APFS (Apple File System Reference)
+
+All values are little endian. Offsets are taken exclusively from Apple's public "Apple File System Reference" specification and Apple's open-source BSD-3-Clause LZFSE reference (`docs/licenses/lzfse.txt`). No GPL source was read. Every row was checked only against synthetic images built in tests, not against a container written by macOS.
+
+| Structure | Fields (byte offset, width) | Evidence |
+|---|---|---|
+| `obj_phys_t` (32 B) | Fletcher-64 checksum 0x00/u64 (computed over bytes 8..end mod `0xFFFFFFFF`), oid 0x08/u64, xid 0x10/u64, type 0x18/u32 (low 16 bits), subtype 0x1C/u32 | Apple File System Reference |
+| `nx_superblock_t` | magic `"NXSB"` 0x20/u32, block_size 0x24/u32, block_count 0x28/u64, UUID 0x48/16 B, xp_desc_blocks 0x68/u32, xp_desc_base 0x70/u64, xp_desc_index 0x88/u32, xp_desc_len 0x8C/u32, spaceman_oid 0x98/u64, omap_oid 0xA0/u64, max_file_systems 0xB4/u32, fs_oid[] 0xB8 | Apple File System Reference |
+| `omap_phys_t` (88 B) | flags 0x20/u32, tree_oid 0x30/u64. Keys: `(oid u64, xid u64)`; values: `(flags u32, size u32, paddr u64)` | Apple File System Reference |
+| `apfs_superblock_t` | magic `"APSB"` 0x20/u32, fs_index 0x24/u32, meta_crypto 0x60 (20 B), omap_oid 0x80/u64, root_tree_oid 0x88/u64, extentref_tree_oid 0x90/u64, snap_meta_tree_oid 0x98/u64, num_snapshots 0xE0/u64, vol_uuid 0xF0/16 B, fs_flags 0x108/u64 (`0x01` unencrypted, `0x08` one-key, `0x10` keybag), volname 0x2C0/256 B | Apple File System Reference |
+| `btree_node_phys_t` (56 B) | flags 0x20/u16 (1 root, 2 leaf, 4 fixed KV), level 0x22/u16, nkeys 0x24/u32, table_space 0x28 (off/len u16), free_space 0x2C; TOC at 0x38 (4 B `kvoff_t` or 8 B `kvloc_t`); `btree_info_t` (40 B) at end of root node | Apple File System Reference |
+| FS-tree records | key header u64: upper 4 bits type (1 snap meta, 3 inode, 4 xattr, 8 file extent, 9 drec), lower 60 bits object id. Inode (92 B + `xf_blob_t`), hashed drec (len/hash u32 + UTF-8 name), file extent (logical u64 -> len/flags u64 + phys_block u64), xattr (embedded or stream dstream_id), snapshot metadata (sblock_oid, name) | Apple File System Reference |
+| `com.apple.decmpfs` | magic `"fpmc"` 0x00/u32, compression_type 0x04/u32 (3/4 zlib, 7/8 LZVN, 11/12 LZFSE), uncompressed_size 0x08/u64. Type 4 uses BE resource fork header + LE `(off, len)` chunk table; types 8/12 use LE u32 chunk offset table. LZFSE supports `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$` | Apple BSD-3-Clause LZFSE reference (`docs/licenses/lzfse.txt`) |
+
+[Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html) · [Apple File System Reference](https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf) · [Apple LZFSE (BSD-3-Clause)](https://github.com/lzfse/lzfse)

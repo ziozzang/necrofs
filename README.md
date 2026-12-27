@@ -1,6 +1,6 @@
 # necrofs
 
-Recover deleted files, with their names, from Ext3 and Ext4 disks, and from the exFAT, FAT32 and FAT16 of USB sticks and memory cards. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
+Recover deleted files, with their names, from Ext3 and Ext4 disks, from the exFAT, FAT32 and FAT16 of USB sticks and memory cards, and from macOS HFS+, HFSX and unencrypted APFS volumes. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 
@@ -59,7 +59,8 @@ Verified files go to `files/`, damaged or uncertain ones to `files_partial/`, an
 - Bring back data that was overwritten, or erased by TRIM, which SSDs do soon after a deletion.
 - Name every file. What is found only in free space often has no name, or a guessed one marked as such.
 - Read LVM volumes, software RAID members and encrypted volumes. It recognizes them and says so.
-- Read anything but Ext2, Ext3, Ext4, exFAT, FAT32, FAT16 and FAT12.
+- Read anything but Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12, HFS+, HFSX and unencrypted APFS.
+- Read encrypted APFS volumes (FileVault or hardware-bound). Password unlocking is not implemented, and Apple Silicon internal SSDs use hardware-bound encryption that cannot be decrypted offline when removed.
 - Promise that a file from exFAT or FAT is intact. These formats keep no record of deletions, so such files are at best "unverified": the name, size and first cluster survive, and where the rest of a larger file was is often assumed. Files whose space is used again are marked damaged and the file now using it is named. See [FAT and exFAT](#fat-and-exfat).
 - Write recovered files to a new Ext image or a block device outside Linux.
 
@@ -82,6 +83,24 @@ necrofs dump --source /dev/sdc --partition 1 --catalog /other-disk/stick.sqlite 
 ```
 
 Only images built by the tests have been read so far, not a stick written by Windows, a Mac or a camera.
+
+## macOS disks (HFS+, HFSX and APFS)
+
+necrofs reads HFS+, HFSX (case-sensitive) and unencrypted APFS volumes directly and read-only from the same commands and two-panel screen:
+
+- **HFS+ and HFSX**: reads Allocation File bitmaps, Catalog and Extents Overflow B-trees (including UTF-16BE names, hard links and resource forks), Alternate Volume Headers, and the circular journal buffer. Pre-deletion catalog records surviving in a checksum-verified journal batch earn `EXACT_EXTENT` / `VERIFIED` when their blocks remain unallocated and nonzero; reused blocks report `PARTIAL` with `reused_by`, and overwritten rings report `JOURNAL_WRAPPED`.
+- **APFS**: verifies Fletcher-64 checksums on container superblocks (`NXSB`), volume superblocks (`APSB`), object maps and B-tree nodes. Uses three honest evidence tiers: `SNAPSHOT` (`engine:snapshot`, highest confidence), `CHECKPOINT` (`engine:checkpoint`, high confidence), and `MAPPED_ORPHAN` (`engine:orphan`, medium confidence, never `VERIFIED`). Supports clones (`CLONED_EXTENT`) and `com.apple.decmpfs` transparent compression (zlib 3/4, LZVN 7/8, LZFSE 11/12).
+- **Encrypted APFS**: encrypted volumes are reported honestly with `ENCRYPTED_APFS` and skipped/stopped without guessing. Password unlocking is not implemented. Apple Silicon internal SSDs are hardware-encrypted and cannot be read offline when removed.
+
+```sh
+necrofs devices --source mac-disk.img
+necrofs inspect --source mac-disk.img --live-tree --json
+necrofs scan --source mac-disk.img --catalog /other-disk/mac.sqlite
+necrofs filter --source mac-disk.img --catalog /other-disk/mac.sqlite --filter engine:snapshot
+necrofs dump --source mac-disk.img --catalog /other-disk/mac.sqlite --target /other-disk/recovered
+```
+
+Only synthetic images built by the tests have been read so far, not real disks formatted by macOS.
 
 ## The screen
 

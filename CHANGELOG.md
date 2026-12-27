@@ -1,5 +1,23 @@
 # Changes
 
+## Unreleased
+
+Adds read-only support for macOS disks: HFS+, HFSX (with journal recovery) and unencrypted APFS (with snapshots, checkpoints, orphan nodes, clones and `decmpfs` decompression).
+
+### New
+
+- **HFS+ and HFSX** (Apple TN1150): primary and alternate Volume Headers (`-1024` bytes), HFS wrapper offset, MSB-first Allocation File bitmap, Extents Overflow B-tree, Catalog B-tree (UTF-16BE, case-insensitive and case-sensitive), hard links via `HFS+ Private Data/iNode<N>`, and resource forks (`.rsrc`, `RESOURCE_FORK`).
+- **HFS+ journal recovery**: scans the full circular journal ring, checks TN1150 checksums, and recovers pre-deletion catalog/extents records (`EXACT_EXTENT` / `VERIFIED` when intact and unallocated; `PARTIAL` with `reused_by` when reused; `TRIMMED_SUSPECT` when all zeros; honest `JOURNAL_WRAPPED` / `JOURNAL_DAMAGED` / `NO_JOURNAL` reporting).
+- **APFS** (Apple File System Reference): Fletcher-64-verified `NXSB` container superblocks, checkpoint descriptor ring, `omap_phys_t` object maps, `APSB` volume superblocks, FS-trees, clones (`CLONED_EXTENT`), and transparent compression (`com.apple.decmpfs` zlib 3/4, LZVN 7/8, LZFSE 11/12 via pure-Rust decoders; BSD-3-Clause LZFSE notice in `docs/licenses/lzfse.txt`).
+- **Three honest APFS evidence tiers**: `SNAPSHOT` (`engine:snapshot`, highest confidence), `CHECKPOINT` (`engine:checkpoint`, high confidence), and `MAPPED_ORPHAN` (`engine:orphan`, medium confidence, never `VERIFIED`).
+- **Encrypted APFS refusal**: encrypted APFS volumes are detected and refused honestly with `ENCRYPTED_APFS`.
+
+### Known limits
+
+- Password unlocking for encrypted APFS volumes is not implemented; Apple Silicon internal SSDs use hardware-bound encryption that cannot be decrypted offline when removed.
+- Tested only on synthetic images built in tests, not on physical drives formatted by macOS (nor cross-tested against Apple's `libcompression` encoder).
+- HFS+ does not record per-file deletion timestamps.
+
 ## 0.4.0
 
 Reads USB sticks, memory cards and camera cards (exFAT, FAT32, FAT16, FAT12) as well as Ext.
