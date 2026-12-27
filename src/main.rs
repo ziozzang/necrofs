@@ -25,6 +25,7 @@ mod progress;
 mod recover;
 mod safety;
 mod schema;
+mod smart;
 mod tui;
 mod update;
 mod wipe;

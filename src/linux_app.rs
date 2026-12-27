@@ -411,9 +411,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Devices {
             usb, watch: true, ..
         } => disk::report::watch(usb, output),
-        Cmd::Devices { usb, .. } => {
-            output.report(&serde_json::json!({"devices": safety::platform::devices(usb)?}))
-        }
+        Cmd::Devices { usb, smart, .. } => output.report(&disk::report::devices(usb, smart)?),
         Cmd::Inspect(o) => inspect(o, output),
         Cmd::Journal(o) => journal(o, output),
         Cmd::Timeline(o) => timeline(o, output),
@@ -462,6 +460,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Part(args) => crate::part::run(args, output),
         Cmd::Check(args) => crate::check::run(args, output),
         Cmd::Fs(args) => crate::fs_write::run(args, output),
+        Cmd::Smart(args) => crate::smart::run(args, output),
     }
 }
 

@@ -110,6 +110,10 @@ impl Output {
                 "safety",
                 "Review planned filesystem allocations, warnings, and note that writes go to disk only without notifying the OS kernel.",
             ),
+            "smart" => (
+                "safety",
+                "Review hardware identity and health warnings. If status is CRITICAL_IMAGING_RECOMMENDED, run necrofs image create immediately before scanning.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -724,6 +728,11 @@ mod tests {
             "FS_WRITE_UNSUPPORTED",
             "DIRTY_FILESYSTEM",
             "INSUFFICIENT_SPACE",
+            "smart",
+            "CRITICAL_IMAGING_RECOMMENDED",
+            "NOT_A_PHYSICAL_DISK",
+            "SMART_UNSUPPORTED_BY_BRIDGE",
+            "SMART_CHECKSUM_BAD",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

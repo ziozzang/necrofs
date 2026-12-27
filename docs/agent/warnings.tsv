@@ -121,3 +121,8 @@ F2FS_CP_ERROR_FLAG	The latest F2FS checkpoint carries CP_ERROR_FLAG.
 F2FS_CP_FSCK_NEEDED	The latest F2FS checkpoint carries CP_FSCK_FLAG and requests fsck.f2fs.
 F2FS_ORPHAN_SCAN_LIMIT	The F2FS Main area exceeded the orphan node scan cap; later segments were not scanned.
 F2FS_WALK_LIMIT	The F2FS directory walk reached its safety bound; later entries remain unlisted.
+CRITICAL_IMAGING_RECOMMENDED	S.M.A.R.T. reports failing-disk indicators (non-zero NVMe critical_warning or media_errors, low available spare, ATA reallocated/pending/offline uncorrectable sectors, or an attribute at or below threshold). Run necrofs image create immediately before scanning.
+NOT_A_PHYSICAL_DISK	The source is a regular image file, directory, or virtual block device (such as loop/dm/md/zram/nbd) that has no physical disk S.M.A.R.T. telemetry.
+PERMISSION_DENIED	Opening the physical disk for S.M.A.R.T. inspection requires administrator/root privileges (or CAP_SYS_RAWIO on Linux).
+SMART_UNSUPPORTED_BY_BRIDGE	The USB/storage bridge or platform backend does not support pass-through S.M.A.R.T. queries for this device.
+SMART_CHECKSUM_BAD	The ATA SMART data or thresholds 512-byte page failed its two's-complement checksum; treat reported attribute values with caution.

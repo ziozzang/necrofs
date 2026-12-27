@@ -69,6 +69,9 @@ pub(crate) enum Cmd {
         /// With --source, compare the disk with an earlier devices --source report saved in this file.
         #[arg(long, value_name = "REPORT", requires = "source")]
         same_as: Option<PathBuf>,
+        /// Enrich listed physical disks with read-only S.M.A.R.T. health and hardware identity details.
+        #[arg(long, conflicts_with_all = ["source", "watch"])]
+        smart: bool,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -142,6 +145,8 @@ pub(crate) enum Cmd {
     Check(crate::check::CheckArgs),
     /// Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, and Ext2/3/4 (dry-run by default).
     Fs(crate::fs_write::FsArgs),
+    /// Inspect disk S.M.A.R.T. health and hardware identity details (strictly read-only).
+    Smart(crate::smart::SmartArgs),
 }
 
 #[derive(clap::Args)]
@@ -719,6 +724,14 @@ const HELP: &[ManualEntry] = &[
         "put --source disk.img --file report.txt --dest /report.txt --dry-run",
         "mkdir --source disk.img --path /notes --out-image updated.img",
         "rm --source disk.img --path /old.txt --dry-run"
+    ),
+    entry!(
+        "smart",
+        "Reads disk S.M.A.R.T. health telemetry and hardware identity details directly (NVMe Identify/Log Page 0x02 and ATA IDENTIFY/SMART Data+Thresholds via SAT-4 pass-through on Linux, read-only OS storage queries on Windows, and honest fallback reporting on macOS) without calling smartctl. Strictly read-only (0 bytes written) and permitted in --agent mode. Regular image files report NOT_A_PHYSICAL_DISK. Flags dying drives as CRITICAL_IMAGING_RECOMMENDED and advises running necrofs image create immediately before scanning.",
+        "safety",
+        "--source /dev/nvme0n1 --json",
+        "--source disk.img --json",
+        "--source /dev/sda"
     ),
 ];
 
