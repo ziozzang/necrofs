@@ -25,7 +25,7 @@ Commands:
   image        Create a raw, E01, or AFF4 backup image, or write an image to an unmounted target
   part         Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes)
   check        Check filesystem and partition-table integrity, with selective safe offline repair (dry-run by default)
-  fs           Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, and Ext2/3/4 (dry-run by default)
+  fs           Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, Ext2/3/4, NTFS, and HFS+/HFSX (dry-run by default)
   smart        Inspect disk S.M.A.R.T. health and hardware identity details (strictly read-only)
   clone        Smart direct disk/partition clone with optional auto-expand, auto-shrink, and GUID regeneration (dry-run by default; refuses --agent)
   diff         Compare two disk or container images read-only across live files, ransomware indicators, and optional byte blocks

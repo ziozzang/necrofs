@@ -18,8 +18,6 @@ mod containers;
 mod fat;
 #[path = "common/mac.rs"]
 mod mac;
-#[path = "common/ntfs.rs"]
-mod ntfs;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1225,28 +1223,7 @@ fn safety_gates_and_honest_refusals() {
         assert!(err.contains("UNSUPPORTED_FEATURE"), "{label}: {err}");
     }
 
-    // 4. NTFS and APFS -> FS_WRITE_UNSUPPORTED (exit 20, 0 bytes modified).
-    let ntfs_path = dir.path().join("ntfs.img");
-    let ntfs_bytes = ntfs::NtfsBuilder::new("TEST").finish();
-    fs::write(&ntfs_path, &ntfs_bytes).unwrap();
-    let nsha = sha256_file(&ntfs_path);
-    let (code, _, err) = run(&[
-        "fs",
-        "put",
-        "--source",
-        ntfs_path.to_str().unwrap(),
-        "--file",
-        payload.to_str().unwrap(),
-        "--dest",
-        "/a.bin",
-        "--allow-write",
-        "--i-understand-this-erases",
-        ntfs_path.to_str().unwrap(),
-    ]);
-    assert_eq!(code, 20, "expected exit 20 for NTFS: {err}");
-    assert!(err.contains("FS_WRITE_UNSUPPORTED"), "{err}");
-    assert_eq!(sha256_file(&ntfs_path), nsha);
-
+    // 4. APFS -> FS_WRITE_UNSUPPORTED (exit 20, 0 bytes modified).
     let apfs_path = dir.path().join("apfs.img");
     let apfs_fix = mac::build_apfs_image(false);
     fs::write(&apfs_path, &apfs_fix.bytes).unwrap();

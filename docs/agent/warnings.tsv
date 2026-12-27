@@ -105,7 +105,7 @@ ENCRYPTED_FILESYSTEM	The partition uses volume encryption (such as BitLocker) an
 UNSUPPORTED_RESIZE	Offline resizing is not supported for this filesystem format or unformatted partition.
 FAT_TABLE_LIMIT	Growing past this size would exceed the existing FAT table capacity and require shifting the data area.
 EXT_GDT_LIMIT	Growing past this size would exceed existing/reserved Ext group descriptor table blocks.
-FS_WRITE_UNSUPPORTED	Mount-free writes are not supported for this filesystem format (such as NTFS, HFS+/HFSX, APFS, or FAT12). Read-only recovery remains available. Supported write targets are FAT16, FAT32, exFAT, and Ext2/Ext3/Ext4.
+FS_WRITE_UNSUPPORTED	Mount-free writes are not supported for this filesystem format (such as APFS or FAT12). Read-only recovery remains available. Supported write targets are FAT16, FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, and HFS+/HFSX.
 EWF_V2_UNSUPPORTED	The source uses the EWF v2 (.Ex01) signature, which necrofs does not currently support.
 AFF4_ENCRYPTED	The AFF4 container uses ZIP encryption or encrypted RDF metadata and cannot be read without decryption support.
 EWF_SECTION_SKIPPED	An auxiliary non-data EWF v1 section (such as error2, session, or ltree) was skipped while opening the container.

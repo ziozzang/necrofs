@@ -1453,3 +1453,70 @@ fn tui_copy_local_file_to_ext4_requires_typed_confirmation_and_writes() {
     };
     assert_eq!(entry.sha256.as_deref(), Some(expected_hash.as_str()));
 }
+
+#[test]
+fn probe_writable_fs_enables_ntfs_hfs_and_refuses_apfs_bitlocker() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Minimal valid NTFS boot sector header.
+    let mut ntfs = vec![0u8; 64 * 1024];
+    ntfs[0..3].copy_from_slice(&[0xEB, 0x52, 0x90]);
+    ntfs[3..11].copy_from_slice(b"NTFS    ");
+    ntfs[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
+    ntfs[0x0D] = 8;
+    ntfs[0x15] = 0xF8;
+    ntfs[0x28..0x30].copy_from_slice(&127u64.to_le_bytes());
+    ntfs[0x30..0x38].copy_from_slice(&4u64.to_le_bytes());
+    ntfs[0x38..0x40].copy_from_slice(&2u64.to_le_bytes());
+    ntfs[0x40] = 0xF6;
+    ntfs[0x44] = 1;
+    ntfs[0x1FE..0x200].copy_from_slice(&[0x55, 0xAA]);
+    let p_ntfs = dir.path().join("ntfs.img");
+    std::fs::write(&p_ntfs, &ntfs).unwrap();
+    assert_eq!(
+        crate::fs_write::probe_writable_fs(&p_ntfs, 0, ntfs.len() as u64),
+        Some("ntfs")
+    );
+
+    // Minimal HFS+ and HFSX volume headers.
+    for (sig, ver, want, name) in [
+        (0x482Bu16, 4u16, Some("hfs+"), "hfsplus.img"),
+        (0x4858u16, 5u16, Some("hfsx"), "hfsx.img"),
+    ] {
+        let mut hfs = vec![0u8; 8192];
+        hfs[1024..1026].copy_from_slice(&sig.to_be_bytes());
+        hfs[1026..1028].copy_from_slice(&ver.to_be_bytes());
+        hfs[1024 + 0x28..1024 + 0x2C].copy_from_slice(&4096u32.to_be_bytes());
+        hfs[1024 + 0x2C..1024 + 0x30].copy_from_slice(&2u32.to_be_bytes());
+        let p = dir.path().join(name);
+        std::fs::write(&p, &hfs).unwrap();
+        assert_eq!(
+            crate::fs_write::probe_writable_fs(&p, 0, hfs.len() as u64),
+            want
+        );
+    }
+
+    // APFS container header -> None.
+    let mut apfs = vec![0u8; 4096];
+    apfs[0x20..0x24].copy_from_slice(&0x4253_584Eu32.to_le_bytes());
+    apfs[0x24..0x28].copy_from_slice(&4096u32.to_le_bytes());
+    apfs[0x28..0x30].copy_from_slice(&1u64.to_le_bytes());
+    let p_apfs = dir.path().join("apfs.img");
+    std::fs::write(&p_apfs, &apfs).unwrap();
+    assert_eq!(
+        crate::fs_write::probe_writable_fs(&p_apfs, 0, apfs.len() as u64),
+        None
+    );
+
+    // BitLocker header -> None.
+    let mut bl = vec![0u8; 4096];
+    bl[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+    bl[3..11].copy_from_slice(b"-FVE-FS-");
+    bl[0x1FE..0x200].copy_from_slice(&[0x55, 0xAA]);
+    let p_bl = dir.path().join("bl.img");
+    std::fs::write(&p_bl, &bl).unwrap();
+    assert_eq!(
+        crate::fs_write::probe_writable_fs(&p_bl, 0, bl.len() as u64),
+        None
+    );
+}

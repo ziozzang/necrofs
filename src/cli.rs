@@ -160,7 +160,7 @@ pub(crate) enum Cmd {
     Part(crate::part::PartArgs),
     /// Check filesystem and partition-table integrity, with selective safe offline repair (dry-run by default).
     Check(crate::check::CheckArgs),
-    /// Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, and Ext2/3/4 (dry-run by default).
+    /// Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, Ext2/3/4, NTFS, and HFS+/HFSX (dry-run by default).
     Fs(crate::fs_write::FsArgs),
     /// Inspect disk S.M.A.R.T. health and hardware identity details (strictly read-only).
     Smart(crate::smart::SmartArgs),
@@ -766,7 +766,7 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "fs",
-        "Performs mount-free file injection (put), directory creation (mkdir), and removal (rm) on FAT16, FAT32, exFAT, and Ext2/Ext3/Ext4 raw disks or raw .img files (NTFS, HFS+/HFSX, and APFS are honestly refused with FS_WRITE_UNSUPPORTED; virtual disk containers are refused with READONLY_CONTAINER). Defaults to --dry-run (0 bytes written). In-place writes require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse mounted/system disks (exit 22), refuse dirty filesystems (DIRTY_FILESYSTEM, exit 20), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED). Pass --out-image NEW_FILE to keep --source strictly O_RDONLY. Writes go strictly to disk only without notifying the OS kernel.",
+        "Performs mount-free file injection (put), directory creation (mkdir), and removal (rm) on FAT16, FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, and HFS+/HFSX raw disks or raw .img files (APFS and FAT12 are honestly refused with FS_WRITE_UNSUPPORTED; BitLocker with BITLOCKER_ENCRYPTED; virtual disk containers with READONLY_CONTAINER). Defaults to --dry-run (0 bytes written). In-place writes require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse mounted/system disks (exit 22), refuse dirty filesystems and journals (DIRTY_FILESYSTEM, exit 20), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED). Pass --out-image NEW_FILE to keep --source strictly O_RDONLY. Writes go strictly to disk only without notifying the OS kernel.",
         "safety",
         "put --source disk.img --file report.txt --dest /report.txt --dry-run",
         "mkdir --source disk.img --path /notes --out-image updated.img",
