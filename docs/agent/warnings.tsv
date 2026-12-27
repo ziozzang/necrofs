@@ -142,3 +142,27 @@ ZFS_MISSING_VDEV	The ZFS pool uses RAID-Z or multiple top-level vdevs absent fro
 ZFS_BLK_CHECKSUM_BAD	A ZFS block pointer failed Fletcher-4 or SHA-256 checksum verification.
 READONLY_FS_REPAIR_UNSUPPORTED	ISO 9660, UDF, and SquashFS v4 are read-only optical or compressed filesystems; offline repair is not supported.
 PARTITION_TOO_SMALL	The partition is too small to hold a valid filesystem of the requested type.
+FALLBACK_BACKUP_BOOT_SECTOR	The primary FAT32, exFAT, or NTFS boot sector was missing or damaged; necrofs automatically recovered filesystem geometry from the backup boot sector.
+FALLBACK_ALTERNATE_VOLUME_HEADER	The primary HFS+ or HFSX volume header was unusable; necrofs automatically recovered geometry from the alternate volume header near the end of the volume.
+FALLBACK_BACKUP_SUPERBLOCK	The primary XFS superblock at sector 0 was missing or corrupted; necrofs automatically recovered geometry from the backup AG1 superblock.
+BTRFS_BACKUP_ROOT_ROLLBACK	The latest Btrfs root tree was corrupted or unreadable; necrofs rolled back to an older valid entry in super_roots[4].
+F2FS_CHECKPOINT_FALLBACK	The newer F2FS checkpoint copy was damaged or inconsistent; necrofs fell back to the alternate valid checkpoint pack.
+FRAGMENTED_CARVE	A carved file was reassembled across non-contiguous free-space clusters using structural marker/page matching; verify contents before trusting.
+OVERLAY_SOURCE_MISMATCH	The NFOVL001 overlay base size or fingerprint does not match the provided --source file; inspect or regenerate the overlay before applying.
+OVERLAY_EMPTY	The operation produced no modified byte ranges, so no overlay patches were committed.
+SCAN_IN_PROGRESS	Results or recovered files were emitted before the full scan completed; more candidates may appear once scanning finishes.
+ESP_MISSING	No UEFI EFI System Partition (ESP) was found on the GPT/MBR disk.
+ESP_BOOTLOADER_MISSING	Expected UEFI PE bootloader binary (such as bootx64.efi or bootmgfw.efi) was not found inside the ESP.
+ESP_BOOTLOADER_CORRUPT	A UEFI PE bootloader binary failed DOS/PE header or signature validation.
+BCD_HIVE_CORRUPT	The Windows BCD registry hive could not be parsed cleanly (missing regf header, bad checksum, or corrupt cell tree).
+BCD_MISSING_BOOTMGFW	The Windows BCD references bootmgfw.efi or a Windows loader path that is missing from the ESP.
+BCD_DISK_GUID_MISMATCH	The Windows BCD GPT disk GUID does not match the disk header; boot repair can update it safely offline.
+BCD_PARTITION_GUID_MISMATCH	The Windows BCD GPT partition GUID does not match the Windows/ESP partition; boot repair can update it safely offline.
+BCD_MBR_SIGNATURE_MISMATCH	The Windows BCD MBR disk signature does not match the MBR header; boot repair can update it safely offline.
+LINUX_FSTAB_UUID_MISMATCH	An /etc/fstab UUID or PARTUUID entry does not match the detected on-disk filesystem UUID or GPT PARTUUID.
+LINUX_GRUB_UUID_MISMATCH	A GRUB configuration UUID or root reference does not match the detected on-disk filesystem UUID or GPT PARTUUID.
+LINUX_LOADER_UUID_MISMATCH	A systemd-boot loader entry UUID or PARTUUID does not match the detected on-disk filesystem UUID or GPT PARTUUID.
+MBR_NO_ACTIVE_PARTITION	No legacy MBR partition entry has the active/bootable flag (0x80) set.
+MBR_MULTIPLE_ACTIVE_PARTITIONS	More than one legacy MBR partition entry is marked active (0x80), which confuses some BIOS firmware.
+MBR_PROTECTIVE_MISSING	A GPT disk is missing a valid protective MBR entry (type 0xEE) in sector 0.
+BOOT_REPAIR_REFUSED	A planned boot repair patch was refused because the target filesystem or edit could not be validated safely.

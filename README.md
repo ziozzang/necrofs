@@ -2,7 +2,7 @@
 
 **English** · [한국어](README.ko.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · [Español](README.es.md)
 
-Cross-platform, mount-free disk recovery, forensic analysis, S.M.A.R.T. health inspection, smart imaging/cloning, two-image diff, OS artifact extraction, universal unallocated carving, YARA-lite rule matching, offline HTML/Markdown reporting, encrypted-volume unlocking (with user-supplied keys), integrity checking, pure-Rust partition formatting, and read-only HTTP evidence serving — as a single static binary, an embeddable Rust library crate, **and** C/Python bindings. necrofs reads physical drives, raw `.img` files, virtual disk containers (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), forensic images (`.E01`, `.aff4`), and remote HTTP/HTTPS byte-range URLs directly and **read-only by default** — with zero kernel mounts required on Linux, macOS, and Windows.
+Cross-platform, mount-free disk recovery, forensic analysis, S.M.A.R.T. health inspection, smart & bad-sector rescue imaging/cloning, Copy-on-Write shadow repair overlays, Windows/Linux boot repair, deep backup-header recovery & fragmented carving, two-image diff, OS artifact extraction, YARA-lite rule matching, offline HTML/Markdown reporting, encrypted-volume unlocking (with user-supplied keys), integrity checking, pure-Rust partition formatting, and read-only HTTP evidence serving — as a single static binary, an embeddable Rust library crate, **and** C/Python bindings. necrofs reads physical drives, raw `.img` files, virtual disk containers (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), forensic images (`.E01`, `.aff4`), and remote HTTP/HTTPS byte-range URLs directly and **read-only by default** — with zero kernel mounts required on Linux, macOS, and Windows.
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 
@@ -85,7 +85,7 @@ sudo ./necrofs                       # open the two-panel screen and pick a disk
 ```
 
 1. **Choose a target** (left: disks/images, right: partitions & filesystem regions). Press **`p`** to open the Partition Editor (**`s`** to resize, **`f`** to format), **`h`** for S.M.A.R.T. health, **`k`**/`R` for integrity check/repair, **`g`** for the imaging & clone wizard, **`U`** to unlock LUKS/BitLocker (masked key input), **`D`** to diff against an earlier image, or **`A`** to view OS forensic artifacts.
-2. **Scan** (`F2`): Quick (journal only), Full (journal + orphan maps + free space), or Find specific file (fast `--only`).
+2. **Scan** (`F2`): Quick (journal only), Full (journal + orphan maps + free space), or Find specific file (fast `--only`). Live streaming scans run non-blockingly so you can browse, preview, and dump while scanning (auto-pausing during recovery); the docked bottom progress bar shows a `▁▂▃▄▅▆▇█` sparkline speed graph, MiB/s, block position & block size, elapsed/ETA, and **`z`** pause / **`Z`** stop across all 8 languages. CLI `necrofs scan --stream` emits incremental NDJSON events backed by SQLite WAL commits.
 3. **Inspect & copy**: `F3` previews text/hex; **`i`** toggles forensic columns (entropy, MIME, flags, SHA-1/MD5); `F4` filters by Kind (`LIVE`/`DEL`/`PREV`), State, anomaly flags, and MACB dates; `F6` shows deletion timeline & evidence; Space marks files; **`P`** copies a host file onto FAT16/32, exFAT, Ext2/3/4, NTFS, or HFS+/HFSX (write-gated).
 4. **Recover** (`F5`): writes marked files to a separate disk (`files/`, `files_partial/`, `manifest.json`).
 
@@ -247,13 +247,40 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.1.0 deep recovery, rescue, boot repair & shadow repair overlay
+
+```sh
+# Copy-on-Write NFOVL001 shadow repair overlay: record repairs without touching --source, preview, then commit or roll back
+necrofs check --source disk.img --repair --shadow-overlay fix.ovl
+necrofs scan --source disk.img --overlay fix.ovl
+necrofs overlay inspect --source disk.img --overlay fix.ovl --json
+necrofs overlay apply --source disk.img --overlay fix.ovl --dry-run
+necrofs overlay apply --source disk.img --overlay fix.ovl --allow-write --i-understand-this-erases disk.img
+necrofs overlay rollback --source disk.img --backup fix.nfovlbak --allow-write --i-understand-this-erases disk.img
+
+# Filesystem-aware multi-pass bad-sector rescue (ddrescue-compatible mapfile, --resume = 0 re-reads)
+necrofs image rescue --source /dev/sdb --out /other-disk/rescue.img --map /other-disk/rescue.map --resume
+
+# Mount-free Windows/Linux boot diagnostics and safe offline repair (ESP PE, BCD regf, GRUB/systemd-boot/fstab, MBR)
+necrofs boot check --source disk.img --json
+necrofs boot repair --source disk.img --shadow-overlay bootfix.ovl
+necrofs boot check --source disk.img --overlay bootfix.ovl --json
+
+# Fragmented file carving (PNG, SQLite, JPEG) & live streaming NDJSON scan
+necrofs carve --source disk.img --fragmented --out /other-disk/carved
+necrofs scan --source disk.img --stream --catalog /other-disk/case.sqlite
+```
+
+- **Automatic backup-header fallback & rollback**: FAT32/exFAT/NTFS backup VBRs, HFS+/HFSX alternate volume headers, XFS AG1 backup superblocks, Btrfs `super_roots[4]` generation rollback, and F2FS dual-checkpoint fallback activate automatically with explicit `FALLBACK_*` / `BTRFS_BACKUP_ROOT_ROLLBACK` / `F2FS_CHECKPOINT_FALLBACK` warnings.
+- **NTFS large-directory writes**: `$INDEX_ALLOCATION` B-tree promotion, height ≥ 2 splits, and rebalance/collapse on `fs rm` (verified with an 85-file real `mkntfs` stress suite).
+
 ## Use as a Rust library crate
 
 Disable default features (`cli`, `tui`, `update`) to embed the lightweight core engine without `clap`, `crossterm`, `unicode-width`, or `ureq`:
 
 ```toml
 [dependencies]
-necrofs = { version = "1.0.0", default-features = false }
+necrofs = { version = "1.1.0", default-features = false }
 ```
 
 ```rust
@@ -346,7 +373,12 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | `diff` / `artifacts` / `carve` / `report` | Read-only (0 B) | — | — | Allowed (read-only) | RO mount safe | Allowed (read-only, incl. remote HTTP) |
 | `serve` | Read-only HTTP/1.1 (`405` on writes) | — | — | Allowed (read-only) | RO mount safe | Served read-only; non-loopback requires auth or `--allow-unauthenticated` |
 | `check` (no `--repair`) | Read-only (0 B) | — | — | Allowed (read-only) | RO mount warns | Allowed (read-only, incl. remote HTTP) |
-| `check --repair` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
+| `boot check` | Read-only (0 B) | — | — | Allowed (read-only) | RO mount warns | Allowed (read-only; accepts `--overlay`) |
+| `boot repair` | `--dry-run` (0 B) | `--out-image` / `--shadow-overlay` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER`; `--shadow-overlay` allowed) |
+| `overlay inspect` | Read-only (0 B) | — | — | Allowed (read-only) | RO mount safe | Verifies source fingerprint (`OVERLAY_SOURCE_MISMATCH`) |
+| `overlay apply/rollback` | `--dry-run` (0 B) | — | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER`) |
+| `image rescue` | Read-only source (0 B) | Writes new image + mapfile | — | Allowed (read-only source) | RO mount warns | Raw/device rescue source |
+| `check --repair` | `--dry-run` (0 B) | `--out-image` / `--shadow-overlay` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
 | `fs put/mkdir/rm` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
 | `part` (mutating) / `resize` | `--dry-run` (0 B) | `--out-image NEW_FILE` (`resize`) | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
 | `wipe` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (raw only; remote exit 22) |
@@ -373,11 +405,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | Complete feature, schema, container, and safety specification |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | On-disk layout register (Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, VM & E01/AFF4 containers, GPT/MBR/`.nfpart`) |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Sequential architectural decisions (`D1`–`D159`) |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Sequential architectural decisions (`D1`–`D165`) |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Test strategy, fixtures, and verification suites |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux, macOS, and Windows internals and device-check matrix |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Stage-by-stage verification evidence and test logs |
-| [CHANGELOG.md](CHANGELOG.md) | Release history (`0.2.0`–`1.0.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Release history (`0.2.0`–`1.1.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Embedded manual (`necrofs agent-guide`): workflow, safety, exit codes, filters, engines, outputs, limits, troubleshooting |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Historical v0.2 design review (kept for provenance) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Repository contributor guide |

@@ -248,13 +248,22 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.1.0 Récupération profonde, sauvetage, réparation de démarrage et overlay shadow
+
+- **Overlay Copy-on-Write shadow (`NFOVL001`)** : `--shadow-overlay <PATH>` sur `check --repair`, `part`, `fs put|mkdir|rm` et `boot repair` conserve `--source` en `O_RDONLY` ; `--overlay <PATH>` prévisualise dans toutes les commandes de lecture (y compris `boot check`). `necrofs overlay inspect|apply|rollback` fonctionne en simulation par défaut avec sauvegarde `.nfovlbak` et contrôle d'empreinte (`OVERLAY_SOURCE_MISMATCH`).
+- **Imagerie de sauvetage multi-passes (`necrofs image rescue`)** : mapfile compatible `ddrescue` (`--resume`, zéro relecture), priorité aux métadonnées et fichiers actifs, et copie en 4 phases (rapide, scrape, découpage, réessai).
+- **Diagnostic et réparation de démarrage sans montage (`necrofs boot check|repair`)** : UEFI ESP PE, ruches Windows BCD `regf` GUID/MBR, Linux `systemd-boot`/GRUB/`/etc/fstab` UUID/PARTUUID et drapeaux MBR ; simulation par défaut, sauvegarde `.nfpart`, `--out-image`/`--shadow-overlay`, écriture disque uniquement (`kernel_notified: false`).
+- **Repli d'en-têtes de secours, rollback Btrfs/F2FS et carving fragmenté** : VBR de secours FAT32/exFAT/NTFS, en-tête alternatif HFS+/HFSX, superbloc AG1 XFS, rollback Btrfs `super_roots[4]`, double checkpoint F2FS et `necrofs carve --fragmented` (PNG, SQLite, JPEG).
+- **Écriture B-tree grands répertoires NTFS** : promotion `$INDEX_ALLOCATION`, scissions hauteur ≥ 2 et rééquilibrage `fs rm` (testé avec 85 fichiers `mkntfs`).
+- **Scan en flux continu et sparkline** : le TUI permet de parcourir, prévisualiser et exporter pendant le scan (pause auto lors de la récupération) avec barre inférieure `▁▂▃▄▅▆▇█`, MiB/s, position/taille de bloc, écoulé/ETA et `z` pause / `Z` arrêt (8 langues). CLI `scan --stream` émet du NDJSON avec commits SQLite WAL.
+
 ## Utiliser comme bibliothèque Rust
 
 Désactivez les fonctionnalités par défaut (`cli`, `tui`, `update`) pour intégrer le moteur léger sans `clap`, `crossterm`, `unicode-width` ni `ureq` :
 
 ```toml
 [dependencies]
-necrofs = { version = "1.0.0", default-features = false }
+necrofs = { version = "1.1.0", default-features = false }
 ```
 
 ```rust
@@ -374,11 +383,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | Spécification complète des fonctionnalités, schémas, conteneurs et sécurité |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | Registre des structures sur disque (Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, conteneurs VM & E01/AFF4, GPT/MBR/`.nfpart`) |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Décisions d'architecture séquentielles (`D1`–`D159`) |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Décisions d'architecture séquentielles (`D1`–`D165`) |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Stratégie de test, jeux d'essai et suites de vérification |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Détails internes Linux, macOS et Windows et matrice de contrôle |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Preuves de vérification étape par étape et journaux de tests |
-| [CHANGELOG.md](CHANGELOG.md) | Historique des versions (`0.2.0`–`1.0.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Historique des versions (`0.2.0`–`1.1.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Manuel intégré (`necrofs agent-guide`) : flux, sécurité, codes de sortie, filtres, moteurs, sorties, limites, dépannage |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Revue de conception historique v0.2 (conservée pour traçabilité) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Guide des contributeurs du dépôt |

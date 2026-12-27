@@ -59,6 +59,9 @@ pub(crate) struct BootCheckArgs {
     /// Disk, raw image, or read-only virtual/forensic container to inspect read-only.
     #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
+    /// Read through an NFOVL001 shadow repair overlay without modifying --source.
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
+    pub overlay: Option<PathBuf>,
     /// Emit machine-readable JSON.
     #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
@@ -72,6 +75,9 @@ pub(crate) struct BootRepairArgs {
     /// Keep --source strictly O_RDONLY and apply repairs to a brand-new copy.
     #[cfg_attr(feature = "cli", arg(long, value_name = "COPY"))]
     pub out_image: Option<PathBuf>,
+    /// Keep --source strictly O_RDONLY and record repairs in an NFOVL001 CoW shadow overlay.
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
+    pub shadow_overlay: Option<PathBuf>,
     /// Explicit destination path for the pre-write `.nfpart` backup.
     #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
     pub backup: Option<PathBuf>,
@@ -226,6 +232,8 @@ pub struct BootRepairPlan {
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_overlay: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_path: Option<String>,
     pub actions: Vec<BootRepairAction>,
@@ -444,7 +452,7 @@ fn probe_fs_and_uuid(
     ("unknown".into(), None, None)
 }
 
-fn analyze(source_path: &Path, reader: &BlockReader) -> Result<Analysis> {
+fn analyze(source_path: &Path, overlay: Option<&Path>, reader: &BlockReader) -> Result<Analysis> {
     let disk_size = reader.length;
     let read_at = |off: u64, buf: &mut [u8]| reader.read_shared(off, buf);
 
@@ -562,7 +570,14 @@ fn analyze(source_path: &Path, reader: &BlockReader) -> Result<Analysis> {
     warnings.extend(bcd_res.warnings);
     issues.extend(bcd_res.issues);
 
-    let linux_res = linux::inspect_linux(source_path, reader, &table_kind, &esp_res, &partitions);
+    let linux_res = linux::inspect_linux(
+        source_path,
+        overlay,
+        reader,
+        &table_kind,
+        &esp_res,
+        &partitions,
+    );
     warnings.extend(linux_res.warnings);
     issues.extend(linux_res.issues);
 
@@ -603,14 +618,14 @@ fn analyze(source_path: &Path, reader: &BlockReader) -> Result<Analysis> {
 /// Strictly read-only boot diagnostics on a raw disk, image, or supported container.
 pub fn check_boot(path: impl AsRef<Path>) -> Result<BootReport> {
     let reader = BlockReader::open_path(path.as_ref())?;
-    Ok(analyze(path.as_ref(), &reader)?.report)
+    Ok(analyze(path.as_ref(), None, &reader)?.report)
 }
 
 /// Build a read-only boot repair plan without writing any bytes.
 pub fn plan_boot_repair(path: impl AsRef<Path>) -> Result<BootRepairPlan> {
     let path = path.as_ref();
     let reader = BlockReader::open_path(path)?;
-    let mut analysis = analyze(path, &reader)?;
+    let mut analysis = analyze(path, None, &reader)?;
     let is_container = reader.container_format().is_some();
     drop(reader);
 
@@ -689,6 +704,7 @@ pub fn plan_boot_repair(path: impl AsRef<Path>) -> Result<BootRepairPlan> {
         applied: false,
         source: path.display().to_string(),
         out_image: None,
+        shadow_overlay: None,
         backup_path: None,
         actions,
         refused,
@@ -701,6 +717,7 @@ pub fn plan_boot_repair(path: impl AsRef<Path>) -> Result<BootRepairPlan> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RepairMode {
     DryRun,
+    ShadowOverlay,
     OutImage,
     InPlace,
 }
@@ -709,6 +726,7 @@ impl RepairMode {
     fn as_str(self) -> &'static str {
         match self {
             Self::DryRun => "dry_run",
+            Self::ShadowOverlay => "shadow_overlay",
             Self::OutImage => "out_image",
             Self::InPlace => "in_place",
         }
@@ -719,6 +737,18 @@ fn resolve_repair_mode(args: &BootRepairArgs, agent: bool) -> Result<RepairMode>
     if args.backup.is_some() && args.no_backup {
         return Err(Error::Usage(
             "cannot combine --backup with --no-backup".into(),
+        ));
+    }
+    if args.shadow_overlay.is_some() && (args.backup.is_some() || args.no_backup) {
+        return Err(Error::Usage(
+            "cannot combine --shadow-overlay with --backup or --no-backup".into(),
+        ));
+    }
+    if args.shadow_overlay.is_some()
+        && (args.out_image.is_some() || args.allow_write || args.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --shadow-overlay with --out-image or in-place write flags (--allow-write / --i-understand-this-erases)".into(),
         ));
     }
     if agent && (args.allow_write || args.i_understand_this_erases.is_some()) {
@@ -734,6 +764,9 @@ fn resolve_repair_mode(args: &BootRepairArgs, agent: bool) -> Result<RepairMode>
     }
     if args.dry_run {
         return Ok(RepairMode::DryRun);
+    }
+    if args.shadow_overlay.is_some() {
+        return Ok(RepairMode::ShadowOverlay);
     }
     if args.out_image.is_some() {
         return Ok(RepairMode::OutImage);
@@ -857,9 +890,10 @@ fn apply_patches(
 }
 
 fn run_check(args: BootCheckArgs, output: Output) -> Result<()> {
-    let (src, reader) = Selection::open_all(&args.source)?;
+    let (src, reader) =
+        Selection::open_all_remote_with_overlay(&args.source, &[], None, args.overlay.as_deref())?;
     let _ = src.access()?;
-    let mut report = analyze(&args.source, &reader)?.report;
+    let mut report = analyze(&args.source, args.overlay.as_deref(), &reader)?.report;
     report.warnings.extend(src.warnings());
     if args.json || output.agent {
         return output.report(&report);
@@ -903,13 +937,23 @@ fn run_check(args: BootCheckArgs, output: Output) -> Result<()> {
 
 fn run_repair(args: BootRepairArgs, output: Output) -> Result<()> {
     let mode = resolve_repair_mode(&args, output.agent)?;
-    crate::part::refuse_readonly_container(&args.source)?;
+    if mode != RepairMode::ShadowOverlay {
+        crate::part::refuse_readonly_container(&args.source)?;
+    }
 
     let (src, reader) = Selection::open_all(&args.source)?;
     let total_len = reader.length;
     let mut warnings = src.warnings();
 
     match mode {
+        RepairMode::ShadowOverlay => {
+            let _ = src.access()?;
+            let ov_path = args
+                .shadow_overlay
+                .as_deref()
+                .ok_or_else(|| Error::Usage("missing --shadow-overlay path".into()))?;
+            crate::overlay::guard_overlay_output(&src, ov_path)?;
+        }
         RepairMode::InPlace => {
             let meta = fs::symlink_metadata(&src.path)?;
             if meta.file_type().is_symlink() {
@@ -963,7 +1007,7 @@ fn run_repair(args: BootRepairArgs, output: Output) -> Result<()> {
         }
     }
 
-    let analysis = analyze(&args.source, &reader)?;
+    let analysis = analyze(&args.source, None, &reader)?;
     let sector_size = analysis.report.sector_size;
     let extra_backup_ranges = analysis.extra_backup_ranges;
     drop(reader);
@@ -1032,6 +1076,7 @@ fn run_repair(args: BootRepairArgs, output: Output) -> Result<()> {
     warnings.extend(pre_check.warnings.iter().cloned());
 
     let mut backup_path_out: Option<String> = None;
+    let mut shadow_overlay_out: Option<String> = None;
     let mut bytes_written = 0u64;
     let mut applied = false;
     let mut post_check: Option<BootReport> = None;
@@ -1041,6 +1086,48 @@ fn run_repair(args: BootRepairArgs, output: Output) -> Result<()> {
 
     match mode {
         RepairMode::DryRun => {}
+        RepairMode::ShadowOverlay => {
+            let ov_path = args
+                .shadow_overlay
+                .as_deref()
+                .ok_or_else(|| Error::Usage("missing --shadow-overlay path".into()))?;
+            let abs_out = crate::overlay::guard_overlay_output(&src, ov_path)?;
+            if has_work {
+                let writer = std::rc::Rc::new(std::cell::RefCell::new(
+                    crate::overlay::OverlayWriter::open_source(&src.path, "boot_repair")?,
+                ));
+                for sp in &analysis.sector_patches {
+                    writer.borrow_mut().write_at(sp.offset, &sp.bytes)?;
+                    bytes_written = bytes_written.saturating_add(sp.bytes.len() as u64);
+                }
+                crate::overlay::with_active_overlay(writer.clone(), || {
+                    for fp in &valid_file_patches {
+                        crate::fs_write::put_bytes_on_slice(
+                            &src.path,
+                            fp.part_start,
+                            fp.part_len,
+                            &fp.path,
+                            &fp.new_bytes,
+                            true,
+                            true,
+                        )?;
+                        bytes_written = bytes_written.saturating_add(fp.new_bytes.len() as u64);
+                    }
+                    Ok(())
+                })?;
+                let stats = writer.borrow().finish(&abs_out)?;
+                shadow_overlay_out = Some(stats.path);
+                let (_, post_reader) = Selection::open_all_remote_with_overlay(
+                    &args.source,
+                    &[],
+                    None,
+                    Some(abs_out.as_path()),
+                )?;
+                let mut pc = analyze(&args.source, Some(abs_out.as_path()), &post_reader)?.report;
+                pc.mode = mode.as_str().to_owned();
+                post_check = Some(pc);
+            }
+        }
         RepairMode::OutImage => {
             let out_path = args
                 .out_image
@@ -1147,6 +1234,7 @@ fn run_repair(args: BootRepairArgs, output: Output) -> Result<()> {
             applied,
             source: args.source.display().to_string(),
             out_image: out_image_str,
+            shadow_overlay: shadow_overlay_out,
             backup_path: backup_path_out,
             actions,
             refused,
@@ -1181,6 +1269,9 @@ fn run_repair(args: BootRepairArgs, output: Output) -> Result<()> {
     if let Some(ref o) = outcome.plan.out_image {
         writeln!(out, "  output image: {o}")?;
     }
+    if let Some(ref ov) = outcome.plan.shadow_overlay {
+        writeln!(out, "  shadow overlay: {ov}")?;
+    }
     for act in &outcome.plan.actions {
         writeln!(
             out,
@@ -1191,7 +1282,12 @@ fn run_repair(args: BootRepairArgs, output: Output) -> Result<()> {
     for r in &outcome.plan.refused {
         writeln!(out, "  [REFUSED] {} {}: {}", r.code, r.location, r.detail)?;
     }
-    if outcome.plan.applied {
+    if outcome.plan.shadow_overlay.is_some() {
+        writeln!(
+            out,
+            "Shadow overlay written. --source was not modified; preview with `necrofs boot check --source <SOURCE> --overlay <OVERLAY>`."
+        )?;
+    } else if outcome.plan.applied {
         writeln!(out, "{}", outcome.plan.notice)?;
     } else {
         writeln!(

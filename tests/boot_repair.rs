@@ -1456,3 +1456,106 @@ fn corrupt_pe_magic_and_ambiguous_linux_root_refused() {
     );
     assert_eq!(plan.refused.len(), 2);
 }
+
+#[test]
+fn boot_repair_shadow_overlay_and_check_overlay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let disk = tmp.path().join("linux-ovl.img");
+    let ovl = tmp.path().join("bootfix.ovl");
+    let ds = disk.to_str().unwrap();
+    let os = ovl.to_str().unwrap();
+    setup_gpt_disk(&disk, "ext4");
+
+    mkdir(&disk, 1, "/EFI");
+    mkdir(&disk, 1, "/EFI/BOOT");
+    mkdir(&disk, 1, "/loader");
+    mkdir(&disk, 1, "/loader/entries");
+    put_bytes(
+        &disk,
+        1,
+        "/EFI/BOOT/BOOTX64.EFI",
+        &make_valid_efi_pe(0x8664, 10),
+        tmp.path(),
+    );
+    let old_uuid = "11111111-2222-3333-4444-555555555555";
+    let old_partuuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    put_bytes(
+        &disk,
+        1,
+        "/loader/entries/linux.conf",
+        format!(
+            "title Test Linux\nlinux /vmlinuz\noptions root=PARTUUID={old_partuuid} rootwait rw\n"
+        )
+        .as_bytes(),
+        tmp.path(),
+    );
+    mkdir(&disk, 2, "/etc");
+    put_bytes(
+        &disk,
+        2,
+        "/etc/fstab",
+        format!("UUID={old_uuid} / ext4 defaults 0 1\n").as_bytes(),
+        tmp.path(),
+    );
+
+    // Incompatible flag combinations fail with exit 2.
+    for extra in [
+        vec!["--out-image", tmp.path().join("x.img").to_str().unwrap()],
+        vec!["--allow-write"],
+        vec!["--no-backup"],
+    ] {
+        let mut args = vec!["boot", "repair", "--source", ds, "--shadow-overlay", os];
+        args.extend(extra);
+        let (code, _, _) = run(&args);
+        assert_eq!(code, 2, "expected usage error for {args:?}");
+    }
+
+    let sha_before = sha256_file(&disk);
+    let rep: Value = serde_json::from_str(&must_ok(&[
+        "boot",
+        "repair",
+        "--source",
+        ds,
+        "--shadow-overlay",
+        os,
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(rep["ok"], Value::Bool(true), "repair={rep}");
+    assert_eq!(rep["plan"]["mode"], "shadow_overlay");
+    assert_eq!(rep["plan"]["applied"], Value::Bool(false));
+    assert_eq!(rep["plan"]["kernel_notified"], Value::Bool(false));
+    assert!(rep["plan"]["shadow_overlay"].is_string());
+    assert_eq!(rep["post_check"]["ok"], Value::Bool(true));
+    assert_eq!(sha256_file(&disk), sha_before, "source must stay untouched");
+
+    // Plain check still sees broken boot; --overlay check sees repaired boot.
+    let raw_chk: Value =
+        serde_json::from_str(&must_ok(&["boot", "check", "--source", ds, "--json"])).unwrap();
+    assert_eq!(raw_chk["ok"], Value::Bool(false));
+
+    let ovl_chk: Value = serde_json::from_str(&must_ok(&[
+        "boot",
+        "check",
+        "--source",
+        ds,
+        "--overlay",
+        os,
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(ovl_chk["ok"], Value::Bool(true), "ovl_chk={ovl_chk}");
+    assert_eq!(ovl_chk["issues"].as_array().unwrap().len(), 0);
+
+    let insp: Value = serde_json::from_str(&must_ok(&[
+        "overlay",
+        "inspect",
+        "--source",
+        ds,
+        "--overlay",
+        os,
+        "--json",
+    ]))
+    .unwrap();
+    assert!(insp["range_count"].as_u64().unwrap() > 0);
+}

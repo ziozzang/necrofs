@@ -247,13 +247,22 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.1.0 ディープリカバリ・不良セクタ救出・ブート修復・シャドウオーバーレイ
+
+- **Copy-on-Write シャドウ修復オーバーレイ（`NFOVL001`）**：`check --repair`、`part` 書込系、`fs put|mkdir|rm`、`boot repair` で `--shadow-overlay <PATH>` を使うと `--source` を `O_RDONLY` のまま修復内容を記録でき、`boot check` を含む読取コマンドで `--overlay <PATH>` 透過プレビューが可能です。`necrofs overlay inspect|apply|rollback` はドライラン標準、`.nfovlbak` ロールバックバックアップ、元画像フィンガープリント検証（`OVERLAY_SOURCE_MISMATCH`）を備えます。
+- **ファイルシステム認識・多段階不良セクタ救出（`necrofs image rescue`）**：`ddrescue` 互換マップファイル（`--resume` で再読込 0 回）、メタデータ／既存ファイル優先取得、4 段階コピー（高速・スクレープ・分割・リトライ）に対応します。
+- **マウント不要の Windows/Linux ブート診断・安全オフライン修復（`necrofs boot check|repair`）**：UEFI ESP PE、Windows BCD `regf` GUID/MBR、Linux `systemd-boot`/GRUB/`/etc/fstab` UUID/PARTUUID、MBR アクティブ／保護フラグを検証・修復します（ドライラン標準、`.nfpart` バックアップ、`--out-image`/`--shadow-overlay`、`kernel_notified: false`）。
+- **バックアップヘッダー自動フォールバック・ロールバック・断片化カービング**：FAT32/exFAT/NTFS バックアップ VBR、HFS+/HFSX 代替ボリュームヘッダー、XFS AG1 バックアップスーパーブロック、Btrfs `super_roots[4]` ロールバック、F2FS デュアルチェックポイント切替、`necrofs carve --fragmented`（PNG、SQLite、JPEG）に対応します。
+- **NTFS 大規模ディレクトリ B-tree 書込**：`$INDEX_ALLOCATION` 昇格、高さ 2 以上の分割、`fs rm` リバランスを実 `mkntfs` 85 ファイル負荷テストで検証済みです。
+- **ライブストリーミングスキャン・速度スパークライン**：TUI でスキャン中も閲覧・プレビュー・復元が可能（復元中は自動一時停止）。下部バーに `▁▂▃▄▅▆▇█` 速度グラフ、MiB/s、ブロック位置・サイズ、経過／ETA、`z` 一時停止／`Z` 停止を 8 言語で表示します。CLI `scan --stream` は SQLite WAL 増分コミットの NDJSON を出力します。
+
 ## Rust ライブラリクレートとしての利用
 
 既定フィーチャ（`cli`・`tui`・`update`）を無効化すると、`clap`・`crossterm`・`unicode-width`・`ureq` なしで軽量なコアエンジンのみを組み込めます：
 
 ```toml
 [dependencies]
-necrofs = { version = "1.0.0", default-features = false }
+necrofs = { version = "1.1.0", default-features = false }
 ```
 
 ```rust
@@ -373,11 +382,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | 機能・スキーマ・コンテナ・安全性の完全仕様 |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | ディスク構造リファレンス（Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, VM・E01/AFF4 コンテナ, GPT/MBR/`.nfpart`） |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 設計判断の記録（`D1`–`D159`） |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 設計判断の記録（`D1`–`D165`） |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | テスト戦略・フィクスチャ・検証スイート |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux・macOS・Windows の内部仕様とデバイス確認マトリクス |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | 段階ごとの検証根拠とテストログ |
-| [CHANGELOG.md](CHANGELOG.md) | リリース履歴（`0.2.0`–`1.0.0`） |
+| [CHANGELOG.md](CHANGELOG.md) | リリース履歴（`0.2.0`–`1.1.0`） |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | 内蔵マニュアル（`necrofs agent-guide`）：手順・安全・終了コード・フィルタ・エンジン・出力・制約・トラブルシューティング |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | 歴史的な v0.2 設計レビュー（来歴保持用） |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | リポジトリ貢献ガイド |

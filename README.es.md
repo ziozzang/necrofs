@@ -248,13 +248,22 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.1.0 Recuperación profunda, rescate, reparación de arranque y overlay shadow
+
+- **Overlay Copy-on-Write shadow (`NFOVL001`)**: `--shadow-overlay <PATH>` en `check --repair`, `part`, `fs put|mkdir|rm` y `boot repair` mantiene `--source` en `O_RDONLY`; `--overlay <PATH>` previsualiza en todos los comandos de lectura (incluido `boot check`). `necrofs overlay inspect|apply|rollback` opera en simulación por defecto con copia reversible `.nfovlbak` y validación de huella (`OVERLAY_SOURCE_MISMATCH`).
+- **Imagen de rescate multipasada (`necrofs image rescue`)**: mapfile compatible con `ddrescue` (`--resume`, 0 relecturas), prioridad a metadatos y archivos vivos y copiador de 4 fases.
+- **Diagnóstico y reparación de arranque sin montaje (`necrofs boot check|repair`)**: UEFI ESP PE, colmenas Windows BCD `regf` GUID/MBR, Linux `systemd-boot`/GRUB/`/etc/fstab` UUID/PARTUUID y banderas MBR; simulación por defecto, copia `.nfpart`, `--out-image`/`--shadow-overlay`, escritura solo en disco (`kernel_notified: false`).
+- **Fallback de cabeceras de respaldo, rollback y carving fragmentado**: VBR de respaldo FAT32/exFAT/NTFS, cabecera alternativa HFS+/HFSX, superbloque AG1 XFS, rollback Btrfs `super_roots[4]`, doble checkpoint F2FS y `necrofs carve --fragmented` (PNG, SQLite, JPEG).
+- **Escritura B-tree en directorios grandes NTFS**: promoción `$INDEX_ALLOCATION`, divisiones de altura ≥ 2 y rebalanceo en `fs rm` (verificado con 85 archivos `mkntfs`).
+- **Escaneo en streaming en vivo y sparkline**: la TUI permite navegar, previsualizar y exportar durante el escaneo (pausa automática al recuperar) con barra inferior `▁▂▃▄▅▆▇█`, MiB/s, posición/tamaño de bloque, tiempo/ETA y `z` pausa / `Z` detener (8 idiomas). CLI `scan --stream` emite NDJSON con commits SQLite WAL.
+
 ## Usar como biblioteca Rust
 
 Desactive las características predeterminadas (`cli`, `tui`, `update`) para incrustar el núcleo ligero sin `clap`, `crossterm`, `unicode-width` ni `ureq`:
 
 ```toml
 [dependencies]
-necrofs = { version = "1.0.0", default-features = false }
+necrofs = { version = "1.1.0", default-features = false }
 ```
 
 ```rust
@@ -374,11 +383,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | Especificación completa de funciones, esquemas, contenedores y seguridad |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | Registro de formatos en disco (Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, contenedores VM & E01/AFF4, GPT/MBR/`.nfpart`) |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Decisiones arquitectónicas secuenciales (`D1`–`D159`) |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Decisiones arquitectónicas secuenciales (`D1`–`D165`) |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Estrategia de pruebas, fixtures y suites de verificación |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Detalles internos de Linux, macOS y Windows y matriz de dispositivos |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Evidencia de verificación paso a paso y registros de prueba |
-| [CHANGELOG.md](CHANGELOG.md) | Historial de versiones (`0.2.0`–`1.0.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Historial de versiones (`0.2.0`–`1.1.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Manual integrado (`necrofs agent-guide`): flujo, seguridad, códigos de salida, filtros, motores, salidas, límites y resolución de problemas |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Revisión histórica de diseño v0.2 (conservada como referencia) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Guía para colaboradores del repositorio |

@@ -300,14 +300,16 @@ fn parse_loader_refs(text: &str) -> Vec<IdRef> {
     out
 }
 
-fn read_ext_file(source_path: &Path, part: &BootPartitionInfo, abs_path: &str) -> Option<Vec<u8>> {
-    let mut reader = BlockReader::open_path_region(
-        source_path,
-        None,
-        Some(part.start_byte),
-        Some(part.len_bytes),
-    )
-    .ok()?;
+fn read_ext_file(
+    source_path: &Path,
+    overlay: Option<&Path>,
+    part: &BootPartitionInfo,
+    abs_path: &str,
+) -> Option<Vec<u8>> {
+    let (_, mut reader) =
+        crate::disk::Selection::open_all_remote_with_overlay(source_path, &[], None, overlay)
+            .ok()?;
+    reader.narrow(part.start_byte, part.len_bytes).ok()?;
     let sb = Superblock::read(&mut reader).ok()?;
     if sb.needs_recovery {
         return None;
@@ -460,6 +462,7 @@ fn target_id_string(kind: RefKind, p: &BootPartitionInfo) -> Option<String> {
 /// Inspect Linux bootloader configs and `/etc/fstab` across ESP and Linux partitions.
 pub(crate) fn inspect_linux(
     source_path: &Path,
+    overlay: Option<&Path>,
     reader: &BlockReader,
     table_kind: &str,
     esp: &EspInspection,
@@ -507,7 +510,7 @@ pub(crate) fn inspect_linux(
         match p.fs.as_str() {
             "ext2" | "ext3" | "ext4" => {
                 for cfg in LINUX_CONFIG_PATHS {
-                    if let Some(bytes) = read_ext_file(source_path, p, cfg) {
+                    if let Some(bytes) = read_ext_file(source_path, overlay, p, cfg) {
                         scanned.push(ScannedFile {
                             partition: p.number,
                             part_start: p.start_byte,
