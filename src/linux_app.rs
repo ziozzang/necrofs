@@ -471,10 +471,22 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
 
 pub(crate) fn run() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    ExitCode::from(run_args(&args, true))
+}
+
+/// Run the command line given in `args` (program name first) and return its exit status.
+///
+/// `check_updates` is false for in-process callers (the robustness harness), which must not
+/// start the background release check or print an update notice.
+pub(crate) fn run_args(args: &[std::ffi::OsString], check_updates: bool) -> u8 {
     let options = || args.iter().skip(1).take_while(|a| *a != "--");
     let agent = options().any(|a| a == "--agent");
     #[cfg(feature = "update")]
-    crate::update::start_background_check(&args, agent);
+    if check_updates {
+        crate::update::start_background_check(args, agent);
+    }
+    #[cfg(not(feature = "update"))]
+    let _ = check_updates;
     let command = cli::with_help(Cli::command()).color(clap::ColorChoice::Never);
     let mut output = Output {
         agent,
@@ -527,19 +539,21 @@ pub(crate) fn run() -> ExitCode {
         }
     });
     let exit = match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             if agent {
                 if output.failure(e.code(), e.key(), &e.to_string()).is_err() {
-                    return ExitCode::FAILURE;
+                    return 1;
                 }
             } else {
                 eprintln!("necrofs: {e}");
             }
-            ExitCode::from(e.code())
+            e.code()
         }
     };
     #[cfg(feature = "update")]
-    crate::update::maybe_notify(&args, agent);
+    if check_updates {
+        crate::update::maybe_notify(args, agent);
+    }
     exit
 }

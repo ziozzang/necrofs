@@ -50,6 +50,9 @@ mod fs_mac;
 mod fs_ntfs;
 mod fs_write;
 mod fs_xfs;
+// Robustness-harness hooks for tests/fuzz_all.rs; not part of the supported API.
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod image;
 // The command-line entry for every operating system. It keeps its first name because
 // several branches of work touch it at once.
@@ -83,11 +86,37 @@ pub use api::scan;
 
 /// Write a single serialized JSON object followed by a newline to stdout.
 pub(crate) fn json(value: &impl serde::Serialize) -> Result<()> {
-    use std::io::{self, Write};
-    let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, value).map_err(io::Error::other)?;
-    writeln!(out)?;
+    use std::io;
+    with_stdout(|out| {
+        serde_json::to_writer(&mut *out, value).map_err(io::Error::other)?;
+        writeln!(out)
+    })?;
     Ok(())
+}
+
+thread_local! {
+    /// Set by the in-process robustness harness ([`fuzzing::run_cli_captured`]) so that
+    /// reports go to memory instead of the process's standard output.
+    static STDOUT_CAPTURE: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Hand `f` the current thread's report writer: the harness capture buffer when one is set,
+/// otherwise the locked process standard output.
+pub(crate) fn with_stdout(
+    f: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut f = Some(f);
+    let captured = STDOUT_CAPTURE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let buf = slot.as_mut()?;
+        let f = f.take()?;
+        Some(f(buf))
+    });
+    match (captured, f) {
+        (Some(result), _) => result,
+        (None, Some(f)) => f(&mut std::io::stdout().lock()),
+        (None, None) => Ok(()),
+    }
 }
 
 /// Run the full `necrofs` command-line interface and return its process exit code.

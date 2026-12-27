@@ -255,4 +255,25 @@ All partition-editor tests run exclusively on synthetic raw `.img` files in temp
 - `cargo test --locked --test smart`: synthetic NVMe 2.0 and ATA/ACS-4 S.M.A.R.T. dumps via `--from-dump`, `CRITICAL_IMAGING_RECOMMENDED`, checksum warnings, and `NOT_A_PHYSICAL_DISK` for regular files (no `/dev` access).
 - `cargo test --locked --test smart_clone`: `image create --used-only` and `necrofs clone` (`--smart`, Backup GPT relocation, `--auto-expand`, staged `--auto-shrink`, `--new-uuids`, read-back verification, `EXT4_BG_BLOCK_UNINIT`, and double-flag / `--agent` exit 22 safety gates).
 
+## Robustness fuzzing (zero-crate mutation harness)
+
+`tests/fuzz_all.rs` (backed by `#[doc(hidden)] pub mod fuzzing` in `src/fuzzing.rs`) runs deterministic mutation fuzzing with zero extra crates across 43 targets:
+
+- **Filesystems (15 targets):** `ext4`, `ext3`, `ext2`, `fat12`, `fat16`, `fat32`, `exfat`, `ntfs`, `hfsplus`, `hfsx`, `apfs`, `xfs-v5`, `xfs-v4`, `btrfs`, `f2fs`.
+- **Partition tables (2 targets):** `gpt`, `mbr-ebr`.
+- **Virtual & forensic containers (12 targets):** `vhd-fixed`, `vhd-dynamic`, `vhdx`, `qcow1`, `qcow2`, `vmdk-sparse`, `vmdk-stream`, `vdi`, `dmg`, `e01`, `aff4`, `aff4-map`.
+- **Direct decoders (14 targets):** `smart-nvme`, `smart-ata`, `lzfse`, `lzfse-v1`, `lzfse-v2`, `lzvn`, `lznt1`, `lzo1x`, `btrfs-lzo`, `snappy`, `lz4`, `f2fs-lz4-cluster`, `turtle`, `zip64-extra`.
+
+Each case runs in-process under `catch_unwind` with a per-case wall-clock hang budget (`NECROFS_FUZZ_CASE_SECS`, default 60 s) and a thread-local `GlobalAlloc` cap (`SOFT_ALLOC_CAP = 256 MiB`, `HARD_ALLOC_CAP = 2 GiB`). Default `NECROFS_FUZZ_ITERS=4` keeps CI fast (5 cases per image target, 101 cases per decoder target, finishing in well under 60 s). Deep local sweeps ran 10,001 cases per decoder (140,014 total post-fix across 14 decoders) and 402–502 cases per volume/container/table target across two seeds (all 0 findings post-fix).
+
+### Bugs found and fixed (`regressions_do_not_panic_hang_or_overallocate`)
+
+1. **AFF4 Turtle UTF-8 escape panic (`src/disk/container/aff4.rs`):** escaping a multibyte UTF-8 character in `read_turtle_string` advanced the byte cursor by 1 instead of `ch.len_utf8()`, causing a slice panic on a non-character boundary.
+2. **HFS+ B-tree fork over-allocation (`src/fs_mac/hfs/btree.rs`):** `ForkReader::read_at` pre-allocated `Vec::with_capacity(len)` from on-disk `logical_size` before verifying mapped extents covered the range or capping the initial reserve to `MAX_FILE_READ_CHUNK`.
+3. **FAT/exFAT premature table allocation (`src/fs_fat/table.rs`, allocation audit):** `Table::read` allocated the full cluster table before checking that a FAT copy fit inside `media.len()` and before bounding the cluster count against source length.
+4. **XFS implausible file-size hang (`src/fs_xfs/volume.rs`, `xfs-v5` case 1):** a corrupted big-endian `di_size` (4 GiB on a 1 MiB image) caused `live_sha256` and `stream_extents` to iterate and hash gigabytes of trailing sparse zeros (with per-block allocations and unchecked `startoff + blockcount`). Both paths now bound claimed sizes to `media.len() * 2` (floor 16 MiB), reuse zero buffers, skip sparse gaps without block-by-block loops, and mark truncated claims `PARTIAL` with `IMPLAUSIBLE_FILE_SIZE`.
+5. **LZFSE `bvx1`/`bvx2` match-count hang (`src/fs_mac/apfs/decmpfs.rs`, `lzfse-v1` cases 7023/8740/9053):** huge `n_matches` paired with zero-bit/zero-length FSE tables spun `decode_lzfse_payload` without consuming input or producing output. Rejected when `n_matches > n_raw + 4`.
+6. **NTFS implausible file-size and run-length hangs (`src/fs_ntfs/volume.rs`, `src/fs_ntfs/runs.rs`, `ntfs` case 199):** corrupted `$DATA` `data_size` (817 PiB on a small image) hung `live_sha256` and `stream_plan` while hashing zeros; `to_ext_runs` and `slice_by_unit` now also bound hostile run lengths (`MAX_PIECES_PER_RUN`, `max_vcn`).
+7. **F2FS & Btrfs implausible file-size hangs (`src/fs_f2fs/volume.rs`, `src/fs_btrfs/volume.rs`, `f2fs` case 9):** corrupted `i_size` (281 TiB on a 26 MiB F2FS image) hung `stream_plan`. Both F2FS and Btrfs now apply the same `media.len() * 2` (floor 16 MiB) sparse cap and flag `IMPLAUSIBLE_FILE_SIZE` when exceeded.
+
 Not exercised: real physical block devices (`/dev/*`), real OS system-disk rejection on live hardware, live mounted partition rejection on a mounted block device, images produced by `mkfs.xfs`/`mkfs.btrfs`/`mkfs.f2fs`/EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`, or Windows/macOS native `chkdsk`/`fsck_hfs`.

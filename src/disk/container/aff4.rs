@@ -347,6 +347,22 @@ fn parse_zip64_extra(
     }
 }
 
+/// Robustness-harness entry: [`parse_zip64_extra`] with every field set to the ZIP64 sentinel.
+pub(crate) fn fuzz_parse_zip64_extra(extra: &[u8]) -> (u64, u64, u64) {
+    let (mut uncomp, mut comp, mut local) = (
+        u64::from(u32::MAX),
+        u64::from(u32::MAX),
+        u64::from(u32::MAX),
+    );
+    parse_zip64_extra(extra, &mut uncomp, &mut comp, &mut local);
+    (uncomp, comp, local)
+}
+
+/// Robustness-harness entry: [`parse_turtle`], returning the number of triples.
+pub(crate) fn fuzz_parse_turtle(input: &str) -> Result<usize> {
+    parse_turtle(input).map(|t| t.len())
+}
+
 #[derive(Clone, Copy, Debug)]
 struct BevyIndexEntry {
     offset: u64,
@@ -1369,14 +1385,24 @@ fn read_turtle_string(input: &str, start: usize) -> Result<(String, usize)> {
                 b'n' => val.push('\n'),
                 b'r' => val.push('\r'),
                 b't' => val.push('\t'),
-                other => val.push(other as char),
+                _ => {
+                    // Any other escaped character stands for itself. It may be several
+                    // bytes long, so take the whole character, never a partial one.
+                    let ch = input
+                        .get(i..)
+                        .and_then(|rest| rest.chars().next())
+                        .ok_or_else(|| err_invalid("invalid escape in Turtle string"))?;
+                    val.push(ch);
+                    i += ch.len_utf8();
+                    continue;
+                }
             }
             i += 1;
             continue;
         }
-        let ch = input[i..]
-            .chars()
-            .next()
+        let ch = input
+            .get(i..)
+            .and_then(|rest| rest.chars().next())
             .ok_or_else(|| err_invalid("invalid UTF-8 in Turtle string"))?;
         val.push(ch);
         i += ch.len_utf8();

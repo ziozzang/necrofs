@@ -77,7 +77,18 @@ impl ForkReader {
             return Err(invalid("B-tree read extends past fork logical size"));
         }
         let bs = u64::from(self.block_size);
-        let mut out = Vec::with_capacity(len);
+        // The logical size is read from disk; refuse ranges the extents cannot hold before
+        // reserving memory, and never reserve more than one read chunk up front.
+        let mapped = self
+            .extents
+            .iter()
+            .map(|&(_, count)| u64::from(count))
+            .sum::<u64>()
+            .saturating_mul(bs);
+        if end > mapped {
+            return Err(invalid("B-tree read extends past the fork's extents"));
+        }
+        let mut out = Vec::with_capacity(len.min(L::MAX_FILE_READ_CHUNK as usize));
         let mut pos = at;
         let mut left = len;
         while left > 0 {

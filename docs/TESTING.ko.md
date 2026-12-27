@@ -287,4 +287,25 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
 - `cargo test --locked --test smart`: `--from-dump` 기반 합성 NVMe 2.0·ATA/ACS-4 S.M.A.R.T. 덤프, `CRITICAL_IMAGING_RECOMMENDED`, 체크섬 경고, 일반 파일 `NOT_A_PHYSICAL_DISK` 검증(`/dev` 미접근).
 - `cargo test --locked --test smart_clone`: `image create --used-only`와 `necrofs clone`(`--smart`, 예비 GPT 재배치, `--auto-expand`, 스테이징 `--auto-shrink`, `--new-uuids`, 재읽기 검증, `EXT4_BG_BLOCK_UNINIT`, 이중 플래그 및 `--agent` 종료 22 안전 관문).
 
+## 견고성 퍼징 (외부 크레이트 없는 변형 하니스)
+
+`tests/fuzz_all.rs`(`src/fuzzing.rs`의 `#[doc(hidden)] pub mod fuzzing` 사용)는 추가 외부 크레이트 없이 43개 대상에 대해 결정적 변형 퍼징을 수행한다.
+
+- **파일시스템(15개):** `ext4`, `ext3`, `ext2`, `fat12`, `fat16`, `fat32`, `exfat`, `ntfs`, `hfsplus`, `hfsx`, `apfs`, `xfs-v5`, `xfs-v4`, `btrfs`, `f2fs`.
+- **파티션 표(2개):** `gpt`, `mbr-ebr`.
+- **가상·포렌식 컨테이너(12개):** `vhd-fixed`, `vhd-dynamic`, `vhdx`, `qcow1`, `qcow2`, `vmdk-sparse`, `vmdk-stream`, `vdi`, `dmg`, `e01`, `aff4`, `aff4-map`.
+- **직접 디코더(14개):** `smart-nvme`, `smart-ata`, `lzfse`, `lzfse-v1`, `lzfse-v2`, `lzvn`, `lznt1`, `lzo1x`, `btrfs-lzo`, `snappy`, `lz4`, `f2fs-lz4-cluster`, `turtle`, `zip64-extra`.
+
+각 사례는 `catch_unwind` 안에서 사례별 시간 제한(`NECROFS_FUZZ_CASE_SECS`, 기본 60초)과 스레드별 메모리 할당 감사(`SOFT_ALLOC_CAP = 256 MiB`, `HARD_ALLOC_CAP = 2 GiB`) 아래 실행된다. 기본값 `NECROFS_FUZZ_ITERS=4`(이미지당 5회, 디코더당 101회)는 CI에서 60초 미만으로 끝난다. 로컬 심화 검사에서는 수정 후 디코더 14종 각 10,001회(총 140,014회)와 볼륨·컨테이너·파티션 표 29종 두 개 시드 각 402~502회를 돌려 모두 0건을 확인했다.
+
+### 발견 및 수정한 결함 (`regressions_do_not_panic_hang_or_overallocate`)
+
+1. **AFF4 Turtle UTF-8 이스케이프 패닉(`src/disk/container/aff4.rs`):** `read_turtle_string`에서 다바이트 UTF-8 문자를 백슬래시로 이스케이프할 때 `ch.len_utf8()` 대신 1바이트만 전진해 문자 경계 패닉이 발생하던 문제를 수정했다.
+2. **HFS+ B-tree 포크 과도 할당(`src/fs_mac/hfs/btree.rs`):** `ForkReader::read_at`이 매핑된 extent 범위를 검사하기 전에 디스크의 `logical_size`만으로 `Vec::with_capacity(len)`을 예약하던 문제를 수정하고 초기 예약을 `MAX_FILE_READ_CHUNK`로 제한했다.
+3. **FAT/exFAT 선행 테이블 할당(`src/fs_fat/table.rs`, 할당 감사):** `Table::read`가 사용 가능한 FAT 사본이 `media.len()` 안에 있는지 확인하기 전에 클러스터 테이블 전체를 먼저 할당하던 문제를 수정하고 클러스터 수를 원본 길이 기준으로 제한했다.
+4. **XFS 비현실적 파일 크기 정지(`src/fs_xfs/volume.rs`, `xfs-v5` case 1):** 손상된 빅엔디안 `di_size`(1 MiB 이미지에서 4 GiB) 때문에 `live_sha256`·`stream_extents`가 수십억 개 빈 블록을 해시하며 멈추고 매 블록마다 버퍼를 할당하며 `startoff + blockcount` 오버플로 위험도 있었다. `media.len() * 2`(최소 16 MiB) 상한, 0 버퍼 재사용, 빈 구간 건너뛰기, `PARTIAL`/`IMPLAUSIBLE_FILE_SIZE` 표시를 적용했다.
+5. **LZFSE `bvx1`/`bvx2` 매치 개수 정지(`src/fs_mac/apfs/decmpfs.rs`, `lzfse-v1` case 7023/8740/9053):** 0비트·0길이 FSE 표와 거대한 `n_matches` 조합에서 `decode_lzfse_payload`가 입력을 소비하지 않고 무한에 가깝게 돌던 문제를 `n_matches > n_raw + 4` 거부로 막았다.
+6. **NTFS 비현실적 파일 크기·런 길이 정지(`src/fs_ntfs/volume.rs`, `src/fs_ntfs/runs.rs`, `ntfs` case 199):** 손상된 `$DATA` `data_size`(작은 이미지에서 817 PiB)로 0을 계속 해시하며 멈추던 문제를 제한했고, `to_ext_runs`·`slice_by_unit`에도 악성 런 길이 상한(`MAX_PIECES_PER_RUN`, `max_vcn`)을 두었다.
+7. **F2FS·Btrfs 비현실적 파일 크기 정지(`src/fs_f2fs/volume.rs`, `src/fs_btrfs/volume.rs`, `f2fs` case 9):** 손상된 `i_size`(26 MiB F2FS 이미지에서 281 TiB)로 `stream_plan`이 멈추던 문제를 수정하고, Btrfs에도 같은 `media.len() * 2`(최소 16 MiB) 상한과 `IMPLAUSIBLE_FILE_SIZE` 표시를 적용했다.
+
 하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작, `mkfs.xfs`/`mkfs.btrfs`/`mkfs.f2fs`/EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`이 직접 만든 이미지 시험, Windows/macOS 네이티브 `chkdsk`/`fsck_hfs` 검증.

@@ -11,10 +11,7 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 macro_rules! manual {
     ($($topic:literal),+) => {
@@ -137,7 +134,7 @@ impl Output {
         if self.agent {
             self.report(&json!({"text":message}))
         } else {
-            writeln!(io::stdout().lock(), "{}", message.trim_end())?;
+            crate::with_stdout(|out| writeln!(out, "{}", message.trim_end()))?;
             Ok(())
         }
     }
