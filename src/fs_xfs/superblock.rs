@@ -467,6 +467,10 @@ impl Superblock {
     }
 
     /// True when the essential geometry and identity of a backup superblock match `self`.
+    ///
+    /// Middle AG secondary superblocks written by `mkfs.xfs` may legitimately retain
+    /// `NULLFSINO` (`u64::MAX`, or `0` on legacy `mkfs.xfs`) for `sb_rootino` because
+    /// `mkfs.xfs` only rewrites AG 0, AG 1, and AG `agcount - 1` after root inode allocation.
     pub(crate) fn matches_geometry(&self, other: &Self) -> bool {
         self.version == other.version
             && self.blocksize == other.blocksize
@@ -475,7 +479,7 @@ impl Superblock {
             && self.dblocks == other.dblocks
             && self.agblocks == other.agblocks
             && self.agcount == other.agcount
-            && self.rootino == other.rootino
+            && (self.rootino == other.rootino || other.rootino == u64::MAX || other.rootino == 0)
             && self.logstart == other.logstart
             && self.logblocks == other.logblocks
             && self.uuid == other.uuid
