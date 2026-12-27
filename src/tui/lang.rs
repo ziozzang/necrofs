@@ -1,7 +1,9 @@
 //! Languages of the screen. The code holds English, and every other language is a table of
 //! translations. To add one, write its table and list it in `LANGUAGES`. Only what a person reads
 //! on the screen is translated: reports, catalogs, manifests and exit codes never are.
+mod ja;
 mod ko;
+mod zh;
 
 use crate::{fs_ext::history::Engine, safety::platform::console::Unicode};
 use std::{collections::HashMap, sync::OnceLock};
@@ -29,9 +31,11 @@ const fn language(
 }
 
 /// English comes first and is the answer whenever nothing else fits.
-static LANGUAGES: [Language; 2] = [
+static LANGUAGES: [Language; 4] = [
     language("en", "English", &[]),
     language("ko", "한국어", ko::TABLE),
+    language("zh", "简体中文", zh::TABLE),
+    language("ja", "日本語", ja::TABLE),
 ];
 
 /// Values of --lang: follow the system, or one of the languages.
@@ -104,6 +108,10 @@ impl Lang {
     pub(super) const EN: Self = Self(0);
     #[cfg(test)]
     pub(super) const KO: Self = Self(1);
+    #[cfg(test)]
+    pub(super) const ZH: Self = Self(2);
+    #[cfg(test)]
+    pub(super) const JA: Self = Self(3);
 
     #[cfg(test)]
     pub(super) fn all() -> impl Iterator<Item = Self> {
@@ -154,12 +162,13 @@ impl Lang {
         index.get(key).copied().unwrap_or(english)
     }
 
-    /// Column heading for file lifecycle kind (4 cols: EN `Kind`, KO `구분`).
+    /// Column heading for file lifecycle kind (4 cols: EN `Kind`, KO `구분`, ZH `类型`, JA `種別`).
     pub(super) fn file_kind_header(self) -> &'static str {
-        if self.code() == "ko" {
-            "구분"
-        } else {
-            "Kind"
+        match self.code() {
+            "ko" => "구분",
+            "zh" => "类型",
+            "ja" => "種別",
+            _ => "Kind",
         }
     }
 
@@ -257,11 +266,17 @@ mod tests {
         for (pairs, expected) in [
             (&[("LANG", "ko_KR.UTF-8")][..], ("ko", true)),
             (&[("LANG", "ko.utf8")], ("ko", true)),
+            (&[("LANG", "zh_CN.UTF-8")], ("zh", true)),
+            (&[("LANG", "zh_SG.utf8")], ("zh", true)),
+            (&[("LANG", "ja_JP.UTF-8")], ("ja", true)),
             (&[("LANG", "en_US.UTF-8")], ("en", true)),
             // Konkani shares the first two letters only.
             (&[("LANG", "kok_IN.UTF-8")], ("en", true)),
             // A language without a translation.
-            (&[("LANG", "ja_JP.UTF-8")], ("en", true)),
+            (&[("LANG", "sv_SE.UTF-8")], ("en", true)),
+            // Non-UTF-8 encodings cannot display translated text safely.
+            (&[("LANG", "zh_CN.GBK")], ("en", false)),
+            (&[("LANG", "ja_JP.EUC-JP")], ("en", false)),
             (
                 &[("LC_ALL", "C.UTF-8"), ("LANG", "ko_KR.UTF-8")],
                 ("en", true),
@@ -302,8 +317,10 @@ mod tests {
             at(pairs, preferred, Unicode::UnlessDenied)
         };
         assert_eq!(mac(&[], &["ko-KR", "en-US"]), ("ko", true));
+        assert_eq!(mac(&[], &["zh-CN", "en-US"]), ("zh", true));
+        assert_eq!(mac(&[], &["ja-JP", "ko-KR"]), ("ja", true));
         // Only the first preference counts as the system language.
-        assert_eq!(mac(&[], &["ja-JP", "ko-KR"]), ("en", true));
+        assert_eq!(mac(&[], &["sv-SE", "ko-KR"]), ("en", true));
         // The terminal wrote LANG from the region Korea, but the system speaks English.
         assert_eq!(mac(&[("LANG", "ko_KR.UTF-8")], &["en-KR"]), ("en", true));
         assert_eq!(mac(&[("LANG", "en_US.UTF-8")], &["ko-KR"]), ("ko", true));
@@ -315,6 +332,8 @@ mod tests {
 
         let windows = |preferred: &[&str]| at(&[], preferred, Unicode::Always);
         assert_eq!(windows(&["ko-KR"]), ("ko", true));
+        assert_eq!(windows(&["zh-CN"]), ("zh", true));
+        assert_eq!(windows(&["ja-JP"]), ("ja", true));
         assert_eq!(windows(&["kok-IN"]), ("en", true));
         assert_eq!(windows(&["en-US", "ko-KR"]), ("en", true));
         assert_eq!(windows(&[]), ("en", true));
@@ -322,14 +341,18 @@ mod tests {
 
     #[test]
     fn a_language_can_be_named_and_an_absent_translation_is_english() {
-        assert_eq!(choices(), ["auto", "en", "ko"]);
+        assert_eq!(choices(), ["auto", "en", "ko", "zh", "ja"]);
         assert_eq!(Lang::chosen("ko"), Some(Lang::KO));
+        assert_eq!(Lang::chosen("zh"), Some(Lang::ZH));
+        assert_eq!(Lang::chosen("ja"), Some(Lang::JA));
         assert_eq!(Lang::chosen("auto"), None);
         assert_eq!(
             Lang::KO.t("a text nobody translated"),
             "a text nobody translated"
         );
         assert_eq!(Lang::KO.t("Find"), "찾기");
+        assert_eq!(Lang::ZH.t("Find"), "查找");
+        assert_eq!(Lang::JA.t("Find"), "検索");
         assert_eq!(Lang::EN.t("Find"), "Find");
     }
 
@@ -404,6 +427,53 @@ mod tests {
                 "{}: missing {missing:#?}, unused {unused:#?}",
                 language.code
             );
+        }
+        use crate::tui::text;
+        for l in Lang::all() {
+            assert!(
+                text::width(l.file_kind_header()) <= 4,
+                "{}: file_kind_header {}",
+                l.code(),
+                l.file_kind_header()
+            );
+            for kind in ["LIVE", "DELETED", "PREV_VERSION"] {
+                let s = l.kind_short(kind);
+                assert!(text::width(s) <= 4, "{}: kind_short {s}", l.code());
+            }
+            for status in ["LIVE", "VERIFIED", "PARTIAL", "TRIMMED_SUSPECT", ""] {
+                let s = l.state(status);
+                assert!(text::width(s) <= 6, "{}: state {s}", l.code());
+            }
+            for badge in ["health:OK", "health:WARN", "health:CRIT"] {
+                let s = l.tag(badge);
+                assert!(text::width(s) <= 4, "{}: {badge} -> {s}", l.code());
+            }
+            let banner = format!("! {} (g)", l.t("Make an image before scanning"));
+            assert!(
+                text::width(&banner) <= 36,
+                "{}: banner too wide ({}): {banner}",
+                l.code(),
+                text::width(&banner)
+            );
+            for (i, &(_, label)) in KEYS.iter().enumerate() {
+                let limit = if i == 9 { 5 } else { 6 };
+                let s = l.t(label);
+                assert!(
+                    text::width(s) <= limit,
+                    "{}: F{} key {label} -> {s} ({} > {limit})",
+                    l.code(),
+                    i + 1,
+                    text::width(s)
+                );
+            }
+            for line in l.t(crate::tui::help::TEXT).lines() {
+                assert!(
+                    text::width(line) <= 74,
+                    "{}: help line too wide ({}): {line}",
+                    l.code(),
+                    text::width(line)
+                );
+            }
         }
     }
 }
