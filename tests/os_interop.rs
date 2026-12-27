@@ -1365,7 +1365,8 @@ fn real_xfs_interop() {
     };
     let dir = tempfile::tempdir().unwrap();
     let img = dir.path().join("xfs.img");
-    create_sparse_image(&img, 128 * MIB);
+    // Modern mkfs.xfs (xfsprogs >= 5.19) enforces a minimum filesystem size > 300 MB.
+    create_sparse_image(&img, 320 * MIB);
     let seed_file = dir.path().join("hello.txt");
     let seed_bytes = b"hello real mkfs.xfs protofile\n".to_vec();
     fs::write(&seed_file, &seed_bytes).unwrap();

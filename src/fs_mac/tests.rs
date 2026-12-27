@@ -248,6 +248,19 @@ fn lzvn_and_lzfse_decode_round_trip_and_bounds() {
         hfs::btree::compare_names(&upper, &lower, true),
         std::cmp::Ordering::Equal
     );
+    // TN1150 FastUnicodeCompare: U+0000 maps to 0xFFFF so "\0\0\0\0HFS+ Private Data"
+    // sorts after regular filenames, and formatting chars (ZWNJ/BOM) are ignored.
+    let sub: Vec<u16> = "sub".encode_utf16().collect();
+    let priv_data: Vec<u16> = "\0\0\0\0HFS+ Private Data".encode_utf16().collect();
+    assert_eq!(
+        hfs::btree::compare_names(&sub, &priv_data, false),
+        std::cmp::Ordering::Less
+    );
+    let with_ignorable: Vec<u16> = "re\u{200C}port\u{FEFF}.txt".encode_utf16().collect();
+    assert_eq!(
+        hfs::btree::compare_names(&with_ignorable, &lower, false),
+        std::cmp::Ordering::Equal
+    );
 
     // LZFSE bvx1 block round-trip with explicit FSE tables (validates build_lit_table/build_val_table).
     // Encode 4 literal bytes "ABCD" using a single symbol 'A'?'B'?'C'?'D' each with freq 256 (sum = 1024).
