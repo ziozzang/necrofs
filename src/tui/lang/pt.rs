@@ -1251,7 +1251,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Make an image", "Criar imagem"),
     (
         "Make an image before scanning",
-        "Criar imagem antes de verificar",
+        "Criar imagem antes de varrer",
     ),
     ("Make an image file", "Criar arquivo de imagem"),
     (
@@ -1411,6 +1411,116 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("threshold", "limite"),
     ("used blocks only", "só blocos usados"),
     ("warning", "aviso"),
+    // v1.0.0: ZFS, ISO 9660, UDF, SquashFS
+    ("Check ZFS candidates", "Verificar candidatos ZFS"),
+    ("Read ISO 9660 files", "Ler arquivos ISO 9660"),
+    ("Read UDF files", "Ler arquivos UDF"),
+    ("Read SquashFS files", "Ler arquivos SquashFS"),
+    // v1.0.0: Partition formatter
+    ("! FORMAT", "! FORMAT"),
+    (
+        "Select an active partition row to format.",
+        "Selecione uma partição ativa para formatar.",
+    ),
+    ("Format partition", "Formatar partição"),
+    (
+        "Formatting erases all data inside this partition (staged until write).",
+        "Formatar apaga todos os dados desta partição (pendente até gravar).",
+    ),
+    ("Partition", "Partição"),
+    ("Volume label (optional)", "Rótulo do volume (opcional)"),
+    ("Stage format", "Agendar formatação"),
+    (
+        "Staged format for partition",
+        "Formatação agendada para partição",
+    ),
+    (
+        "Cannot format partition",
+        "Não é possível formatar a partição",
+    ),
+    ("part:Format", "Formatar"),
+    // v1.0.0: Unlock, diff, OS artifacts
+    (
+        "Unlock encrypted volume",
+        "Desbloquear volume criptografado",
+    ),
+    ("Diff against image", "Comparar com imagem"),
+    ("Forensic artifacts", "Artefatos forenses"),
+    (
+        "Encrypted volume. Press U to unlock read-only.",
+        "Volume criptografado. Pressione U para desbloquear em somente leitura.",
+    ),
+    (
+        "Unlocking encrypted volume",
+        "Desbloqueando volume criptografado",
+    ),
+    ("Comparing images", "Comparando imagens"),
+    ("Extracting OS artifacts", "Extraindo artefatos do SO"),
+    (
+        "Choose an encrypted region on the right first, then press U.",
+        "Escolha uma área criptografada à direita primeiro e pressione U.",
+    ),
+    (
+        "Read-only unlock in memory. Your key is masked and never saved or logged.",
+        "Desbloqueio em somente leitura na memória. A chave é ocultada e nunca gravada.",
+    ),
+    (
+        "Enter the 48-digit BitLocker recovery password.",
+        "Digite a senha de recuperação BitLocker de 48 dígitos.",
+    ),
+    ("Enter the LUKS passphrase.", "Digite a frase secreta LUKS."),
+    ("Recovery key", "Chave de recuperação"),
+    ("Passphrase", "Frase secreta"),
+    ("Unlock", "Desbloquear"),
+    (
+        "Type a passphrase or recovery key.",
+        "Digite uma frase secreta ou chave de recuperação.",
+    ),
+    (
+        "Unlock failed. Check your key and try again.",
+        "Falha ao desbloquear. Verifique sua chave e tente novamente.",
+    ),
+    ("Diff against earlier image", "Comparar com imagem anterior"),
+    ("After (current)", "Depois (atual)"),
+    (
+        "Enter the path of the earlier (before) disk or image. Both are opened read-only.",
+        "Informe o caminho do disco ou imagem anterior (antes). Ambos abrem em somente leitura.",
+    ),
+    ("Before image", "Imagem anterior"),
+    ("Compare", "Comparar"),
+    (
+        "Type the path of the before image.",
+        "Digite o caminho da imagem anterior.",
+    ),
+    ("Diff failed", "Falha na comparação"),
+    ("Diff report", "Relatório de comparação"),
+    ("Before", "Antes"),
+    ("After", "Depois"),
+    ("Ransomware suspect", "Suspeita de ransomware"),
+    ("Deleted", "Excluído"),
+    ("Renamed", "Renomeado"),
+    (
+        "No file differences found.",
+        "Nenhuma diferença de arquivo encontrada.",
+    ),
+    ("Artifact extraction failed", "Falha ao extrair artefatos"),
+    (
+        "No forensic OS artifacts were found.",
+        "Nenhum artefato forense do SO foi encontrado.",
+    ),
+    ("SQLite databases", "Bancos SQLite"),
+    ("Windows shortcuts (.lnk)", "Atalhos do Windows (.lnk)"),
+    ("Windows Prefetch (.pf)", "Prefetch do Windows (.pf)"),
+    (
+        "Windows Event Logs (.evtx)",
+        "Logs de eventos do Windows (.evtx)",
+    ),
+    ("Registry hives", "Hives do Registro"),
+    (
+        "Zone.Identifier (mark-of-the-web)",
+        "Zone.Identifier (origem da web)",
+    ),
+    ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
 ];
 
 const HELP: &str = "\
@@ -1430,6 +1540,7 @@ Teclas
   F10 q sair         c escolher alvo    l árvore/lista
   o ordenar          w avisos           L idioma
   i col. forenses    g imagem ou clone  k checar / R reparar
+  U desbloquear      D comparar imagens A artefatos SO
   h saúde do disco (em um disco da lista)
   Tab outro painel   Enter abrir        Backspace pasta acima
   Espaço, Insert marcar   + - padrão    * inverter

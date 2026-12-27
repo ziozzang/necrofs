@@ -1259,6 +1259,98 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("threshold", "阈值"),
     ("used blocks only", "仅已用块"),
     ("warning", "警告"),
+    // v1.0.0: ZFS, ISO 9660, UDF, SquashFS
+    ("Check ZFS candidates", "检查 ZFS 候选"),
+    ("Read ISO 9660 files", "读取 ISO 9660 文件"),
+    ("Read UDF files", "读取 UDF 文件"),
+    ("Read SquashFS files", "读取 SquashFS 文件"),
+    // v1.0.0: Partition formatter
+    ("! FORMAT", "! 格式化"),
+    (
+        "Select an active partition row to format.",
+        "请选择要格式化的活动分区行。",
+    ),
+    ("Format partition", "格式化分区"),
+    (
+        "Formatting erases all data inside this partition (staged until write).",
+        "格式化会清除此分区内所有数据（写入前仅暂存）。",
+    ),
+    ("Partition", "分区"),
+    ("Volume label (optional)", "卷标（可选）"),
+    ("Stage format", "暂存格式化"),
+    ("Staged format for partition", "已暂存分区格式化"),
+    ("Cannot format partition", "无法格式化分区"),
+    ("part:Format", "格式化"),
+    // v1.0.0: Unlock, diff, OS artifacts
+    ("Unlock encrypted volume", "解锁加密卷"),
+    ("Diff against image", "与镜像对比"),
+    ("Forensic artifacts", "取证工件"),
+    (
+        "Encrypted volume. Press U to unlock read-only.",
+        "加密卷。按 U 进行只读解锁。",
+    ),
+    ("Unlocking encrypted volume", "正在解锁加密卷"),
+    ("Comparing images", "正在对比镜像"),
+    ("Extracting OS artifacts", "正在提取系统工件"),
+    (
+        "Choose an encrypted region on the right first, then press U.",
+        "请先在右侧选择加密区域，再按 U。",
+    ),
+    (
+        "Read-only unlock in memory. Your key is masked and never saved or logged.",
+        "在内存中只读解锁。密钥会掩码显示，绝不保存或记录。",
+    ),
+    (
+        "Enter the 48-digit BitLocker recovery password.",
+        "请输入 48 位 BitLocker 恢复密码。",
+    ),
+    ("Enter the LUKS passphrase.", "请输入 LUKS 口令。"),
+    ("Recovery key", "恢复密钥"),
+    ("Passphrase", "口令"),
+    ("Unlock", "解锁"),
+    (
+        "Type a passphrase or recovery key.",
+        "请输入口令或恢复密钥。",
+    ),
+    (
+        "Unlock failed. Check your key and try again.",
+        "解锁失败。请检查密钥后重试。",
+    ),
+    ("Diff against earlier image", "与较早镜像对比"),
+    ("After (current)", "之后（当前）"),
+    (
+        "Enter the path of the earlier (before) disk or image. Both are opened read-only.",
+        "请输入较早（之前）磁盘或镜像的路径。两者均以只读方式打开。",
+    ),
+    ("Before image", "之前镜像"),
+    ("Compare", "对比"),
+    (
+        "Type the path of the before image.",
+        "请输入之前镜像的路径。",
+    ),
+    ("Diff failed", "镜像对比失败"),
+    ("Diff report", "镜像对比报告"),
+    ("Before", "之前"),
+    ("After", "之后"),
+    ("Ransomware suspect", "勒索软件嫌疑"),
+    ("Deleted", "已删除"),
+    ("Renamed", "已重命名"),
+    ("No file differences found.", "未发现文件差异。"),
+    ("Artifact extraction failed", "工件提取失败"),
+    (
+        "No forensic OS artifacts were found.",
+        "未发现操作系统取证工件。",
+    ),
+    ("SQLite databases", "SQLite 数据库"),
+    ("Windows shortcuts (.lnk)", "Windows 快捷方式 (.lnk)"),
+    ("Windows Prefetch (.pf)", "Windows 预读取 (.pf)"),
+    ("Windows Event Logs (.evtx)", "Windows 事件日志 (.evtx)"),
+    ("Registry hives", "注册表配置单元"),
+    (
+        "Zone.Identifier (mark-of-the-web)",
+        "Zone.Identifier（下载来源标记）",
+    ),
+    ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
 ];
 
 const HELP: &str = "\
@@ -1278,6 +1370,7 @@ const HELP: &str = "\
   F10 q 退出         c 选择目标         l 树形/列表
   o 排序             w 扫描警告         L 切换语言
   i 取证列           g 镜像/克隆        k 检查 / R 修复
+  U 解锁加密卷       D 镜像对比         A 取证工件
   h 磁盘健康（在磁盘列表中）
   Tab 切换窗格       Enter 打开         Backspace 上级目录
   空格、Insert 标记    + - 按模式标记/取消    * 反选

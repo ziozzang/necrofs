@@ -1405,6 +1405,113 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("threshold", "umbral"),
     ("used blocks only", "solo bloques usados"),
     ("warning", "aviso"),
+    // v1.0.0: ZFS, ISO 9660, UDF, SquashFS
+    ("Check ZFS candidates", "Comprobar candidatos ZFS"),
+    ("Read ISO 9660 files", "Leer archivos ISO 9660"),
+    ("Read UDF files", "Leer archivos UDF"),
+    ("Read SquashFS files", "Leer archivos SquashFS"),
+    // v1.0.0: Partition formatter
+    ("! FORMAT", "! FORMAT"),
+    (
+        "Select an active partition row to format.",
+        "Seleccione una partición activa para formatear.",
+    ),
+    ("Format partition", "Formatear partición"),
+    (
+        "Formatting erases all data inside this partition (staged until write).",
+        "Formatear borra todos los datos de esta partición (pendiente hasta escribir).",
+    ),
+    ("Partition", "Partición"),
+    ("Volume label (optional)", "Etiqueta de volumen (opcional)"),
+    ("Stage format", "Preparar formato"),
+    (
+        "Staged format for partition",
+        "Formato preparado para la partición",
+    ),
+    (
+        "Cannot format partition",
+        "No se puede formatear la partición",
+    ),
+    ("part:Format", "Formatear"),
+    // v1.0.0: Unlock, diff, OS artifacts
+    ("Unlock encrypted volume", "Desbloquear volumen cifrado"),
+    ("Diff against image", "Comparar con imagen"),
+    ("Forensic artifacts", "Artefactos forenses"),
+    (
+        "Encrypted volume. Press U to unlock read-only.",
+        "Volumen cifrado. Pulse U para desbloquear en solo lectura.",
+    ),
+    (
+        "Unlocking encrypted volume",
+        "Desbloqueando volumen cifrado",
+    ),
+    ("Comparing images", "Comparando imágenes"),
+    ("Extracting OS artifacts", "Extrayendo artefactos del SO"),
+    (
+        "Choose an encrypted region on the right first, then press U.",
+        "Elija primero una zona cifrada a la derecha y pulse U.",
+    ),
+    (
+        "Read-only unlock in memory. Your key is masked and never saved or logged.",
+        "Desbloqueo en solo lectura en memoria. La clave se oculta y nunca se guarda.",
+    ),
+    (
+        "Enter the 48-digit BitLocker recovery password.",
+        "Introduzca la clave de recuperación BitLocker de 48 dígitos.",
+    ),
+    (
+        "Enter the LUKS passphrase.",
+        "Introduzca la frase de paso LUKS.",
+    ),
+    ("Recovery key", "Clave de recuperación"),
+    ("Passphrase", "Frase de paso"),
+    ("Unlock", "Desbloquear"),
+    (
+        "Type a passphrase or recovery key.",
+        "Escriba una frase de paso o clave de recuperación.",
+    ),
+    (
+        "Unlock failed. Check your key and try again.",
+        "Fallo al desbloquear. Compruebe la clave e inténtelo de nuevo.",
+    ),
+    ("Diff against earlier image", "Comparar con imagen anterior"),
+    ("After (current)", "Después (actual)"),
+    (
+        "Enter the path of the earlier (before) disk or image. Both are opened read-only.",
+        "Indique la ruta del disco o imagen anterior (antes). Ambos se abren en solo lectura.",
+    ),
+    ("Before image", "Imagen anterior"),
+    ("Compare", "Comparar"),
+    (
+        "Type the path of the before image.",
+        "Escriba la ruta de la imagen anterior.",
+    ),
+    ("Diff failed", "Fallo al comparar"),
+    ("Diff report", "Informe de comparación"),
+    ("Before", "Antes"),
+    ("After", "Después"),
+    ("Ransomware suspect", "Sospecha de ransomware"),
+    ("Deleted", "Eliminado"),
+    ("Renamed", "Renombrado"),
+    (
+        "No file differences found.",
+        "No se encontraron diferencias.",
+    ),
+    ("Artifact extraction failed", "Fallo al extraer artefactos"),
+    (
+        "No forensic OS artifacts were found.",
+        "No se encontraron artefactos forenses del SO.",
+    ),
+    ("SQLite databases", "Bases SQLite"),
+    ("Windows shortcuts (.lnk)", "Accesos directos (.lnk)"),
+    ("Windows Prefetch (.pf)", "Prefetch de Windows (.pf)"),
+    ("Windows Event Logs (.evtx)", "Registros de eventos (.evtx)"),
+    ("Registry hives", "Subárboles del Registro"),
+    (
+        "Zone.Identifier (mark-of-the-web)",
+        "Zone.Identifier (origen web)",
+    ),
+    ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
 ];
 
 const HELP: &str = "\
@@ -1424,6 +1531,7 @@ Teclas
   F10 q salir        c elegir objetivo  l árbol/lista
   o ordenar          w advertencias     L idioma
   i col. forenses    g imagen o clonar  k revisar / R reparar
+  U desbloquear      D comparar imágenes A artefactos SO
   h salud del disco (sobre un disco en la lista)
   Tab otro panel     Enter abrir        Backspace carpeta padre
   Espacio, Insert marcar   + - patrón   * invertir

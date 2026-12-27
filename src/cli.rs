@@ -832,7 +832,7 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "diff",
-        "Compares two disk, partition, raw image, or supported container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01/EWF v1, AFF4 v1.0) strictly read-only across all 8 supported filesystem families (Ext2/3/4, FAT/exFAT, HFS+/APFS, NTFS, XFS, Btrfs, F2FS). Reports created, deleted, modified, renamed (1-to-1 exact non-empty SHA-256 pairing), and ransomware_suspect entries (entropy jump >= 1.5 reaching >= 7.8, or matching-prefix high-entropy replacement such as report.txt deleted and report.txt.locked created). Pass --blocks (with optional --block-size BYTES, default 4096) to also compare byte streams and report merged changed_ranges. Permitted in --agent mode.",
+        "Compares two disk, partition, raw image, or supported container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01/EWF v1, AFF4 v1.0) strictly read-only across all 12 supported filesystem families (Ext2/3/4, FAT/exFAT, HFS+/APFS, NTFS, XFS, Btrfs, F2FS, ZFS, ISO 9660/UDF, SquashFS v4). Reports created, deleted, modified, renamed (1-to-1 exact non-empty SHA-256 pairing), and ransomware_suspect entries (entropy jump >= 1.5 reaching >= 7.8, or matching-prefix high-entropy replacement such as report.txt deleted and report.txt.locked created). Pass --blocks (with optional --block-size BYTES, default 4096) to also compare byte streams and report merged changed_ranges. Permitted in --agent mode.",
         "status",
         "--before before.img --after after.img --json",
         "--before before.img --after after.qcow2 --blocks --block-size 4096 --json",

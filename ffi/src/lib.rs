@@ -250,7 +250,7 @@ fn check_region(partition: Option<u32>, offset: Option<u64>, length: Option<u64>
     Ok(())
 }
 
-/// Library version as a static NUL-terminated string (for example `"0.9.0"`).
+/// Library version as a static NUL-terminated string (for example `"1.0.0"`).
 ///
 /// The pointer is owned by the library and valid for the life of the process. Never free it.
 #[unsafe(no_mangle)]

@@ -2,7 +2,7 @@
 
 [English](README.md) · [한국어](README.ko.md) · **简体中文** · [日本語](README.ja.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · [Español](README.es.md)
 
-跨平台、免挂载的磁盘恢复、取证分析、S.M.A.R.T. 健康检查、智能镜像/克隆、双镜像差异对比、操作系统痕迹提取、加密卷解锁（需用户提供密钥）、完整性检查与分区管理工具 — 以单一静态可执行文件、可嵌入的 Rust 库 crate **以及** C/Python 绑定形式提供。necrofs 直接且**默认以只读方式**读取物理驱动器、原始 `.img` 文件、虚拟磁盘容器（`.vhd`、`.vhdx`、`.qcow2`、`.vmdk`、`.vdi`、`.dmg`）、取证镜像（`.E01`、`.aff4`）以及远程 HTTP/HTTPS 字节范围 URL — 在 Linux、macOS 和 Windows 上均无需内核挂载。
+跨平台、免挂载的磁盘恢复、取证分析、S.M.A.R.T. 健康检查、智能镜像/克隆、双镜像差异对比、操作系统痕迹提取、通用未分配空间雕刻、YARA-lite 规则匹配、离线 HTML/Markdown 报告、加密卷解锁（需用户提供密钥）、完整性检查、纯 Rust 分区格式化与只读 HTTP 证据服务工具 — 以单一静态可执行文件、可嵌入的 Rust 库 crate **以及** C/Python 绑定形式提供。necrofs 直接且**默认以只读方式**读取物理驱动器、原始 `.img` 文件、虚拟磁盘容器（`.vhd`、`.vhdx`、`.qcow2`、`.vmdk`、`.vdi`、`.dmg`）、取证镜像（`.E01`、`.aff4`）以及远程 HTTP/HTTPS 字节范围 URL — 在 Linux、macOS 和 Windows 上均无需内核挂载。
 
 ![左侧为已删除文件，右侧为恢复目录](docs/images/files.png)
 
@@ -18,19 +18,23 @@
 
 ## 功能矩阵
 
-### 文件系统（8 大系列）
+### 文件系统（12 大系列）
 
-| 文件系统 | 只读扫描与恢复 | 存活文件复制 | 定向 `--only` | `check`（只读） | `check --repair` | `part resize` | `fs put/mkdir/rm` | `wipe` |
-|---|---|---|---|---|---|---|---|---|
-| **Ext2 / Ext3 / Ext4** | 支持（经 JBD2 `VERIFIED`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | 支持 | 支持（含 JBD2） |
-| **XFS (v4 / v5 CRC32C)** | 支持（经 AGI/日志 `RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 拒绝（`XFS_REPAIR_UNSUPPORTED`） | — | — | — |
-| **Btrfs（单设备）** | 支持（快照、孤立节点、zlib/LZO/zstd） | 支持 | 支持 | 支持 | 拒绝（`BTRFS_REPAIR_UNSUPPORTED`） | — | — | — |
-| **F2FS** | 支持（双检查点、NAT/SIT、孤立节点） | 支持 | 支持 | 支持 | 拒绝（`F2FS_REPAIR_UNSUPPORTED`） | — | — | — |
-| **FAT12 / FAT16 / FAT32** | 支持（`RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 选择性安全修复 | FAT16/32（扩容与缩容） | FAT16/32 | 支持 |
-| **exFAT** | 支持（`RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | 支持 | 支持 |
-| **NTFS** | 支持（`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | 支持 | 支持（含 `$UsnJrnl`） |
-| **HFS+ / HFSX** | 支持（经日志 `VERIFIED`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | 支持 | 支持（含日志） |
-| **APFS（未加密）** | 支持（`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`） | 支持 | 支持 | 支持 | 拒绝（`APFS_REPAIR_UNSUPPORTED`） | 拒绝（`APFS_RESIZE_UNSUPPORTED`） | 拒绝（`FS_WRITE_UNSUPPORTED`） | 拒绝（`APFS_COW_UNSUPPORTED`） |
+| 文件系统 | 只读扫描与恢复 | 存活文件复制 | 定向 `--only` | `check`（只读） | `check --repair` | `part resize` | `part format` | `fs put/mkdir/rm` | `wipe` |
+|---|---|---|---|---|---|---|---|---|---|
+| **Ext2 / Ext3 / Ext4** | 支持（经 JBD2 `VERIFIED`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | Ext4 | 支持 | 支持（含 JBD2） |
+| **XFS (v4 / v5 CRC32C)** | 支持（经 AGI/日志 `RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 拒绝（`XFS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **Btrfs（单设备）** | 支持（快照、孤立节点、zlib/LZO/zstd） | 支持 | 支持 | 支持 | 拒绝（`BTRFS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **F2FS** | 支持（双检查点、NAT/SIT、孤立节点） | 支持 | 支持 | 支持 | 拒绝（`F2FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **OpenZFS（单 vdev / 镜像）** | 支持（快照、检查点、LZ4/gzip/zstd） | 支持 | 支持 | 支持 | 拒绝（`ZFS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **ISO 9660（Joliet / Rock Ridge）** | 支持（存活文件） | 支持 | 支持 | 支持 | 拒绝（`READONLY_FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **UDF 2.60** | 支持（存活文件） | 支持 | 支持 | 支持 | 拒绝（`READONLY_FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **SquashFS v4.0（gzip/LZ4/zstd）** | 支持（存活文件） | 支持 | 支持 | 支持 | 拒绝（`READONLY_FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **FAT12 / FAT16 / FAT32** | 支持（`RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 选择性安全修复 | FAT16/32（扩容与缩容） | FAT16/32 | FAT16/32 | 支持 |
+| **exFAT** | 支持（`RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | 支持 | 支持 | 支持 |
+| **NTFS** | 支持（`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | 支持 | 支持 | 支持（含 `$UsnJrnl`） |
+| **HFS+ / HFSX** | 支持（经日志 `VERIFIED`） | 支持 | 支持 | 支持 | 选择性安全修复 | 支持（扩容与缩容） | — | 支持 | 支持（含日志） |
+| **APFS（未加密）** | 支持（`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`） | 支持 | 支持 | 支持 | 拒绝（`APFS_REPAIR_UNSUPPORTED`） | 拒绝（`APFS_RESIZE_UNSUPPORTED`） | — | 拒绝（`FS_WRITE_UNSUPPORTED`） | 拒绝（`APFS_COW_UNSUPPORTED`） |
 
 ### 磁盘与取证镜像容器
 
@@ -80,12 +84,12 @@ sudo ./necrofs                       # 打开双窗格界面并选择磁盘
 ./necrofs tui --source disk.img      # 直接打开磁盘镜像或取证容器
 ```
 
-1. **选择目标**（左侧：磁盘/镜像，右侧：分区与文件系统区域）。按 **`p`** 打开分区编辑器（**`s`** 调整大小），**`h`** 查看 S.M.A.R.T. 健康状态，**`k`**/`R` 执行完整性检查/修复，或 **`g`** 打开镜像与克隆向导。
+1. **选择目标**（左侧：磁盘/镜像，右侧：分区与文件系统区域）。按 **`p`** 打开分区编辑器（**`s`** 调整大小，**`f`** 格式化），**`h`** 查看 S.M.A.R.T. 健康状态，**`k`**/`R` 执行完整性检查/修复，**`g`** 打开镜像与克隆向导，**`U`** 解锁 LUKS/BitLocker（掩码输入密钥），**`D`** 对比旧镜像，或 **`A`** 查看系统取证工件。
 2. **扫描**（`F2`）：快速扫描（仅日志）、完整扫描（日志 + 孤立块映射 + 空闲空间），或快速查找指定文件（`--only`）。
 3. **检查与复制**：`F3` 预览文本/十六进制；**`i`** 切换取证列（熵值、MIME、标志、SHA-1/MD5）；`F4` 按类型（`存活`/`删除`/`旧版`）、状态、异常标志与 MACB 日期筛选；`F6` 显示删除时间线与证据；空格键标记文件；**`P`** 将宿主文件写入 FAT16/32、exFAT、Ext2/3/4、NTFS 或 HFS+/HFSX（受写入门控保护）。
 4. **恢复**（`F5`）：将标记文件写入另一块磁盘（`files/`、`files_partial/`、`manifest.json`）。
 
-按 `F1` 查看全部快捷键（每个功能键都有字母等价键及 `Esc` + 数字回退方式）。界面跟随系统语言（支持 `--lang en`、`--lang ko`、`--lang zh`、`--lang ja` 覆盖）；报告与恢复文件在所有语言下完全一致。
+按 `F1` 查看全部快捷键（每个功能键都有字母等价键及 `Esc` + 数字回退方式）。界面跟随系统语言，支持 8 种语言（`--lang en|ko|zh|ja|fr|de|pt|es` 覆盖，**`L`** 循环切换并显示当前语言名称）；报告与恢复文件在所有语言下完全一致。
 
 | 选择目标 | 时间线与证据 |
 |---|---|
@@ -126,6 +130,8 @@ necrofs dump --source disk.img --target restored.img --target-kind image --dry-r
   - **XFS (v4 / v5 CRC32C)**：分配组 B+ 树（`IABT`/`FIBT`）、v2/v3 inode、local/extent/BMAP 分叉、v2/v3 目录、扩展属性及环形日志解析（`0xFEEDBABA`）；只读 `check` 拒绝修复（`XFS_REPAIR_UNSUPPORTED`）。
   - **Btrfs（单设备）**：超级块镜像（64 KiB / 64 MiB / 256 GiB）、CoW B 树、chunk/stripe 映射、快照/子卷、孤立叶节点以及 inline/zlib/LZO/zstd extent；缺失设备、RAID5/6/10 与未校验算法会如实告警；只读 `check` 拒绝修复（`BTRFS_REPAIR_UNSUPPORTED`）。
   - **F2FS**：双检查点（`CP_UMOUNT_FLAG`、`CP_ERROR_FLAG`、`CP_FSCK_FLAG`）、NAT/SIT 位图、节点/内联/直接/间接布局、孤立节点扫描及如实的 `fscrypt` 警告（`F2FS_ENCRYPTED`）；只读 `check` 拒绝修复（`F2FS_REPAIR_UNSUPPORTED`）。
+  - **OpenZFS**：单 vdev / 单成员镜像 vdev 标签（L0–L3）、XDR `nvlist`、uberblock 环、快照与检查点、MicroZAP/FatZAP、SA 与传统 znode MACB 时间戳、Fletcher-4/SHA-256 校验与 LZ4/gzip/zstd；只读 `check` 拒绝修复（`ZFS_REPAIR_UNSUPPORTED`）。
+  - **ISO 9660（Joliet / Rock Ridge）、UDF 2.60 与 SquashFS v4.0**：只读光盘与压缩卷（仅存活文件；SquashFS 支持 gzip/LZ4/zstd）；拒绝修复（`READONLY_FS_REPAIR_UNSUPPORTED`）。
   - **FAT12/16/32 与 exFAT**：没有日志也没有删除时间，因此已删除文件绝不标为 `VERIFIED`（仅标为 `RECORDED_RUN` 或 `HEURISTIC`，簇被复用时标注 `reused_by`）。自动对比 FAT1/FAT2 以及 exFAT 备份引导区。
   - **HFS+ / HFSX**：分配文件、Catalog/Extents Overflow B 树、UTF-16BE 名称（Linux/Windows 自动执行 NFD→NFC）、资源分叉、硬链接及完整环形日志（数据完整且未分配时标为 `VERIFIED`）。
   - **APFS（未加密）**：经 Fletcher-64 校验的 `NXSB`/`APSB`、克隆（`CLONED_EXTENT`）、`decmpfs`（zlib/LZVN/LZFSE），以及三个如实等级：`SNAPSHOT`（`engine:snapshot`）、`CHECKPOINT`（`engine:checkpoint`）与 `MAPPED_ORPHAN`（`engine:orphan`）。加密 APFS 如实报告 `ENCRYPTED_APFS`。
@@ -147,7 +153,7 @@ necrofs smart --source disk.img --json                   # 如实返回 NOT_A_PH
 
 ### 内置跨平台检查器（`necrofs check`）
 
-默认严格只读地检查 GPT/MBR 分区表与全部 8 大文件系统系列（包括虚拟/取证容器内部）：
+默认严格只读地检查 GPT/MBR 分区表与全部 12 大文件系统系列（包括虚拟/取证容器内部）：
 
 ```sh
 necrofs check --source disk.E01 --json                                 # 只读（写入 0 字节）
@@ -208,25 +214,37 @@ necrofs clone --source big.img --target small.img --smart --auto-shrink --dry-ru
 necrofs image create --source /dev/sdb --out - --compress zst --meta /other-disk/backup.json > backup.img.zst
 ```
 
-### 双镜像差异对比、操作系统痕迹、解锁/卷管理与远程 HTTP-Range
+### 双镜像对比、系统痕迹、雕刻、YARA-lite、报告、解锁与 HTTP 服务
 
 以下操作全部严格只读（写入 0 字节；允许在 `--agent` 模式下运行）：
 
 ```sh
-# 跨全部 8 大文件系统系列对比两个镜像（标记勒索软件可疑行为，可选 --blocks）
+# 跨全部 12 大文件系统系列对比两个镜像（标记勒索软件可疑行为，可选 --blocks）
 necrofs diff --before before.img --after after.img --blocks --block-size 4096 --json
 
 # 提取操作系统痕迹（SQLite 已删除行、.lnk、.pf、.evtx、注册表配置单元、Zone.Identifier、quarantine）
 necrofs artifacts --source disk.img --partition 1 --kind all --json
+
+# 通用未分配空间文件雕刻（14+ 格式；位图干净时跳过已分配区域）
+necrofs carve --source disk.img --partition 1 --types pdf,png,jpg,zip,sqlite --out /other-disk/carved
+
+# 零外部依赖 YARA-lite 规则匹配（覆盖全部 12 大文件系统系列）
+necrofs scan --source disk.img --rules ioc.yar --filter flag:YARA_MATCH --json
+
+# 单文件离线 HTML / Markdown 取证报告（仅内联 CSS，无外部 CDN/JS/字体）
+necrofs report --source after.img --before before.img --out case.html --rules ioc.yar --include-artifacts --include-check --include-smart
 
 # 仅使用用户提供的密钥读取加密/堆叠卷（LUKS1/2、BitLocker、LVM2、mdadm RAID0/1/5）
 necrofs scan --source luks.img --passphrase-file key.txt
 necrofs scan --source bitlocker.img --recovery-key-file recovery48.txt
 necrofs scan --source raid0.img --member raid1.img
 
-# 直接从远程 HTTP/HTTPS 字节范围镜像检查或恢复（支持透明容器）
-necrofs devices --source http://127.0.0.1:8080/disk.img
-necrofs artifacts --source http://127.0.0.1:8080/disk.img --partition 1 --kind sqlite --json
+# 将磁盘/镜像/容器以只读 HTTP/1.1 字节范围方式提供服务（写入请求返回 405）
+necrofs serve --source disk.img --bind 127.0.0.1:8787 --token-file serve.token
+
+# 带认证请求头直接从远程 HTTP/HTTPS 字节范围镜像检查或恢复
+necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.token
+necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
 ## 作为 Rust 库 crate 使用
@@ -235,7 +253,7 @@ necrofs artifacts --source http://127.0.0.1:8080/disk.img --partition 1 --kind s
 
 ```toml
 [dependencies]
-necrofs = { version = "0.9.0", default-features = false }
+necrofs = { version = "1.0.0", default-features = false }
 ```
 
 ```rust
@@ -292,12 +310,15 @@ necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
 necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
 necrofs part resize --source copy.img --partition 1 --size max --dry-run
 
+# 纯 Rust 分区格式化（FAT16/32、exFAT、Ext4、NTFS；默认 dry-run）
+necrofs part format --source copy.img --partition 1 --fs ext4 --label DATA --dry-run
+
 # 备份与精确逐字节回滚（带 SHA-256 校验的 .nfpart 文件）
 necrofs part backup --source copy.img --out table.nfpart
 necrofs part restore-backup --source copy.img --backup table.nfpart --dry-run
 ```
 
-- 子命令：`list`、`init`、`add`、`delete`、`edit`、`grow`、`resize`、`repair`、`recover`、`backup`、`restore-backup`。
+- 子命令：`list`、`init`、`add`、`delete`、`edit`、`grow`、`resize`、`format`、`repair`、`recover`、`backup`、`restore-backup`。
 - **安全顺序与仅写磁盘**：缩容会先迁移尾部数据并同步文件系统，**再**缩小分区边界；扩容会先扩大边界并同步，**再**扩展文件系统。写入仅落盘到磁盘/镜像扇区（`sync_all()`、`kernel_notified: false` — 不调用 `BLKPG`、`BLKRRPART` 或 `IOCTL_DISK_UPDATE_PROPERTIES`）。如需操作系统识别新布局，请重新接入或运行 `partprobe`。
 - 写入前自动生成 `.nfpart` 备份（除非指定 `--no-backup`）。拒绝容器（`READONLY_CONTAINER`）、脏文件系统（`DIRTY_FILESYSTEM`）、空间不足（`INSUFFICIENT_SPACE`）、重叠（`OVERLAPPING_PARTITION`）、加密卷（`ENCRYPTED_FILESYSTEM`）以及 APFS（`APFS_RESIZE_UNSUPPORTED`）。
 
@@ -322,7 +343,8 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | 命令 | 默认模式 | 副本模式（保持 `--source` `O_RDONLY`） | 原地写入确认参数 | `--agent` 原地写入 | 已挂载 / 系统磁盘 | 容器 |
 |---|---|---|---|---|---|---|
 | `smart` / `devices --smart` | 只读 (0 B) | — | — | 允许（只读） | 只读查询 | 返回 `NOT_A_PHYSICAL_DISK` |
-| `diff` / `artifacts` | 只读 (0 B) | — | — | 允许（只读） | 只读挂载安全 | 允许（只读，含远程 HTTP） |
+| `diff` / `artifacts` / `carve` / `report` | 只读 (0 B) | — | — | 允许（只读） | 只读挂载安全 | 允许（只读，含远程 HTTP） |
+| `serve` | 只读 HTTP/1.1（写入 `405`） | — | — | 允许（只读） | 只读挂载安全 | 只读提供；非回环地址须认证或 `--allow-unauthenticated` |
 | `check`（无 `--repair`） | 只读 (0 B) | — | — | 允许（只读） | 只读挂载会告警 | 允许（只读，含远程 HTTP） |
 | `check --repair` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | 拒绝（退出 22，`HUMAN_REQUIRED`） | 拒绝（退出 22） | 拒绝（`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`） |
 | `fs put/mkdir/rm` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | 拒绝（退出 22，`HUMAN_REQUIRED`） | 拒绝（退出 22） | 拒绝（`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`） |
@@ -335,13 +357,15 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 
 - 无法恢复已被原地覆盖或经 SSD TRIM 擦除的数据。由于 FTL 磨损均衡，SSD/NVMe/U 盘上的逻辑清零（`wipe`）无法保证物理存储单元被彻底擦除（`SSD_WEAR_LEVELING_CAVEAT`）。
 - 在没有用户提供的口令、主密钥或 48 位 BitLocker 恢复密码时，无法解锁加密卷（`UNLOCK_FAILED`，退出码 20）。不支持旧版 BitLocker AES-CBC/Elephant、无恢复保护器的纯 TPM 卷、EFS、FileVault 以及绑定硬件的 Apple Silicon 加密 APFS。
-- 无法读取 LVM2 thin pool、RAID6/10，或 Ext2/3/4、XFS、Btrfs、F2FS、FAT12/16/32、exFAT、NTFS、HFS+/HFSX 和未加密 APFS 之外的文件系统。远程 HTTP/HTTPS 源严格只读（`REMOTE_SOURCE_READONLY`，退出码 22），目前也不支持在远程 URL 上叠加卷管理器解锁。
+- 无法读取 LVM2 thin pool、RAID6/10、加密或多 vdev ZFS RAID-Z 池（`ZFS_ENCRYPTED`、`ZFS_MISSING_VDEV`），或受支持的 12 大文件系统系列（Ext2/3/4、XFS、Btrfs、F2FS、OpenZFS、ISO 9660、UDF 2.60、SquashFS v4.0、FAT12/16/32、exFAT、NTFS、HFS+/HFSX 和未加密 APFS）之外的文件系统。远程 HTTP/HTTPS 源严格只读（`REMOTE_SOURCE_READONLY`，退出码 22），目前也不支持在远程 URL 上叠加卷管理器解锁。
 - 无法读取 EWF v2（`.Ex01`，`EWF_V2_UNSUPPORTED`）、加密 AFF4（`AFF4_ENCRYPTED`）、差分/backing-file/加密虚拟机容器或 zstd 压缩的 QCOW2。
-- 无法对 APFS 执行原地修复、调整大小、免挂载写入或选择性清零；XFS、Btrfs 与 F2FS 严格只读（`XFS_REPAIR_UNSUPPORTED`、`BTRFS_REPAIR_UNSUPPORTED`、`F2FS_REPAIR_UNSUPPORTED`）；免挂载 `fs` 写入覆盖 FAT16/32、exFAT、Ext2/3/4、NTFS 和 HFS+/HFSX（APFS 与 FAT12 返回 `FS_WRITE_UNSUPPORTED`；BitLocker 返回 `BITLOCKER_ENCRYPTED`）。
+- 无法对 APFS 执行原地修复、调整大小、免挂载写入或选择性清零；XFS、Btrfs、F2FS、OpenZFS、ISO 9660、UDF 与 SquashFS v4 严格只读（`XFS_REPAIR_UNSUPPORTED`、`BTRFS_REPAIR_UNSUPPORTED`、`F2FS_REPAIR_UNSUPPORTED`、`ZFS_REPAIR_UNSUPPORTED`、`READONLY_FS_REPAIR_UNSUPPORTED`）；免挂载 `fs` 写入覆盖 FAT16/32、exFAT、Ext2/3/4、NTFS 和 HFS+/HFSX（APFS 与 FAT12 返回 `FS_WRITE_UNSUPPORTED`；BitLocker 返回 `BITLOCKER_ENCRYPTED`）。
 - 单设备 Btrfs 无法重建 RAID5/6/10 或缺失设备（`BTRFS_RAID_UNSUPPORTED`、`BTRFS_MISSING_DEVICE`）；F2FS 无法解密 `fscrypt` 文件（`F2FS_ENCRYPTED`）；拦截透传命令的 USB S.M.A.R.T. 桥接芯片会返回 `SMART_UNSUPPORTED_BY_BRIDGE`。
 - NTFS `$LogFile` 的完整 redo/undo 重放缺乏公开文档，工具不会尝试；FAT/exFAT 文件绝不标记为 `VERIFIED` 且不含删除时间戳。
 - 将恢复的文件导出到新的 Ext 镜像或块设备（`dump --target-kind image|block`）需要 Linux `mke2fs`/`debugfs`（文件夹和 `--archive` 导出在所有系统上均可用）。
-- **测试范围**：XFS、Btrfs、F2FS、S.M.A.R.T. 解码器、智能镜像/克隆、FAT/exFAT、HFS+/HFSX、APFS、NTFS、虚拟机容器、E01/AFF4、`check`、`fs`、`wipe`、`part` 和 `part resize` 已在合成镜像/转储以及真实 Linux 生成的 Ext4 样本副本上验证（适用时已用真实 `/sbin/e2fsck`、`/sbin/fsck.vfat`、`/sbin/fsck.exfat` 检查），**尚未**在真实物理 USB/NVMe/SATA 驱动器或由 `mkfs.xfs`/`mkfs.btrfs`/`mkfs.f2fs`/Windows/macOS/QEMU/EnCase 直接格式化的磁盘上验证。可能时请始终在镜像副本上操作。
+- **测试范围**：
+  - **已通过真实 OS 工具互操作验证**（`tests/os_interop.rs`，Ubuntu 与 macOS CI `interop` 任务，无挂载 / 无 `/dev` / 无 `sudo`）：Ext2/3/4（`e2fsprogs`）、FAT16/32（`dosfstools`）、exFAT（`exfatprogs`）、NTFS（`ntfs-3g`）、XFS（`xfsprogs`）、Btrfs（`btrfs-progs`）、F2FS（`f2fs-tools`）、VHD/VHDX/QCOW2/VMDK（`qemu-utils`）、macOS HFS+ 与 `UDRW`/`UDZO`/`ULFO` DMG（`hdiutil`），以及经 `fsck.vfat`/`fsck.exfat`/`e2fsck`/`ntfsfix` 验证的 `part format`。
+  - **仅规范合成镜像验证（尚未经过真实 OS 工具）**：OpenZFS、ISO 9660、UDF 2.60、SquashFS v4.0（尚未对照 `zpool`、`genisoimage`、`mkudffs` 或 `mksquashfs` 产物）、S.M.A.R.T. 物理查询、加密/堆叠卷（`lvm2`/`mdadm`/`cryptsetup`/BitLocker）、物理 USB/NVMe/SATA 驱动器以及原生 Windows `chkdsk`。可能时请始终在镜像副本上操作。
 
 ## 文档索引
 
@@ -349,11 +373,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | 完整的功能、数据结构、容器与安全规范 |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | 磁盘布局参考（Ext、XFS、Btrfs、F2FS、FAT/exFAT、HFS+/HFSX、APFS、NTFS、VM 与 E01/AFF4 容器、GPT/MBR/`.nfpart`） |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 按时间顺序记录的架构决策（`D1`–`D153`） |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 按时间顺序记录的架构决策（`D1`–`D159`） |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | 测试策略、样本与验证套件 |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux、macOS 与 Windows 内部实现与设备检查矩阵 |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | 各阶段验证证据与测试日志 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本发布历史（`0.2.0`–`0.9.0`） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本发布历史（`0.2.0`–`1.0.0`） |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | 内置手册（`necrofs agent-guide`）：工作流、安全、退出码、筛选器、引擎、输出、限制、排障 |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | v0.2 历史设计评审（保留作来源记录） |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | 仓库贡献指南 |

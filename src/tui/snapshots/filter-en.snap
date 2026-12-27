@@ -1,7 +1,7 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 0.9.0
+   File    Mark    View    Help                                   necrofs 1.0.0
  Ta╔════════════════════════════════ Filter ════════════════════════════════╗
 ╔══║                                                                        ║══╗
 ║ N║  Only files matching every condition are shown. Marks are kept.        ║up║

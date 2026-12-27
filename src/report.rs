@@ -273,6 +273,8 @@ fn gather_report_data(source: &Path, opts: &ReportOptions) -> Result<ReportData>
         offset: opts.offset,
         length: opts.length,
         unlock: Default::default(),
+        http_headers: Vec::new(),
+        http_token_file: None,
     };
     let (src, reader) = region.open(source)?;
     src.access()?;

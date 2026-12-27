@@ -137,10 +137,11 @@ pub(crate) fn quick_scan(
     let (mut rows, warnings) = quick_rows(&source, &mut reader, &progress)?;
     rows.retain(|c| catalog::selected(opts, c));
     crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(opts) || crate::forensics::needs_yara_filter(opts) {
         let vol = SquashVolume::open(&mut reader, &progress)?;
-        crate::forensics::filter_by_grep(
+        crate::forensics::apply_content_selectors(
             opts,
+            &selectors,
             &mut rows,
             &mut SquashFiles {
                 vol: &vol,
@@ -306,8 +307,9 @@ pub(crate) fn targeted_scan(
     mark_read_errors(&reader, &mut rows, &mut warnings);
     rows.retain(|c| catalog::selected(opts, c));
     crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
-    crate::forensics::filter_by_grep(
+    crate::forensics::apply_content_selectors(
         opts,
+        &selectors,
         &mut rows,
         &mut SquashFiles {
             vol: &vol,
@@ -346,10 +348,11 @@ pub(crate) fn scan(
     let progress = Progress::new(output.agent);
     let mut found = inventory(opts, list, &progress, opened)?;
     crate::forensics::apply_post_selectors(opts, &selectors, &mut found.view.rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(opts) || crate::forensics::needs_yara_filter(opts) {
         let vol = SquashVolume::open(&mut found.reader, &progress)?;
-        crate::forensics::filter_by_grep(
+        crate::forensics::apply_content_selectors(
             opts,
+            &selectors,
             &mut found.view.rows,
             &mut SquashFiles {
                 vol: &vol,
@@ -391,6 +394,7 @@ pub(crate) fn scan(
             "source_sha256": found.digest,
         });
         merge(&mut report);
+        crate::forensics::attach_yara_summary(opts, &mut report, &found.view.rows);
         return output.report(&report);
     }
     if opts.json || output.agent {
@@ -409,6 +413,7 @@ pub(crate) fn scan(
             "warnings": found.view.warnings,
         });
         merge(&mut report);
+        crate::forensics::attach_yara_summary(opts, &mut report, &found.view.rows);
         return output.report(&report);
     }
     for w in &found.view.warnings {
@@ -446,8 +451,9 @@ pub(crate) fn export(
         mark_read_errors(&reader, &mut rows, &mut warnings);
         rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
         crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut rows);
-        crate::forensics::filter_by_grep(
+        crate::forensics::apply_content_selectors(
             &opts.scan,
+            &selectors,
             &mut rows,
             &mut SquashFiles {
                 vol: &vol,
@@ -510,14 +516,15 @@ pub(crate) fn export(
         ..
     } = found;
     crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut view.rows);
-    let vol = if opts.scan.grep.is_some() || !opts.dry_run {
+    let vol = if crate::forensics::needs_content_scan(&opts.scan) || !opts.dry_run {
         Some(SquashVolume::open(&mut reader, progress)?)
     } else {
         None
     };
     if let Some(ref opened_vol) = vol {
-        crate::forensics::filter_by_grep(
+        crate::forensics::apply_content_selectors(
             &opts.scan,
+            &selectors,
             &mut view.rows,
             &mut SquashFiles {
                 vol: opened_vol,

@@ -2,7 +2,7 @@
 
 [English](README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · **日本語** · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · [Español](README.es.md)
 
-クロスプラットフォーム対応・マウント不要のディスク復元、フォレンジック分析、S.M.A.R.T. 健全性診断、スマートイメージング／クローン、2 イメージ差分比較、OS アーティファクト抽出、暗号化ボリュームの復号（ユーザー提供の鍵のみ）、整合性チェック、パーティション管理を行うツールです。単一の静的バイナリ、組み込み可能な Rust ライブラリクレート、**および** C／Python バインディングとして提供されます。物理ドライブ、生 `.img` ファイル、仮想ディスクコンテナ（`.vhd`、`.vhdx`、`.qcow2`、`.vmdk`、`.vdi`、`.dmg`）、フォレンジックイメージ（`.E01`、`.aff4`）、リモート HTTP/HTTPS バイトレインジ URL を、Linux・macOS・Windows 上でカーネルマウントを一切行わずに**既定で読み取り専用**で直接読み込みます。
+クロスプラットフォーム対応・マウント不要のディスク復元、フォレンジック分析、S.M.A.R.T. 健全性診断、スマートイメージング／クローン、2 イメージ差分比較、OS アーティファクト抽出、汎用未割当カービング、YARA-lite ルール照合、オフライン HTML/Markdown レポート、暗号化ボリュームの復号（ユーザー提供の鍵のみ）、整合性チェック、純 Rust パーティションフォーマット、読取専用 HTTP 証拠サーバを提供するツールです。単一の静的バイナリ、組み込み可能な Rust ライブラリクレート、**および** C／Python バインディングとして提供されます。物理ドライブ、生 `.img` ファイル、仮想ディスクコンテナ（`.vhd`、`.vhdx`、`.qcow2`、`.vmdk`、`.vdi`、`.dmg`）、フォレンジックイメージ（`.E01`、`.aff4`）、リモート HTTP/HTTPS バイトレインジ URL を、Linux・macOS・Windows 上でカーネルマウントを一切行わずに**既定で読み取り専用**で直接読み込みます。
 
 ![左側が削除済みファイル、右側が復元先フォルダ](docs/images/files.png)
 
@@ -18,19 +18,23 @@
 
 ## 機能マトリクス
 
-### ファイルシステム（8 系統）
+### ファイルシステム（12 系統）
 
-| ファイルシステム | 読取専用スキャン・復元 | 生存ファイルコピー | 指定 `--only` | `check`（読取専用） | `check --repair` | `part resize` | `fs put/mkdir/rm` | `wipe` |
-|---|---|---|---|---|---|---|---|---|
-| **Ext2 / Ext3 / Ext4** | 対応（JBD2 経由 `VERIFIED`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | 対応 | 対応（JBD2 含む） |
-| **XFS (v4 / v5 CRC32C)** | 対応（AGI/ログ経由 `RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 拒否（`XFS_REPAIR_UNSUPPORTED`） | — | — | — |
-| **Btrfs（単一デバイス）** | 対応（スナップショット・孤立・zlib/LZO/zstd） | 対応 | 対応 | 対応 | 拒否（`BTRFS_REPAIR_UNSUPPORTED`） | — | — | — |
-| **F2FS** | 対応（二重チェックポイント・NAT/SIT・孤立） | 対応 | 対応 | 対応 | 拒否（`F2FS_REPAIR_UNSUPPORTED`） | — | — | — |
-| **FAT12 / FAT16 / FAT32** | 対応（`RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 選択的安全修復 | FAT16/32（拡張・縮小） | FAT16/32 | 対応 |
-| **exFAT** | 対応（`RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | 対応 | 対応 |
-| **NTFS** | 対応（`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | 対応 | 対応（`$UsnJrnl` 含む） |
-| **HFS+ / HFSX** | 対応（ジャーナル経由 `VERIFIED`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | 対応 | 対応（ジャーナル含む） |
-| **APFS（非暗号化）** | 対応（`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`） | 対応 | 対応 | 対応 | 拒否（`APFS_REPAIR_UNSUPPORTED`） | 拒否（`APFS_RESIZE_UNSUPPORTED`） | 拒否（`FS_WRITE_UNSUPPORTED`） | 拒否（`APFS_COW_UNSUPPORTED`） |
+| ファイルシステム | 読取専用スキャン・復元 | 生存ファイルコピー | 指定 `--only` | `check`（読取専用） | `check --repair` | `part resize` | `part format` | `fs put/mkdir/rm` | `wipe` |
+|---|---|---|---|---|---|---|---|---|---|
+| **Ext2 / Ext3 / Ext4** | 対応（JBD2 経由 `VERIFIED`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | Ext4 | 対応 | 対応（JBD2 含む） |
+| **XFS (v4 / v5 CRC32C)** | 対応（AGI/ログ経由 `RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 拒否（`XFS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **Btrfs（単一デバイス）** | 対応（スナップショット・孤立・zlib/LZO/zstd） | 対応 | 対応 | 対応 | 拒否（`BTRFS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **F2FS** | 対応（二重チェックポイント・NAT/SIT・孤立） | 対応 | 対応 | 対応 | 拒否（`F2FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **OpenZFS（単一 vdev / ミラー）** | 対応（スナップショット・チェックポイント・LZ4/gzip/zstd） | 対応 | 対応 | 対応 | 拒否（`ZFS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **ISO 9660（Joliet / Rock Ridge）** | 対応（生存ファイル） | 対応 | 対応 | 対応 | 拒否（`READONLY_FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **UDF 2.60** | 対応（生存ファイル） | 対応 | 対応 | 対応 | 拒否（`READONLY_FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **SquashFS v4.0（gzip/LZ4/zstd）** | 対応（生存ファイル） | 対応 | 対応 | 対応 | 拒否（`READONLY_FS_REPAIR_UNSUPPORTED`） | — | — | — | — |
+| **FAT12 / FAT16 / FAT32** | 対応（`RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 選択的安全修復 | FAT16/32（拡張・縮小） | FAT16/32 | FAT16/32 | 対応 |
+| **exFAT** | 対応（`RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | 対応 | 対応 | 対応 |
+| **NTFS** | 対応（`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | 対応 | 対応 | 対応（`$UsnJrnl` 含む） |
+| **HFS+ / HFSX** | 対応（ジャーナル経由 `VERIFIED`） | 対応 | 対応 | 対応 | 選択的安全修復 | 対応（拡張・縮小） | — | 対応 | 対応（ジャーナル含む） |
+| **APFS（非暗号化）** | 対応（`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`） | 対応 | 対応 | 対応 | 拒否（`APFS_REPAIR_UNSUPPORTED`） | 拒否（`APFS_RESIZE_UNSUPPORTED`） | — | 拒否（`FS_WRITE_UNSUPPORTED`） | 拒否（`APFS_COW_UNSUPPORTED`） |
 
 ### ディスク・フォレンジックイメージコンテナ
 
@@ -80,12 +84,12 @@ sudo ./necrofs                       # 2 ペイン画面を開きディスクを
 ./necrofs tui --source disk.img      # ディスクイメージやフォレンジックコンテナを直接開く
 ```
 
-1. **対象選択**（左：ディスク／イメージ、右：パーティション／ファイルシステム領域）。**`p`** でパーティション編集（**`s`** でリサイズ）、**`h`** で S.M.A.R.T. 健全性、**`k`**/`R` で整合性チェック／修復、**`g`** でイメージ作成・クローンウィザードを開きます。
+1. **対象選択**（左：ディスク／イメージ、右：パーティション／ファイルシステム領域）。**`p`** でパーティション編集（**`s`** でリサイズ、**`f`** でフォーマット）、**`h`** で S.M.A.R.T. 健全性、**`k`**/`R` で整合性チェック／修復、**`g`** でイメージ作成・クローンウィザード、**`U`** で LUKS/BitLocker 解除（伏字入力）、**`D`** でイメージ比較、**`A`** で OS 成果物を表示します。
 2. **スキャン**（`F2`）：クイック（ジャーナルのみ）、フル（ジャーナル＋孤立マップ＋空き領域）、指定ファイル高速検索（`--only`）。
 3. **確認とコピー**：`F3` でテキスト／16 進プレビュー、**`i`** でフォレンジック列切替（エントロピー・MIME・フラグ・SHA-1/MD5）、`F4` で種別（`生存`/`削除`/`旧版`）・状態・異常フラグ・MACB 日時によるフィルタ、`F6` で削除時系列と根拠を表示、スペースキーでマーク、**`P`** でホストファイルを FAT16/32・exFAT・Ext2/3/4・NTFS・HFS+/HFSX へコピー（書込ゲート付き）。
 4. **復元**（`F5`）：マークしたファイルを別ディスクへ書き出します（`files/`、`files_partial/`、`manifest.json`）。
 
-全キー一覧は `F1` で表示されます（すべての F キーに文字キーおよび `Esc`＋数字の代替操作があります）。UI はシステム言語に従い（`--lang en` / `--lang ko` / `--lang zh` / `--lang ja` で指定可能）、レポートと復元ファイルはどの言語でも同一です。
+全キー一覧は `F1` で表示されます（すべての F キーに文字キーおよび `Esc`＋数字の代替操作があります）。UI はシステム言語に従い 8 言語に対応します（`--lang en|ko|zh|ja|fr|de|pt|es` で指定可能、**`L`** で巡回し現在の言語名を表示）；レポートと復元ファイルはどの言語でも同一です。
 
 | 対象選択 | 時系列と根拠 |
 |---|---|
@@ -126,6 +130,8 @@ necrofs dump --source disk.img --target restored.img --target-kind image --dry-r
   - **XFS (v4 / v5 CRC32C)**：割当グループ B+ 木（`IABT`/`FIBT`）、v2/v3 inode、local/extent/BMAP フォーク、v2/v3 ディレクトリ、拡張属性、リングログ解析（`0xFEEDBABA`）。読取専用 `check` は修復を拒否します（`XFS_REPAIR_UNSUPPORTED`）。
   - **Btrfs（単一デバイス）**：スーパーブロックミラー（64 KiB / 64 MiB / 256 GiB）、CoW B 木、chunk/stripe マッピング、スナップショット／サブボリューム、孤立リーフ、inline/zlib/LZO/zstd extent。欠損デバイス・RAID5/6/10・未検証チェックサムアルゴリズムは誠実に警告します。`check` は修復を拒否します（`BTRFS_REPAIR_UNSUPPORTED`）。
   - **F2FS**：二重チェックポイント（`CP_UMOUNT_FLAG`・`CP_ERROR_FLAG`・`CP_FSCK_FLAG`）、NAT/SIT ビットマップ、ノード／インライン／直接／間接レイアウト、孤立スキャン、`fscrypt` の誠実な警告（`F2FS_ENCRYPTED`）。`check` は修復を拒否します（`F2FS_REPAIR_UNSUPPORTED`）。
+  - **OpenZFS**：単一 vdev／単一メンバーミラーの vdev ラベル（L0–L3）、XDR `nvlist`、uberblock リング、スナップショット＆チェックポイント、MicroZAP/FatZAP、SA／従来 znode の MACB 時刻、Fletcher-4/SHA-256 検証、LZ4/gzip/zstd。`check` は修復を拒否します（`ZFS_REPAIR_UNSUPPORTED`）。
+  - **ISO 9660（Joliet / Rock Ridge）・UDF 2.60・SquashFS v4.0**：読取専用の光学・圧縮ボリューム（生存ファイルのみ；SquashFS gzip/LZ4/zstd）；修復拒否（`READONLY_FS_REPAIR_UNSUPPORTED`）。
   - **FAT12/16/32・exFAT**：ジャーナルも削除時刻もないため、削除済みファイルは決して `VERIFIED` になりません（`RECORDED_RUN` または `HEURISTIC`、クラスタ再利用時は `reused_by`）。FAT1/FAT2 および exFAT バックアップブート領域を自動比較します。
   - **HFS+ / HFSX**：Allocation File、Catalog/Extents Overflow B 木、UTF-16BE 名（Linux/Windows では NFD→NFC 変換）、リソースフォーク、ハードリンク、完全なリングジャーナル（無傷かつ未割当なら `VERIFIED`）。
   - **APFS（非暗号化）**：Fletcher-64 検証済み `NXSB`/`APSB`、クローン（`CLONED_EXTENT`）、`decmpfs`（zlib/LZVN/LZFSE）、および 3 段階の誠実な信頼度：`SNAPSHOT`（`engine:snapshot`）、`CHECKPOINT`（`engine:checkpoint`）、`MAPPED_ORPHAN`（`engine:orphan`）。暗号化 APFS は `ENCRYPTED_APFS` として報告します。
@@ -147,7 +153,7 @@ necrofs smart --source disk.img --json                   # 誠実に NOT_A_PHYSI
 
 ### 内蔵クロスプラットフォーム検査ツール（`necrofs check`）
 
-GPT/MBR パーティションテーブルと全 8 系統のファイルシステムを既定で厳密な読取専用で検査します（仮想・フォレンジックコンテナ内を含む）：
+GPT/MBR パーティションテーブルと全 12 系統のファイルシステムを既定で厳密な読取専用で検査します（仮想・フォレンジックコンテナ内を含む）：
 
 ```sh
 necrofs check --source disk.E01 --json                                 # 読取専用（書込 0 バイト）
@@ -208,25 +214,37 @@ necrofs clone --source big.img --target small.img --smart --auto-shrink --dry-ru
 necrofs image create --source /dev/sdb --out - --compress zst --meta /other-disk/backup.json > backup.img.zst
 ```
 
-### 2 イメージ差分比較・OS アーティファクト・復号／ボリューム管理・リモート HTTP-Range
+### 2 イメージ差分比較・OS アーティファクト・カービング・YARA-lite・レポート・復号・HTTP サーバ
 
 以下はすべて厳密な読取専用操作です（書込 0 バイト、`--agent` で許可）：
 
 ```sh
-# 全 8 系統ファイルシステム対応の 2 イメージ比較（ランサムウェア疑い検出、任意 --blocks）
+# 全 12 系統ファイルシステム対応の 2 イメージ比較（ランサムウェア疑い検出、任意 --blocks）
 necrofs diff --before before.img --after after.img --blocks --block-size 4096 --json
 
 # OS アーティファクト抽出（SQLite 削除済み行・.lnk・.pf・.evtx・レジストリハイブ・Zone.Identifier・quarantine）
 necrofs artifacts --source disk.img --partition 1 --kind all --json
+
+# 汎用未割当領域カービング（14 形式以上；ビットマップ正常時は割当領域をスキップ）
+necrofs carve --source disk.img --partition 1 --types pdf,png,jpg,zip,sqlite --out /other-disk/carved
+
+# 外部クレートなしの YARA-lite ルール照合（全 12 系統ファイルシステム対応）
+necrofs scan --source disk.img --rules ioc.yar --filter flag:YARA_MATCH --json
+
+# 単一ファイル完結のオフライン HTML/Markdown レポート（インライン CSS のみ、CDN/JS/フォントなし）
+necrofs report --source after.img --before before.img --out case.html --rules ioc.yar --include-artifacts --include-check --include-smart
 
 # ユーザー提供鍵のみによる暗号化／スタックボリューム読込（LUKS1/2・BitLocker・LVM2・mdadm RAID0/1/5）
 necrofs scan --source luks.img --passphrase-file key.txt
 necrofs scan --source bitlocker.img --recovery-key-file recovery48.txt
 necrofs scan --source raid0.img --member raid1.img
 
-# リモート HTTP/HTTPS バイトレインジイメージの直接検査・復元（透過コンテナ対応）
-necrofs devices --source http://127.0.0.1:8080/disk.img
-necrofs artifacts --source http://127.0.0.1:8080/disk.img --partition 1 --kind sqlite --json
+# ディスク／イメージ／コンテナを読取専用 HTTP/1.1 バイトレインジで公開（書込要求は 405 拒否）
+necrofs serve --source disk.img --bind 127.0.0.1:8787 --token-file serve.token
+
+# 認証ヘッダ付きリモート HTTP/HTTPS バイトレインジイメージの直接検査・復元
+necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.token
+necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
 ## Rust ライブラリクレートとしての利用
@@ -235,7 +253,7 @@ necrofs artifacts --source http://127.0.0.1:8080/disk.img --partition 1 --kind s
 
 ```toml
 [dependencies]
-necrofs = { version = "0.9.0", default-features = false }
+necrofs = { version = "1.0.0", default-features = false }
 ```
 
 ```rust
@@ -292,12 +310,15 @@ necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
 necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
 necrofs part resize --source copy.img --partition 1 --size max --dry-run
 
+# 純 Rust パーティションフォーマット（FAT16/32・exFAT・Ext4・NTFS；既定は dry-run）
+necrofs part format --source copy.img --partition 1 --fs ext4 --label DATA --dry-run
+
 # バックアップとバイト単位の厳密なロールバック（SHA-256 検証付き .nfpart）
 necrofs part backup --source copy.img --out table.nfpart
 necrofs part restore-backup --source copy.img --backup table.nfpart --dry-run
 ```
 
-- サブコマンド：`list`、`init`、`add`、`delete`、`edit`、`grow`、`resize`、`repair`、`recover`、`backup`、`restore-backup`。
+- サブコマンド：`list`、`init`、`add`、`delete`、`edit`、`grow`、`resize`、`format`、`repair`、`recover`、`backup`、`restore-backup`。
 - **安全な順序とディスクのみ書込**：縮小時は末尾データを移動してファイルシステムを同期した**後に**パーティション境界を縮め、拡張時は境界を広げて同期した**後に**ファイルシステムを拡張します。書き込みはディスク／イメージのセクタのみへ行われます（`sync_all()`、`kernel_notified: false` — `BLKPG`・`BLKRRPART`・`IOCTL_DISK_UPDATE_PROPERTIES` は発行しません）。OS に新構成を認識させるには再接続するか `partprobe` を実行してください。
 - 書込前に自動で `.nfpart` バックアップを保存します（`--no-backup` 指定時を除く）。コンテナ（`READONLY_CONTAINER`）・ダーティなファイルシステム（`DIRTY_FILESYSTEM`）・容量不足（`INSUFFICIENT_SPACE`）・重複（`OVERLAPPING_PARTITION`）・暗号化ボリューム（`ENCRYPTED_FILESYSTEM`）・APFS（`APFS_RESIZE_UNSUPPORTED`）は拒否します。
 
@@ -322,7 +343,8 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | コマンド | 既定モード | コピーモード（`--source` を `O_RDONLY` 維持） | その場書込の確認オプション | `--agent` その場書込 | マウント済／システムディスク | コンテナ |
 |---|---|---|---|---|---|---|
 | `smart` / `devices --smart` | 読取専用 (0 B) | — | — | 許可（読取専用） | 読取専用照会 | `NOT_A_PHYSICAL_DISK` を返却 |
-| `diff` / `artifacts` | 読取専用 (0 B) | — | — | 許可（読取専用） | 読取専用マウント可 | 許可（読取専用、リモート HTTP 含） |
+| `diff` / `artifacts` / `carve` / `report` | 読取専用 (0 B) | — | — | 許可（読取専用） | 読取専用マウント可 | 許可（読取専用、リモート HTTP 含） |
+| `serve` | 読取専用 HTTP/1.1（書込 `405`） | — | — | 許可（読取専用） | 読取専用マウント可 | 読取専用公開；非ループバックは認証または `--allow-unauthenticated` 必須 |
 | `check`（`--repair` なし） | 読取専用 (0 B) | — | — | 許可（読取専用） | 読取専用マウントは警告 | 許可（読取専用、リモート HTTP 含） |
 | `check --repair` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | 拒否（終了 22、`HUMAN_REQUIRED`） | 拒否（終了 22） | 拒否（`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`） |
 | `fs put/mkdir/rm` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | 拒否（終了 22、`HUMAN_REQUIRED`） | 拒否（終了 22） | 拒否（`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`） |
@@ -335,13 +357,15 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 
 - その場で上書きされたデータや SSD の TRIM で消去されたデータは復元できません。SSD・NVMe・USB フラッシュ上の論理ゼロ埋め（`wipe`）は FTL のウェアレベリングのため物理セルの完全消去を保証しません（`SSD_WEAR_LEVELING_CAVEAT`）。
 - ユーザーがパスフレーズ・マスターキー・48 桁 BitLocker 回復パスワードを提供しない限り、暗号化ボリュームは解除できません（`UNLOCK_FAILED`、終了コード 20）。旧式 BitLocker AES-CBC/Elephant、回復プロテクタのない TPM 専用ボリューム、EFS、FileVault、Apple Silicon のハードウェア結合暗号化 APFS は非対応です。
-- LVM2 thin pool、RAID6/10、および Ext2/3/4・XFS・Btrfs・F2FS・FAT12/16/32・exFAT・NTFS・HFS+/HFSX・非暗号化 APFS 以外のファイルシステムは読めません。リモート HTTP/HTTPS ソースは厳密な読取専用（`REMOTE_SOURCE_READONLY`、終了コード 22）で、リモート URL 上のボリュームマネージャ復号はまだ未対応です。
+- LVM2 thin pool、RAID6/10、暗号化・複数 vdev の ZFS RAID-Z プール（`ZFS_ENCRYPTED`、`ZFS_MISSING_VDEV`）、および対応 12 系統ファイルシステム（Ext2/3/4・XFS・Btrfs・F2FS・OpenZFS・ISO 9660・UDF 2.60・SquashFS v4.0・FAT12/16/32・exFAT・NTFS・HFS+/HFSX・非暗号化 APFS）以外は読めません。リモート HTTP/HTTPS ソースは厳密な読取専用（`REMOTE_SOURCE_READONLY`、終了コード 22）で、リモート URL 上のボリュームマネージャ復号はまだ未対応です。
 - EWF v2（`.Ex01`、`EWF_V2_UNSUPPORTED`）、暗号化 AFF4（`AFF4_ENCRYPTED`）、差分／backing-file／暗号化 VM コンテナ、zstd QCOW2 は読めません。
-- APFS のその場修復・サイズ変更・マウント不要書込・選択ゼロ埋めは非対応です。XFS・Btrfs・F2FS は読取専用のみ（`XFS_REPAIR_UNSUPPORTED`・`BTRFS_REPAIR_UNSUPPORTED`・`F2FS_REPAIR_UNSUPPORTED`）です。マウント不要 `fs` 書込の対象は FAT16/32・exFAT・Ext2/3/4・NTFS・HFS+/HFSX です（APFS と FAT12 は `FS_WRITE_UNSUPPORTED`、BitLocker は `BITLOCKER_ENCRYPTED`）。
+- APFS のその場修復・サイズ変更・マウント不要書込・選択ゼロ埋めは非対応です。XFS・Btrfs・F2FS・OpenZFS・ISO 9660・UDF・SquashFS v4 は読取専用のみ（`XFS_REPAIR_UNSUPPORTED`・`BTRFS_REPAIR_UNSUPPORTED`・`F2FS_REPAIR_UNSUPPORTED`・`ZFS_REPAIR_UNSUPPORTED`・`READONLY_FS_REPAIR_UNSUPPORTED`）です。マウント不要 `fs` 書込の対象は FAT16/32・exFAT・Ext2/3/4・NTFS・HFS+/HFSX です（APFS と FAT12 は `FS_WRITE_UNSUPPORTED`、BitLocker は `BITLOCKER_ENCRYPTED`）。
 - 単一デバイス Btrfs は RAID5/6/10 や欠損デバイスを再構築できません（`BTRFS_RAID_UNSUPPORTED`、`BTRFS_MISSING_DEVICE`）。F2FS は `fscrypt` ファイルを復号できません（`F2FS_ENCRYPTED`）。パススルーを遮断する USB S.M.A.R.T. ブリッジは `SMART_UNSUPPORTED_BY_BRIDGE` を返します。
 - NTFS `$LogFile` の完全な redo/undo 再実行は公開仕様がないため試行しません。FAT/exFAT ファイルは決して `VERIFIED` にならず、削除時刻も持ちません。
 - 復元ファイルを新しい Ext イメージまたはブロックデバイスへ書き出す機能（`dump --target-kind image|block`）は Linux の `mke2fs`/`debugfs` を必要とします（フォルダおよび `--archive` 出力は全 OS で動作します）。
-- **検証範囲**：XFS・Btrfs・F2FS・S.M.A.R.T. デコーダ・スマートイメージング／クローン・FAT/exFAT・HFS+/HFSX・APFS・NTFS・VM コンテナ・E01/AFF4・`check`・`fs`・`wipe`・`part`・`part resize` は、合成イメージ／ダンプおよび Linux で作成した実 Ext4 フィクスチャの複製（該当箇所は実 `/sbin/e2fsck`・`/sbin/fsck.vfat`・`/sbin/fsck.exfat` で確認）に対して検証されていますが、実際の物理 USB/NVMe/SATA ドライブや `mkfs.xfs`/`mkfs.btrfs`/`mkfs.f2fs`/Windows/macOS/QEMU/EnCase が直接フォーマットしたドライブでは**まだ検証されていません**。可能な限り常にイメージのコピー上で作業してください。
+- **検証範囲**：
+  - **実 OS ツールとの相互運用検証済み**（`tests/os_interop.rs`、Ubuntu・macOS CI `interop` ジョブ、マウント／`/dev`／`sudo` なし）：Ext2/3/4（`e2fsprogs`）、FAT16/32（`dosfstools`）、exFAT（`exfatprogs`）、NTFS（`ntfs-3g`）、XFS（`xfsprogs`）、Btrfs（`btrfs-progs`）、F2FS（`f2fs-tools`）、VHD/VHDX/QCOW2/VMDK（`qemu-utils`）、macOS HFS+ および `UDRW`/`UDZO`/`ULFO` DMG（`hdiutil`）、`fsck.vfat`/`fsck.exfat`/`e2fsck`/`ntfsfix` で確認した `part format`。
+  - **仕様準拠の合成イメージのみ（実 OS ツール未検証）**：OpenZFS・ISO 9660・UDF 2.60・SquashFS v4.0（`zpool`・`genisoimage`・`mkudffs`・`mksquashfs` 生成物は未検証）、実機の S.M.A.R.T. 照会、暗号化・スタックボリューム（`lvm2`/`mdadm`/`cryptsetup`/BitLocker）、物理 USB/NVMe/SATA ドライブ、Windows `chkdsk`。可能な限り常にイメージのコピー上で作業してください。
 
 ## ドキュメントマップ
 
@@ -349,11 +373,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | 機能・スキーマ・コンテナ・安全性の完全仕様 |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | ディスク構造リファレンス（Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, VM・E01/AFF4 コンテナ, GPT/MBR/`.nfpart`） |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 設計判断の記録（`D1`–`D153`） |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 設計判断の記録（`D1`–`D159`） |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | テスト戦略・フィクスチャ・検証スイート |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux・macOS・Windows の内部仕様とデバイス確認マトリクス |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | 段階ごとの検証根拠とテストログ |
-| [CHANGELOG.md](CHANGELOG.md) | リリース履歴（`0.2.0`–`0.9.0`） |
+| [CHANGELOG.md](CHANGELOG.md) | リリース履歴（`0.2.0`–`1.0.0`） |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | 内蔵マニュアル（`necrofs agent-guide`）：手順・安全・終了コード・フィルタ・エンジン・出力・制約・トラブルシューティング |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | 歴史的な v0.2 設計レビュー（来歴保持用） |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | リポジトリ貢献ガイド |

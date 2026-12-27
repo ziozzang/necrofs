@@ -720,6 +720,8 @@ pub fn carve_image(path: impl AsRef<Path>, opts: &CarveOptions) -> Result<CarveR
         offset: opts.offset,
         length: opts.length,
         unlock: Default::default(),
+        http_headers: Vec::new(),
+        http_token_file: None,
     };
     let (src, mut reader) = region.open(path.as_ref())?;
     src.access()?;

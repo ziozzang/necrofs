@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "necrofs"
 # Follows the necrofs crate version (checked by ffi/tests/python.rs).
-version = "0.9.0"
+version = "1.0.0"
 description = "Read-only, mount-free filesystem forensics and file recovery (ctypes bindings to the necrofs C library)"
 readme = "README.md"
 requires-python = ">=3.8"

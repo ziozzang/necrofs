@@ -2,7 +2,7 @@
 
 [English](README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · **Español**
 
-Herramienta multiplataforma y sin montaje para recuperación de disco, análisis forense, inspección de salud S.M.A.R.T., creación de imágenes y clonación inteligente, comparación de dos imágenes, extracción de artefactos del sistema operativo, desbloqueo de volúmenes cifrados (con claves aportadas por el usuario), comprobación de integridad y gestión de particiones — como un único binario estático, una biblioteca Rust incrustable **y** enlaces para C y Python. necrofs lee discos físicos, archivos `.img` sin formato, contenedores de disco virtual (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), imágenes forenses (`.E01`, `.aff4`) y URL remotas HTTP/HTTPS por rango de bytes directamente y **en solo lectura por defecto** — sin necesidad de montar nada en el kernel en Linux, macOS ni Windows.
+Herramienta multiplataforma y sin montaje para recuperación de disco, análisis forense, inspección de salud S.M.A.R.T., creación de imágenes y clonación inteligente, comparación de dos imágenes, extracción de artefactos del sistema operativo, tallado universal de espacio no asignado, reglas YARA-lite, informes HTML/Markdown sin conexión, desbloqueo de volúmenes cifrados (con claves del usuario), comprobación de integridad, formateo de particiones en Rust puro y servidor HTTP de evidencias de solo lectura — como un único binario estático, una biblioteca Rust incrustable **y** enlaces para C y Python. necrofs lee discos físicos, archivos `.img` sin formato, contenedores de disco virtual (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), imágenes forenses (`.E01`, `.aff4`) y URL remotas HTTP/HTTPS por rango de bytes directamente y **en solo lectura por defecto** — sin necesidad de montar nada en el kernel en Linux, macOS ni Windows.
 
 ![Archivos eliminados a la izquierda, carpeta de recuperación a la derecha](docs/images/files.png)
 
@@ -18,19 +18,23 @@ Desconecte la unidad, **no** arranque ni monte el disco afectado e inspecciónel
 
 ## Matriz de capacidades
 
-### Sistemas de archivos (8 familias)
+### Sistemas de archivos (12 familias)
 
-| Sistema de archivos | Análisis y recuperación (solo lectura) | Copia de archivos activos | `--only` selectivo | `check` (solo lectura) | `check --repair` | `part resize` | `fs put/mkdir/rm` | `wipe` |
-|---|---|---|---|---|---|---|---|---|
-| **Ext2 / Ext3 / Ext4** | Sí (`VERIFIED` vía JBD2) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | Sí | Sí (incl. JBD2) |
-| **XFS (v4 / v5 CRC32C)** | Sí (`RECORDED_RUN` / `HEURISTIC` vía AGI/log) | Sí | Sí | Sí | Rechazado (`XFS_REPAIR_UNSUPPORTED`) | — | — | — |
-| **Btrfs (un solo dispositivo)** | Sí (instantáneas, huérfanos, zlib/LZO/zstd) | Sí | Sí | Sí | Rechazado (`BTRFS_REPAIR_UNSUPPORTED`) | — | — | — |
-| **F2FS** | Sí (dobles checkpoints, NAT/SIT, huérfanos) | Sí | Sí | Sí | Rechazado (`F2FS_REPAIR_UNSUPPORTED`) | — | — | — |
-| **FAT12 / FAT16 / FAT32** | Sí (`RECORDED_RUN` / `HEURISTIC`) | Sí | Sí | Sí | Reparación segura selectiva | FAT16/32 (ampliar y reducir) | FAT16/32 | Sí |
-| **exFAT** | Sí (`RECORDED_RUN` / `HEURISTIC`) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | Sí | Sí |
-| **NTFS** | Sí (`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | Sí | Sí (incl. `$UsnJrnl`) |
-| **HFS+ / HFSX** | Sí (`VERIFIED` vía diario) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | Sí | Sí (incl. diario) |
-| **APFS (sin cifrar)** | Sí (`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`) | Sí | Sí | Sí | Rechazado (`APFS_REPAIR_UNSUPPORTED`) | Rechazado (`APFS_RESIZE_UNSUPPORTED`) | Rechazado (`FS_WRITE_UNSUPPORTED`) | Rechazado (`APFS_COW_UNSUPPORTED`) |
+| Sistema de archivos | Análisis y recuperación (solo lectura) | Copia de archivos activos | `--only` selectivo | `check` (solo lectura) | `check --repair` | `part resize` | `part format` | `fs put/mkdir/rm` | `wipe` |
+|---|---|---|---|---|---|---|---|---|---|
+| **Ext2 / Ext3 / Ext4** | Sí (`VERIFIED` vía JBD2) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | Ext4 | Sí | Sí (incl. JBD2) |
+| **XFS (v4 / v5 CRC32C)** | Sí (`RECORDED_RUN` / `HEURISTIC` vía AGI/log) | Sí | Sí | Sí | Rechazado (`XFS_REPAIR_UNSUPPORTED`) | — | — | — | — |
+| **Btrfs (un solo dispositivo)** | Sí (instantáneas, huérfanos, zlib/LZO/zstd) | Sí | Sí | Sí | Rechazado (`BTRFS_REPAIR_UNSUPPORTED`) | — | — | — | — |
+| **F2FS** | Sí (dobles checkpoints, NAT/SIT, huérfanos) | Sí | Sí | Sí | Rechazado (`F2FS_REPAIR_UNSUPPORTED`) | — | — | — | — |
+| **OpenZFS (vdev único / espejo)** | Sí (instantáneas, checkpoints, LZ4/gzip/zstd) | Sí | Sí | Sí | Rechazado (`ZFS_REPAIR_UNSUPPORTED`) | — | — | — | — |
+| **ISO 9660 (Joliet / Rock Ridge)** | Sí (archivos activos) | Sí | Sí | Sí | Rechazado (`READONLY_FS_REPAIR_UNSUPPORTED`) | — | — | — | — |
+| **UDF 2.60** | Sí (archivos activos) | Sí | Sí | Sí | Rechazado (`READONLY_FS_REPAIR_UNSUPPORTED`) | — | — | — | — |
+| **SquashFS v4.0 (gzip/LZ4/zstd)** | Sí (archivos activos) | Sí | Sí | Sí | Rechazado (`READONLY_FS_REPAIR_UNSUPPORTED`) | — | — | — | — |
+| **FAT12 / FAT16 / FAT32** | Sí (`RECORDED_RUN` / `HEURISTIC`) | Sí | Sí | Sí | Reparación segura selectiva | FAT16/32 (ampliar y reducir) | FAT16/32 | FAT16/32 | Sí |
+| **exFAT** | Sí (`RECORDED_RUN` / `HEURISTIC`) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | Sí | Sí | Sí |
+| **NTFS** | Sí (`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | Sí | Sí | Sí (incl. `$UsnJrnl`) |
+| **HFS+ / HFSX** | Sí (`VERIFIED` vía diario) | Sí | Sí | Sí | Reparación segura selectiva | Sí (ampliar y reducir) | — | Sí | Sí (incl. diario) |
+| **APFS (sin cifrar)** | Sí (`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`) | Sí | Sí | Sí | Rechazado (`APFS_REPAIR_UNSUPPORTED`) | Rechazado (`APFS_RESIZE_UNSUPPORTED`) | — | Rechazado (`FS_WRITE_UNSUPPORTED`) | Rechazado (`APFS_COW_UNSUPPORTED`) |
 
 ### Contenedores de disco e imágenes forenses
 
@@ -81,12 +85,12 @@ sudo ./necrofs                       # abrir la pantalla de dos paneles y elegir
 ./necrofs --lang es                  # iniciar directamente en español
 ```
 
-1. **Elegir objetivo** (izquierda: discos/imágenes, derecha: particiones y áreas). Pulse **`p`** para abrir el editor de particiones (**`s`** para redimensionar), **`h`** para la salud S.M.A.R.T., **`k`**/`R` para comprobar o reparar integridad o **`g`** para el asistente de imagen y clonación.
+1. **Elegir objetivo** (izquierda: discos/imágenes, derecha: particiones y áreas). Pulse **`p`** para abrir el editor de particiones (**`s`** para redimensionar, **`f`** para formatear), **`h`** para la salud S.M.A.R.T., **`k`**/`R` para comprobar o reparar integridad, **`g`** para el asistente de imagen y clonación, **`U`** para desbloquear LUKS/BitLocker (entrada oculta), **`D`** para comparar imágenes o **`A`** para ver artefactos del SO.
 2. **Analizar** (`F2`): Rápido (solo diario), Completo (diario + mapas huérfanos + espacio libre) o Búsqueda selectiva (`--only`).
 3. **Inspeccionar y copiar**: `F3` muestra vista previa texto/hex; **`i`** alterna columnas forenses (entropía, MIME, marcas, SHA-1/MD5); `F4` filtra por tipo (`VIVO`/`ELIM`/`ANT`), estado, anomalías y fechas MACB; `F6` muestra cronología y pruebas; Espacio marca archivos; **`P`** copia un archivo local a FAT16/32, exFAT, Ext2/3/4, NTFS o HFS+/HFSX (protegido por confirmación).
 4. **Recuperar** (`F5`): escribe los archivos marcados en otro disco (`files/`, `files_partial/`, `manifest.json`).
 
-Pulse `F1` para ver todas las teclas (cada tecla F tiene atajo de letra y `Esc`+dígito). La interfaz sigue el idioma del sistema (`--lang en`, `ko`, `fr`, `de`, `pt`, `es`, `zh`, `ja` lo reemplazan); los informes y archivos extraídos son idénticos en todos los idiomas.
+Pulse `F1` para ver todas las teclas (cada tecla F tiene atajo de letra y `Esc`+dígito). La interfaz admite 8 idiomas (`--lang en|ko|zh|ja|fr|de|pt|es` lo reemplazan, **`L`** alterna y muestra el idioma activo); los informes y archivos extraídos son idénticos en todos los idiomas.
 
 | Elegir objetivo | Cronología y pruebas |
 |---|---|
@@ -127,6 +131,8 @@ necrofs dump --source disk.img --target restored.img --target-kind image --dry-r
   - **XFS (v4 / v5 CRC32C)**: B+trees de grupos de asignación (`IABT`/`FIBT`), inodos v2/v3, forks local/extent/BMAP, directorios v2/v3, xattrs y registro circular (`0xFEEDBABA`); `check` en solo lectura rechaza reparar (`XFS_REPAIR_UNSUPPORTED`).
   - **Btrfs (un solo dispositivo)**: espejos de superbloque (64 KiB / 64 MiB / 256 GiB), B-trees CoW, mapeo chunk/stripe, instantáneas/subvolúmenes, hojas huérfanas y extents inline/zlib/LZO/zstd; avisa de dispositivos faltantes, RAID5/6/10 y sumas sin verificar (`BTRFS_REPAIR_UNSUPPORTED`).
   - **F2FS**: dobles checkpoints (`CP_UMOUNT_FLAG`, `CP_ERROR_FLAG`, `CP_FSCK_FLAG`), mapas de bits NAT/SIT, diseños node/inline/direct/indirect, búsqueda huérfana y aviso `fscrypt` (`F2FS_ENCRYPTED`); reparación rechazada (`F2FS_REPAIR_UNSUPPORTED`).
+  - **OpenZFS**: etiquetas vdev de vdev único / espejo (L0–L3), `nvlist` XDR, anillo uberblock, instantáneas y checkpoints, MicroZAP/FatZAP, fechas MACB SA y znode heredado, Fletcher-4/SHA-256 y LZ4/gzip/zstd; reparación rechazada (`ZFS_REPAIR_UNSUPPORTED`).
+  - **ISO 9660 (Joliet / Rock Ridge), UDF 2.60 y SquashFS v4.0**: volúmenes ópticos y comprimidos de solo lectura (solo archivos activos; SquashFS gzip/LZ4/zstd); reparación rechazada (`READONLY_FS_REPAIR_UNSUPPORTED`).
   - **FAT12/16/32 y exFAT**: sin diario ni fecha de borrado, por lo que nunca son `VERIFIED` (`RECORDED_RUN` o `HEURISTIC` con `reused_by`). Compara automáticamente FAT1/FAT2 y la región de arranque de respaldo exFAT.
   - **HFS+ / HFSX**: Allocation File, B-trees Catalog/Extents Overflow, nombres UTF-16BE (NFD→NFC en Linux/Windows), bifurcaciones de recursos, enlaces duros y diario circular completo (`VERIFIED` si está intacto y libre).
   - **APFS (sin cifrar)**: `NXSB`/`APSB` verificados con Fletcher-64, clones (`CLONED_EXTENT`), `decmpfs` (zlib/LZVN/LZFSE) y tres niveles honestos: `SNAPSHOT` (`engine:snapshot`), `CHECKPOINT` (`engine:checkpoint`) y `MAPPED_ORPHAN` (`engine:orphan`). APFS cifrado se informa con `ENCRYPTED_APFS`.
@@ -148,7 +154,7 @@ Marca unidades defectuosas como `CRITICAL_IMAGING_RECOMMENDED` y aconseja crear 
 
 ### Comprobador multiplataforma integrado (`necrofs check`)
 
-Inspecciona tablas GPT/MBR y las 8 familias de sistemas de archivos en solo lectura por defecto (incluido dentro de contenedores virtuales y forenses):
+Inspecciona tablas GPT/MBR y las 12 familias de sistemas de archivos en solo lectura por defecto (incluido dentro de contenedores virtuales y forenses):
 
 ```sh
 necrofs check --source disk.E01 --json                                 # solo lectura (0 bytes escritos)
@@ -209,25 +215,37 @@ necrofs clone --source big.img --target small.img --smart --auto-shrink --dry-ru
 necrofs image create --source /dev/sdb --out - --compress zst --meta /other-disk/backup.json > backup.img.zst
 ```
 
-### Comparación de dos imágenes, artefactos del SO, desbloqueo/volmgr y HTTP-Range remoto
+### Comparación, artefactos OS, tallado, YARA-lite, informes, desbloqueo y servidor HTTP
 
 Todas las operaciones siguientes son estrictamente en solo lectura (0 bytes escritos; permitidas en `--agent`):
 
 ```sh
-# Comparar dos imágenes en las 8 familias (detecta indicios de ransomware y --blocks opcional)
+# Comparar dos imágenes en las 12 familias (detecta indicios de ransomware y --blocks opcional)
 necrofs diff --before before.img --after after.img --blocks --block-size 4096 --json
 
 # Extraer artefactos del SO (filas SQLite eliminadas, .lnk, .pf, .evtx, Registro, Zone.Identifier, quarantine)
 necrofs artifacts --source disk.img --partition 1 --kind all --json
+
+# Tallado universal de espacio no asignado (14+ formatos; omite bloques asignados con bitmap limpio)
+necrofs carve --source disk.img --partition 1 --types pdf,png,jpg,zip,sqlite --out /other-disk/carved
+
+# Reglas YARA-lite sin dependencias externas en las 12 familias de sistemas de archivos
+necrofs scan --source disk.img --rules ioc.yar --filter flag:YARA_MATCH --json
+
+# Informe forense sin conexión HTML o Markdown en un solo archivo (CSS en línea, cero CDN/JS/fuentes)
+necrofs report --source after.img --before before.img --out case.html --rules ioc.yar --include-artifacts --include-check --include-smart
 
 # Leer volúmenes cifrados/apilados solo con claves del usuario (LUKS1/2, BitLocker, LVM2, mdadm RAID0/1/5)
 necrofs scan --source luks.img --passphrase-file key.txt
 necrofs scan --source bitlocker.img --recovery-key-file recovery48.txt
 necrofs scan --source raid0.img --member raid1.img
 
-# Inspeccionar o recuperar desde imagen remota HTTP/HTTPS por rango de bytes (contenedores transparentes)
-necrofs devices --source http://127.0.0.1:8080/disk.img
-necrofs artifacts --source http://127.0.0.1:8080/disk.img --partition 1 --kind sqlite --json
+# Servir disco/imagen/contenedor en solo lectura vía HTTP/1.1 byte ranges (escrituras devuelven 405)
+necrofs serve --source disk.img --bind 127.0.0.1:8787 --token-file serve.token
+
+# Inspeccionar o recuperar desde imagen remota HTTP/HTTPS con cabeceras de autenticación
+necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.token
+necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
 ## Usar como biblioteca Rust
@@ -236,7 +254,7 @@ Desactive las características predeterminadas (`cli`, `tui`, `update`) para inc
 
 ```toml
 [dependencies]
-necrofs = { version = "0.9.0", default-features = false }
+necrofs = { version = "1.0.0", default-features = false }
 ```
 
 ```rust
@@ -293,12 +311,15 @@ necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
 necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
 necrofs part resize --source copy.img --partition 1 --size max --dry-run
 
+# Formateo de partición en Rust puro (FAT16/32, exFAT, Ext4, NTFS; dry-run por defecto)
+necrofs part format --source copy.img --partition 1 --fs ext4 --label DATA --dry-run
+
 # Respaldo y reversión exacta byte a byte (.nfpart con verificación SHA-256)
 necrofs part backup --source copy.img --out table.nfpart
 necrofs part restore-backup --source copy.img --backup table.nfpart --dry-run
 ```
 
-- Subcomandos: `list`, `init`, `add`, `delete`, `edit`, `grow`, `resize`, `repair`, `recover`, `backup`, `restore-backup`.
+- Subcomandos: `list`, `init`, `add`, `delete`, `edit`, `grow`, `resize`, `format`, `repair`, `recover`, `backup`, `restore-backup`.
 - **Orden seguro y escritura solo en disco**: reducir reubica los datos finales y sincroniza el sistema **antes** de encoger la partición; ampliar expande el límite y sincroniza **antes** de agrandar el sistema. Escribe únicamente en sectores de disco/imagen (`sync_all()`, `kernel_notified: false` — sin `BLKPG`, `BLKRRPART` ni `IOCTL_DISK_UPDATE_PROPERTIES`). Reconecte o ejecute `partprobe` para que el SO reconozca el nuevo diseño.
 - Respaldo `.nfpart` automático antes de escribir (salvo `--no-backup`). Rechaza contenedores (`READONLY_CONTAINER`), sistemas sucios (`DIRTY_FILESYSTEM`), espacio insuficiente (`INSUFFICIENT_SPACE`), solapamientos (`OVERLAPPING_PARTITION`), volúmenes cifrados (`ENCRYPTED_FILESYSTEM`) y APFS (`APFS_RESIZE_UNSUPPORTED`).
 
@@ -323,7 +344,8 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | Comando | Modo predeterminado | Modo copia (mantiene `--source` `O_RDONLY`) | Confirmación de escritura en sitio | Escritura `--agent` en sitio | Disco montado / sistema | Contenedores |
 |---|---|---|---|---|---|---|
 | `smart` / `devices --smart` | Solo lectura (0 B) | — | — | Permitido (solo lectura) | Consulta solo lectura | Informa `NOT_A_PHYSICAL_DISK` |
-| `diff` / `artifacts` | Solo lectura (0 B) | — | — | Permitido (solo lectura) | Montaje RO seguro | Permitido (solo lectura, incl. HTTP) |
+| `diff` / `artifacts` / `carve` / `report` | Solo lectura (0 B) | — | — | Permitido (solo lectura) | Montaje RO seguro | Permitido (solo lectura, incl. HTTP) |
+| `serve` | Solo lectura HTTP/1.1 (`405` en escritura) | — | — | Permitido (solo lectura) | Montaje RO seguro | Servido en solo lectura; fuera de loopback exige auth o `--allow-unauthenticated` |
 | `check` (sin `--repair`) | Solo lectura (0 B) | — | — | Permitido (solo lectura) | Avisa en montaje RO | Permitido (solo lectura, incl. HTTP) |
 | `check --repair` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <ORIGEN_EXACTO>` | Rechazado (salida 22, `HUMAN_REQUIRED`) | Rechazado (salida 22) | Rechazado (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
 | `fs put/mkdir/rm` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <ORIGEN_EXACTO>` | Rechazado (salida 22, `HUMAN_REQUIRED`) | Rechazado (salida 22) | Rechazado (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
@@ -336,13 +358,15 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 
 - No puede recuperar datos sobrescritos en sitio ni eliminados por SSD TRIM. El llenado lógico con ceros (`wipe`) en SSD/NVMe/USB flash no garantiza el borrado físico de las celdas debido al wear leveling FTL (`SSD_WEAR_LEVELING_CAVEAT`).
 - No puede desbloquear volúmenes cifrados sin frase de paso, clave maestra o clave de recuperación BitLocker de 48 dígitos proporcionada por el usuario (`UNLOCK_FAILED`, salida 20). BitLocker heredado AES-CBC/Elephant, volúmenes solo TPM sin protector de recuperación, EFS, FileVault y APFS cifrado por hardware en Apple Silicon no son compatibles.
-- No puede leer pools delgados LVM2, RAID6/10 ni sistemas fuera de Ext2/3/4, XFS, Btrfs, F2FS, FAT12/16/32, exFAT, NTFS, HFS+/HFSX y APFS sin cifrar. Las fuentes HTTP/HTTPS remotas son estrictamente solo lectura (`REMOTE_SOURCE_READONLY`, salida 22) y aún no aplican desbloqueo de gestores de volúmenes.
+- No puede leer pools delgados LVM2, RAID6/10, pools ZFS cifrados o multi-vdev RAID-Z (`ZFS_ENCRYPTED`, `ZFS_MISSING_VDEV`) ni sistemas fuera de las 12 familias admitidas (Ext2/3/4, XFS, Btrfs, F2FS, OpenZFS, ISO 9660, UDF 2.60, SquashFS v4.0, FAT12/16/32, exFAT, NTFS, HFS+/HFSX y APFS sin cifrar). Las fuentes HTTP/HTTPS remotas son estrictamente solo lectura (`REMOTE_SOURCE_READONLY`, salida 22) y aún no aplican desbloqueo de gestores de volúmenes.
 - No puede leer EWF v2 (`.Ex01`, `EWF_V2_UNSUPPORTED`), AFF4 cifrado (`AFF4_ENCRYPTED`), contenedores VM diferenciales/backing-file/cifrados ni QCOW2 zstd.
-- No realiza reparación en sitio, redimensionado, escritura sin montaje ni borrado selectivo en APFS; XFS, Btrfs y F2FS son solo lectura (`XFS_REPAIR_UNSUPPORTED`, `BTRFS_REPAIR_UNSUPPORTED`, `F2FS_REPAIR_UNSUPPORTED`); las escrituras `fs` cubren FAT16/32, exFAT, Ext2/3/4, NTFS y HFS+/HFSX (APFS y FAT12 devuelven `FS_WRITE_UNSUPPORTED`; BitLocker devuelve `BITLOCKER_ENCRYPTED`).
+- No realiza reparación en sitio, redimensionado, escritura sin montaje ni borrado selectivo en APFS; XFS, Btrfs, F2FS, OpenZFS, ISO 9660, UDF y SquashFS v4 son solo lectura (`XFS_REPAIR_UNSUPPORTED`, `BTRFS_REPAIR_UNSUPPORTED`, `F2FS_REPAIR_UNSUPPORTED`, `ZFS_REPAIR_UNSUPPORTED`, `READONLY_FS_REPAIR_UNSUPPORTED`); las escrituras `fs` cubren FAT16/32, exFAT, Ext2/3/4, NTFS y HFS+/HFSX (APFS y FAT12 devuelven `FS_WRITE_UNSUPPORTED`; BitLocker devuelve `BITLOCKER_ENCRYPTED`).
 - Btrfs de un solo dispositivo no reconstruye RAID5/6/10 ni dispositivos faltantes (`BTRFS_RAID_UNSUPPORTED`, `BTRFS_MISSING_DEVICE`); F2FS no descifra `fscrypt` (`F2FS_ENCRYPTED`); los puentes USB que bloquean pass-through S.M.A.R.T. devuelven `SMART_UNSUPPORTED_BY_BRIDGE`.
 - La reproducción completa redo/undo de `$LogFile` NTFS no está documentada públicamente y no se intenta; los archivos FAT/exFAT nunca se marcan `VERIFIED` y carecen de marcas de tiempo de borrado.
 - Exportar a una nueva imagen Ext o dispositivo de bloque (`dump --target-kind image|block`) requiere `mke2fs`/`debugfs` en Linux (las exportaciones de carpeta y `--archive` funcionan en todos los sistemas).
-- **Alcance de pruebas**: XFS, Btrfs, F2FS, decodificadores S.M.A.R.T., imagen/clonación inteligente, FAT/exFAT, HFS+/HFSX, APFS, NTFS, contenedores VM, E01/AFF4, `check`, `fs`, `wipe`, `part` y `part resize` se validaron con imágenes sintéticas y copias desechables de imágenes Ext4 Linux reales (con `/sbin/e2fsck`, `/sbin/fsck.vfat`, `/sbin/fsck.exfat`), **aún no** contra discos físicos USB/NVMe/SATA ni unidades formateadas con `mkfs.xfs`/`mkfs.btrfs`/`mkfs.f2fs`/Windows/macOS/QEMU/EnCase. Trabaje siempre sobre una copia de imagen cuando sea posible.
+- **Alcance de pruebas**:
+  - **Interoperabilidad real con herramientas del SO verificada** (`tests/os_interop.rs`, job CI `interop` Ubuntu & macOS, sin montaje / `/dev` / `sudo`): Ext2/3/4 (`e2fsprogs`), FAT16/32 (`dosfstools`), exFAT (`exfatprogs`), NTFS (`ntfs-3g`), XFS (`xfsprogs`), Btrfs (`btrfs-progs`), F2FS (`f2fs-tools`), VHD/VHDX/QCOW2/VMDK (`qemu-utils`), macOS HFS+ y DMG `UDRW`/`UDZO`/`ULFO` (`hdiutil`), y `part format` verificado con `fsck.vfat`/`fsck.exfat`/`e2fsck`/`ntfsfix`.
+  - **Solo imágenes sintéticas según especificación**: OpenZFS, ISO 9660, UDF 2.60 y SquashFS v4.0 (aún no probados contra `zpool`, `genisoimage`, `mkudffs` ni `mksquashfs`), consultas físicas S.M.A.R.T., volúmenes cifrados/apilados (`lvm2`/`mdadm`/`cryptsetup`/BitLocker), discos físicos USB/NVMe/SATA y `chkdsk` nativo de Windows. Trabaje siempre sobre una copia de imagen cuando sea posible.
 
 ## Mapa de documentación
 
@@ -350,11 +374,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | Especificación completa de funciones, esquemas, contenedores y seguridad |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | Registro de formatos en disco (Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, contenedores VM & E01/AFF4, GPT/MBR/`.nfpart`) |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Decisiones arquitectónicas secuenciales (`D1`–`D153`) |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Decisiones arquitectónicas secuenciales (`D1`–`D159`) |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Estrategia de pruebas, fixtures y suites de verificación |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Detalles internos de Linux, macOS y Windows y matriz de dispositivos |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Evidencia de verificación paso a paso y registros de prueba |
-| [CHANGELOG.md](CHANGELOG.md) | Historial de versiones (`0.2.0`–`0.9.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Historial de versiones (`0.2.0`–`1.0.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Manual integrado (`necrofs agent-guide`): flujo, seguridad, códigos de salida, filtros, motores, salidas, límites y resolución de problemas |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Revisión histórica de diseño v0.2 (conservada como referencia) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Guía para colaboradores del repositorio |

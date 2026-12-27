@@ -45,7 +45,6 @@ static LANGUAGES: [Language; 8] = [
     language("pt", "Português", pt::TABLE),
     language("es", "Español", es::TABLE),
 ];
-];
 
 /// Values of --lang: follow the system, or one of the languages.
 pub(crate) fn choices() -> Vec<&'static str> {

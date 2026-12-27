@@ -573,6 +573,7 @@ pub(crate) fn scan_for_report(
             quick: false,
             catalog: None,
             filters: &[],
+            selection: None,
         },
     )?;
     if let Some(ruleset) = rules
@@ -594,7 +595,51 @@ pub(crate) fn scan_for_report(
             && !is_xfs
             && !is_btrfs
             && crate::fs_f2fs::app::is_f2fs(&reader);
-        let ext_fs = if !is_fat && !is_mac && !is_ntfs && !is_xfs && !is_btrfs && !is_f2fs {
+        let is_ext_fast = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && crate::disk::probe::is_ext_primary(&reader);
+        let is_squashfs = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_ext_fast
+            && crate::fs_squashfs::app::is_squashfs(&reader);
+        let optical = (!is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_ext_fast
+            && !is_squashfs)
+            .then(|| crate::fs_iso::app::kind(&reader))
+            .flatten();
+        let is_zfs = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_ext_fast
+            && !is_squashfs
+            && optical.is_none()
+            && crate::fs_zfs::app::is_zfs(&reader);
+        let ext_fs = if !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_squashfs
+            && optical.is_none()
+            && !is_zfs
+        {
             Some(crate::fs_ext::superblock::Superblock::read(&mut reader)?)
         } else {
             None
@@ -612,6 +657,12 @@ pub(crate) fn scan_for_report(
                 crate::fs_btrfs::app::stream(&mut reader, event, out, &progress).map(|_| ())
             } else if is_f2fs {
                 crate::fs_f2fs::app::stream(&mut reader, event, out, &progress).map(|_| ())
+            } else if is_squashfs {
+                crate::fs_squashfs::app::stream(&mut reader, event, &mut out, &progress).map(|_| ())
+            } else if let Some(k) = optical {
+                crate::fs_iso::app::stream(k, &mut reader, event, &mut out, &progress).map(|_| ())
+            } else if is_zfs {
+                crate::fs_zfs::app::stream(&mut reader, event, &mut out, &progress).map(|_| ())
             } else {
                 let fs = ext_fs.as_ref().expect("ext superblock present");
                 let mut rec =
@@ -628,7 +679,7 @@ pub(crate) fn scan_for_report(
     })
 }
 
-/// Live and deleted file scanning across all 8 supported filesystem families.
+/// Live and deleted file scanning across all 12 supported filesystem families.
 pub mod scan {
     use super::*;
     use serde::Serialize;

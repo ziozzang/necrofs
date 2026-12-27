@@ -1373,6 +1373,107 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("threshold", "しきい値"),
     ("used blocks only", "使用中ブロックのみ"),
     ("warning", "警告"),
+    // v1.0.0: ZFS, ISO 9660, UDF, SquashFS
+    ("Check ZFS candidates", "ZFS 候補を確認"),
+    ("Read ISO 9660 files", "ISO 9660 ファイル読込"),
+    ("Read UDF files", "UDF ファイル読込"),
+    ("Read SquashFS files", "SquashFS ファイル読込"),
+    // v1.0.0: Partition formatter
+    ("! FORMAT", "! フォーマット"),
+    (
+        "Select an active partition row to format.",
+        "フォーマットする有効なパーティション行を選択してください。",
+    ),
+    ("Format partition", "パーティションをフォーマット"),
+    (
+        "Formatting erases all data inside this partition (staged until write).",
+        "フォーマットするとこのパーティション内の全データが消去されます（書込まで保留）。",
+    ),
+    ("Partition", "パーティション"),
+    ("Volume label (optional)", "ボリュームラベル（任意）"),
+    ("Stage format", "フォーマット予約"),
+    (
+        "Staged format for partition",
+        "パーティションのフォーマットを予約しました",
+    ),
+    (
+        "Cannot format partition",
+        "パーティションをフォーマットできません",
+    ),
+    ("part:Format", "初期化"),
+    // v1.0.0: Unlock, diff, OS artifacts
+    ("Unlock encrypted volume", "暗号化ボリュームを解除"),
+    ("Diff against image", "イメージを比較"),
+    ("Forensic artifacts", "フォレンジック成果物"),
+    (
+        "Encrypted volume. Press U to unlock read-only.",
+        "暗号化ボリュームです。U キーで読み取り専用解除を開きます。",
+    ),
+    ("Unlocking encrypted volume", "暗号化ボリュームを解除中"),
+    ("Comparing images", "イメージを比較中"),
+    ("Extracting OS artifacts", "OS 成果物を抽出中"),
+    (
+        "Choose an encrypted region on the right first, then press U.",
+        "先に右側で暗号化領域を選び、U キーを押してください。",
+    ),
+    (
+        "Read-only unlock in memory. Your key is masked and never saved or logged.",
+        "メモリ上で読み取り専用に解除します。キーは伏字表示され保存・記録されません。",
+    ),
+    (
+        "Enter the 48-digit BitLocker recovery password.",
+        "48 桁の BitLocker 回復パスワードを入力してください。",
+    ),
+    (
+        "Enter the LUKS passphrase.",
+        "LUKS パスフレーズを入力してください。",
+    ),
+    ("Recovery key", "回復キー"),
+    ("Passphrase", "パスフレーズ"),
+    ("Unlock", "解除"),
+    (
+        "Type a passphrase or recovery key.",
+        "パスフレーズまたは回復キーを入力してください。",
+    ),
+    (
+        "Unlock failed. Check your key and try again.",
+        "解除に失敗しました。キーを確認してやり直してください。",
+    ),
+    ("Diff against earlier image", "以前のイメージと比較"),
+    ("After (current)", "後（現在）"),
+    (
+        "Enter the path of the earlier (before) disk or image. Both are opened read-only.",
+        "比較元（以前）のディスクまたはイメージのパスを入力してください。両方読み取り専用で開きます。",
+    ),
+    ("Before image", "比較元イメージ"),
+    ("Compare", "比較"),
+    (
+        "Type the path of the before image.",
+        "比較元イメージのパスを入力してください。",
+    ),
+    ("Diff failed", "イメージ比較に失敗"),
+    ("Diff report", "イメージ比較レポート"),
+    ("Before", "前"),
+    ("After", "後"),
+    ("Ransomware suspect", "ランサムウェア疑い"),
+    ("Deleted", "削除済"),
+    ("Renamed", "名前変更"),
+    ("No file differences found.", "ファイルの差分はありません。"),
+    ("Artifact extraction failed", "成果物の抽出に失敗"),
+    (
+        "No forensic OS artifacts were found.",
+        "フォレンジック OS 成果物は見つかりませんでした。",
+    ),
+    ("SQLite databases", "SQLite データベース"),
+    ("Windows shortcuts (.lnk)", "Windows ショートカット (.lnk)"),
+    ("Windows Prefetch (.pf)", "Windows Prefetch (.pf)"),
+    ("Windows Event Logs (.evtx)", "Windows イベントログ (.evtx)"),
+    ("Registry hives", "レジストリハイブ"),
+    (
+        "Zone.Identifier (mark-of-the-web)",
+        "Zone.Identifier（ダウンロード元）",
+    ),
+    ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
 ];
 
 const HELP: &str = "\
@@ -1392,6 +1493,7 @@ const HELP: &str = "\
   F10 q 終了         c 対象選択         l ツリー/一覧
   o 並替             w スキャン警告     L 言語切替
   i フォレンジック列 g イメージ/クローン k 検査 / R 修復
+  U 暗号解除         D イメージ比較   A OS 成果物
   h ディスク健全性（ディスク一覧上）
   Tab パネル切替     Enter 開く         Backspace 上の階層
   スペース・Insert マーク  + - パターンでマーク・解除  * 反転
