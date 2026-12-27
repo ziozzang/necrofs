@@ -1,4 +1,4 @@
-# necrofs v0.2 — TESTING
+# necrofs — Testing Strategy
 
 ## 7. Test strategy
 
@@ -229,4 +229,21 @@ All partition-editor tests run exclusively on synthetic raw `.img` files in temp
   - Safety gates and honest refusals: single flag / mismatched confirmation / `--agent` write (exit 22, 0 bytes written), `--agent --dry-run` (exit 0), `OVERLAPPING_PARTITION`, `INSUFFICIENT_SPACE`/`FAT_TYPE_BOUNDARY`, `DIRTY_FILESYSTEM`, `APFS_RESIZE_UNSUPPORTED`, and `READONLY_CONTAINER` (exit 20, 0 bytes written).
 - `src/tui/tests.rs` (`partition_editor_resizes_ext4_partition_with_confirmation`): opens a GPT `.img` containing Ext4 `F2`, navigates `p` -> `s`, stages a 64 MiB -> 32 MiB shrink (`↔ RESIZE`), confirms `w` with exact filename, verifies `.nfpart` backup, GPT partition length `32 MiB`, superblock size `32 MiB`, and 100% live-file SHA-256 match.
 
-Not exercised: real physical block devices (`/dev/*`), real OS system-disk rejection on live hardware, live mounted partition rejection on a mounted block device, or resizing Windows/macOS-created NTFS/HFS+ volumes using native `chkdsk`/`fsck_hfs`.
+## Integrity checker & safe offline repair (`necrofs check`)
+
+- `cargo test --locked --test check_fsck`: validates read-only `necrofs check` across GPT/MBR (corrupt primary/backup CRC32), Ext2/3/4 (bad superblock/group descriptor, orphan bitmap, dirty journal, cross-linked blocks), FAT12/16/32 & exFAT (FAT1/FAT2 mismatch, FSInfo drift, backup boot sector), NTFS (backup boot sector, `$Bitmap`, dirty `$LogFile`), HFS+/HFSX (alternate volume header, allocation bitmap), and APFS (read-only Fletcher-64 validation + honest `APFS_REPAIR_UNSUPPORTED` refusal), plus `--repair` safety gates (`--dry-run`, `--out-image`, confirmation flags, `--agent` exit 22, `READONLY_CONTAINER` exit 20), real `/sbin/e2fsck -fn` / `/sbin/fsck.vfat -n` / `/sbin/fsck.exfat -n` checks where available, and read-only container checks.
+
+## Mount-free filesystem writes (`necrofs fs` and TUI `P`)
+
+- `cargo test --locked --test fs_write`: exercises `fs put`, `fs mkdir`, and `fs rm` across FAT16, FAT32, exFAT, and Ext2/3/4 (`--dry-run`, `--out-image`, in-place double-flag confirmation, overwrite, non-empty directory refusal, dirty/container/unsupported refusal with `FS_WRITE_UNSUPPORTED`/`DIRTY_FILESYSTEM`/`READONLY_CONTAINER`, `--agent` exit 22), verifying SHA-256 read-back via `necrofs scan`/`dump` and real Linux `/sbin/fsck.vfat -n`, `/sbin/fsck.exfat -n`, and `/sbin/e2fsck -fn`.
+- `src/tui/tests.rs`: verifies `Place::Files` `P` host-file copy dialog, confirmation gate, and refresh.
+
+## Pro forensics, anomaly checks, bodyfile & streaming compression
+
+- `cargo test --locked --test forensics_and_compress`: validates single-pass SHA-256/SHA-1/MD5, `--hashset` (`HASHSET_MATCH`) and `--exclude-hashset`, MACB + `atime` filters (`created`, `mtime`, `ctime`, `atime`), anomaly flags (`TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`), `mime:` globs, streaming `--grep`/`--grep-ignore-case`, `timeline --format bodyfile` (11-field Sleuth Kit `mactime`) and CSV/text, `dump --archive` (`.tar.zst`, `.tar.gz`, `.tar` with `manifest.json`, `recovery.log`, `SHA256SUMS`), and `image create --compress zst|gzip [--split ...]` (dual SHA-256s, split reassembly, and `image write` refusal on compressed/split sidecars).
+
+## Forensic disk containers: E01 & AFF4
+
+- `cargo test --locked --test forensic_containers`: round-trips single- and multi-segment E01 / EWF v1 (`--segment-size` / `--split` alias, missing segment refusal, symlink refusal, `EWF_V2_UNSUPPORTED`) and AFF4 v1.0 ZIP64 (`stored`, `deflate`, `snappy`, `lz4`, `aff4:Map` sparse/zero streams, plain ZIP non-misidentification, `AFF4_ENCRYPTED`) across GPT Ext4 + FAT32 + NTFS images, verifying `devices --source` `container_info`, `inspect`, `scan`, `dump` SHA-256 matches, and `READONLY_CONTAINER` refusals for write commands.
+
+Not exercised: real physical block devices (`/dev/*`), real OS system-disk rejection on live hardware, live mounted partition rejection on a mounted block device, images produced by EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`, or Windows/macOS native `chkdsk`/`fsck_hfs`.

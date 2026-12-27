@@ -274,3 +274,25 @@ D131. 순수 Rust 오프라인 파일시스템 크기 변경 엔진은 새 외�
 D132. `part resize`와 TUI `s`(파티션 크기 변경)는 `PartPlan` 안에서 안전한 쓰기 순서를 강제한다. 축소는 뒤쪽 재배치·파일시스템 갱신·`sync_all()`을 끝낸 **뒤** GPT/MBR 끝 LBA를 줄이고 `sync_all()`하며, 확장은 GPT/MBR 끝 LBA를 늘리고 `sync_all()`한 **뒤** 파일시스템을 확장하고 `sync_all()`한다. 쓰기 전 자동 `.nfpart` 백업을 남기고(`--no-backup` 또는 `--backup` 없는 `--out-image` 제외), OS 커널에 통지하지 않으며(`kernel_notified: false`), `--size min|max`와 원본 `O_RDONLY` 사본 모드(`--out-image <NEW_FILE>`)를 지원한다. 거부 코드(`READONLY_CONTAINER`, `DIRTY_FILESYSTEM`, `INSUFFICIENT_SPACE`, `OVERLAPPING_PARTITION`, `APFS_RESIZE_UNSUPPORTED`, `ENCRYPTED_FILESYSTEM`, `UNSUPPORTED_RESIZE`, `UNSUPPORTED_FEATURE`, `FAT_TABLE_LIMIT`, `FAT_TYPE_BOUNDARY`, `EXT_GDT_LIMIT`, `EXT_JOURNAL_IN_TAIL`, `EXT_METADATA_IN_TAIL`, `NTFS_FIXED_METADATA_IN_TAIL`, `HFS_METADATA_IN_TAIL`)는 0바이트 기록 후 `Error::Output`(종료 20)으로 반환한다.
 
 D133. Ext4 리사이저 통합 중 `src/wipe/ext.rs`의 `dirblock_csum`이 `ext4_dir_entry_tail`의 4바이트가 아니라 전체 12바이트를 제외한 `&block[..tail]`을 해시하도록 수정해 Ext4 `metadata_csum` 규격과 리사이저의 `update_dirblock_csum`과 일치시켰다.
+
+## 내장 무결성 검사기와 선택적 안전 복구 (`necrofs check`)
+
+D134. OS 중립·순수 Rust 무결성 검사기는 `src/check/`(`mod.rs`, `part.rs`, `ext.rs`, `fat.rs`, `ntfs.rs`, `hfs.rs`, `apfs.rs`)에 두며 GPT/MBR 파티션 테이블과 Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, 비암호화 APFS를 다룬다. 기본 실행은 엄격히 읽기 전용(`O_RDONLY`, 0바이트 기록)이며 `BlockReader`를 통해 물리 디스크, 원시 `.img`, 읽기 전용 가상·포렌식 컨테이너에서 모두 동작한다. GPL 소스와 새 외부 크레이트는 쓰지 않았다.
+
+D135. 선택적 안전 오프라인 복구(`necrofs check --repair`)는 기본 `--dry-run`(0바이트 기록)이며 커널 통지 없이 디스크 섹터에만 기록한다. 실제 원본 기록은 `--allow-write`와 `--i-understand-this-erases <정확한_원본>` 둘 다 필요하며(`--out-image <NEW_FILE>`로 원본 `O_RDONLY` 유지 가능), 마운트·시스템 디스크와 `--agent` 쓰기(`HUMAN_REQUIRED`, 종료 22), 가상·포렌식 컨테이너(`READONLY_CONTAINER`, 종료 20)를 거부한다. 안전한 복구(예비 헤더·슈퍼블록·부트·GPT 복원, FAT1→FAT2 동기화, 체크섬·FSInfo 재계산, 정상 고아 비트맵 회수)만 수행하고, 교차 연결 블록·더러운 저널/NTFS `$LogFile`·손상 B-tree·APFS(`APFS_REPAIR_UNSUPPORTED`)는 `repairable: false`로 정직하게 거부하며 읽기 전용 `dump` 후 OS 기본 `fsck`/`chkdsk`/`diskutil`을 안내한다.
+
+## 마운트 없는 파일시스템 쓰기 (`necrofs fs`·TUI `P`)
+
+D136. 마운트 없는 파일 복사·폴더 생성·삭제(`necrofs fs put|mkdir|rm` 및 TUI `Place::Files` `P`)는 `src/fs_write/`(`mod.rs`, `fat.rs`, `exfat.rs`, `ext.rs`)에 두며 새 외부 크레이트 없이 FAT16, FAT32, exFAT, Ext2/3/4를 지원한다. NTFS·HFS+/HFSX·APFS·FAT12(`FS_WRITE_UNSUPPORTED`), 더러운 파일시스템(`DIRTY_FILESYSTEM`), 컨테이너(`READONLY_CONTAINER`)는 0바이트 기록 후 종료 20으로 정직하게 거부한다. 모든 변경은 기본 `--dry-run`, 원본 쓰기는 `--allow-write`와 `--i-understand-this-erases <정확한_원본>` 둘 다 필수(`--out-image <NEW_FILE>` 지원), 마운트·시스템 디스크와 `--agent` 쓰기 거부(종료 22, `HUMAN_REQUIRED`), 커널 미통지 디스크 전용 기록을 강제한다.
+
+## 프로 포렌식, 이상 징후 탐지, bodyfile 타임라인, 스트리밍 zstd
+
+D137. 포렌식 분석 도구는 `src/forensics/`(`mod.rs`, `hashes.rs`, `entropy.rs`, `bodyfile.rs`, `archive.rs`)에 둔다. 추가 읽기 없이 한 번의 순회로 `SHA-256`·`SHA-1`·`MD5`, 섀넌 엔트로피(0.0~8.0), 매직 바이트 MIME 형식을 계산한다. `--hashset`(`HASHSET_MATCH`), `--exclude-hashset`, MACB·`atime` 필터(`created>=`/`<`, `mtime>=`/`<`, `ctime>=`/`<`, `atime>=`/`<`), `mime:` glob, 스트리밍 `--grep`(`--grep-ignore-case`), 이상 징후 플래그(`TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`), `timeline --format bodyfile`(Sleuth Kit 11필드 `mactime`)을 추가했다.
+
+D138. 직접 아카이브 스트리밍(`dump --archive <FILE>`, `.tar.zst`/`.tar.gz`/`.tar`)은 호스트에 낱개 파일을 쓰지 않고 복구 파일·`manifest.json`·`recovery.log`·`SHA256SUMS`를 한 스트림으로 묶는다. 스트리밍 이미징(`image create --compress none|zst|gzip [--split BYTES]`)은 `raw_sha256`과 `compressed_sha256`, 분할 파트별 해시를 모두 기록하며 `image write`는 압축·분할 부가 파일을 거부한다. 번들 libzstd의 SPDX 라이선스를 배포 대상 5종 모두에서 `BSD-3-Clause`로 유지하기 위해 `zstd =0.14.3`과 `zstd-sys =2.1.2`를 고정한다.
+
+## 포렌식 디스크 컨테이너: E01(EWF v1)·AFF4 v1.0(ZIP64)
+
+D139. 순수 Rust E01/EWF v1 지원은 `src/disk/container/e01.rs`에 둔다(GPL 소스 미사용, `flate2`·`sha1`·`sha2`와 `forensic_codecs.rs`의 MD5 재사용). 읽기는 단일·다중 분할(`.E01`, `.E02`~`.E99`, `.EAA`…)을 지원하며 심볼릭 링크·경로 이탈 거부, 순번·지오메트리·GUID 일치 검증, 보조 섹션 `EWF_SECTION_SKIPPED` 경고를 제공한다. EWF v2(`.Ex01`)는 `EWF_V2_UNSUPPORTED`로 정직하게 거부한다. `image create --format e01`은 deflate 압축 EWF v1에 사건·증거·조사관·설명 메타데이터, MD5·SHA-1·SHA-256 부가 정보, 통합 `--split <BYTES>`(`alias = "segment-size"`) 분할을 지원한다.
+
+D140. 순수 Rust AFF4 v1.0 ZIP64 지원은 `src/disk/container/aff4.rs`와 `src/disk/container/forensic_codecs.rs`(순수 Rust Snappy·LZ4 블록·MD5·Adler-32)에 둔다. 일반 ZIP 오인을 막기 위해 `information.turtle`이 있을 때만 자동 판별하며, 암호화된 ZIP/RDF는 `AFF4_ENCRYPTED`로 정직하게 거부한다. 읽기는 `aff4:ImageStream` bevy와 `aff4:Map` 희소·0 채움 매핑을 모두 지원하고 `devices`·`inspect`에 `container_info`를 노출한다. `image create --format aff4`는 `--compression stored|deflate|snappy|lz4`(raw 스트리밍 `--compress none|zst|gzip`과 구분)를 쓰며, `--split`/`--segment-size`는 `--format raw`와 `--format e01`에서만 허용한다.

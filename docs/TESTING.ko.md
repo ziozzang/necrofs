@@ -1,4 +1,4 @@
-# necrofs v0.2 — TESTING
+# necrofs — 시험 전략
 
 ## 7. 테스트 전략
 
@@ -261,4 +261,21 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
   - 안전장치와 정직한 거부: 확인 플래그 누락·불일치·`--agent` 쓰기(종료 22, 0바이트), `--agent --dry-run`(종료 0), `OVERLAPPING_PARTITION`, `INSUFFICIENT_SPACE`/`FAT_TYPE_BOUNDARY`, `DIRTY_FILESYSTEM`, `APFS_RESIZE_UNSUPPORTED`, `READONLY_CONTAINER`(종료 20, 0바이트).
 - `src/tui/tests.rs`(`partition_editor_resizes_ext4_partition_with_confirmation`): Ext4 `F2`를 담은 GPT `.img`를 열어 `p` -> `s`로 64 MiB -> 32 MiB 축소 예약(`↔ RESIZE`), 정확한 파일 이름 입력 확인 후 기록, `.nfpart` 백업·GPT 길이 32 MiB·슈퍼블록 32 MiB·생존 파일 SHA-256 100% 일치 확인.
 
-하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작, Windows/macOS 네이티브 `chkdsk`/`fsck_hfs` 검증.
+## 무결성 검사기·안전 오프라인 복구 (`necrofs check`)
+
+- `cargo test --locked --test check_fsck`: GPT/MBR(주·백업 CRC32 손상), Ext2/3/4(슈퍼블록·그룹 기술자 손상, 고아 비트맵, 더러운 저널, 교차 연결 블록), FAT12/16/32·exFAT(FAT1/FAT2 불일치, FSInfo 오차, 백업 부트 섹터), NTFS(백업 부트 섹터, `$Bitmap`, 더러운 `$LogFile`), HFS+/HFSX(예비 볼륨 헤더, 할당 비트맵), APFS(읽기 전용 Fletcher-64 검증 + `APFS_REPAIR_UNSUPPORTED` 정직한 거부)를 검사하고, `--repair` 안전 관문(`--dry-run`, `--out-image`, 확인 플래그, `--agent` 종료 22, `READONLY_CONTAINER` 종료 20), Linux 실제 `/sbin/e2fsck -fn`·`/sbin/fsck.vfat -n`·`/sbin/fsck.exfat -n` 확인, 읽기 전용 컨테이너 검사를 검증한다.
+
+## 마운트 없는 파일시스템 쓰기 (`necrofs fs`·TUI `P`)
+
+- `cargo test --locked --test fs_write`: FAT16, FAT32, exFAT, Ext2/3/4에서 `fs put`·`mkdir`·`rm`(`--dry-run`, `--out-image`, 원본 직접 쓰기 이중 확인, 덮어쓰기, 비어 있지 않은 폴더 거부, `FS_WRITE_UNSUPPORTED`·`DIRTY_FILESYSTEM`·`READONLY_CONTAINER` 거부, `--agent` 종료 22)을 검증하고 `necrofs scan`/`dump` SHA-256 및 Linux 실제 `/sbin/fsck.vfat -n`·`/sbin/fsck.exfat -n`·`/sbin/e2fsck -fn`으로 재확인한다.
+- `src/tui/tests.rs`: `Place::Files` `P` 호스트 파일 복사 대화상자, 확인 절차, 목록 갱신을 검증한다.
+
+## 프로 포렌식·이상 징후·bodyfile·스트리밍 압축
+
+- `cargo test --locked --test forensics_and_compress`: 단일 순회 SHA-256/SHA-1/MD5, `--hashset`(`HASHSET_MATCH`)·`--exclude-hashset`, MACB·`atime` 필터(`created`, `mtime`, `ctime`, `atime`), 이상 징후 플래그(`TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`), `mime:` glob, 스트리밍 `--grep`/`--grep-ignore-case`, `timeline --format bodyfile`(Sleuth Kit 11필드 `mactime`)·CSV·text, `dump --archive`(`.tar.zst`, `.tar.gz`, `.tar`, `manifest.json`·`recovery.log`·`SHA256SUMS` 포함), `image create --compress zst|gzip [--split ...]`(이중 SHA-256, 분할 재조립, 압축·분할 `image write` 거부)를 검증한다.
+
+## 포렌식 디스크 컨테이너: E01·AFF4
+
+- `cargo test --locked --test forensic_containers`: GPT Ext4+FAT32+NTFS 이미지에서 단일·다중 분할 E01/EWF v1(`--segment-size`/`--split` 별칭, 누락 세그먼트 거부, 심볼릭 링크 거부, `EWF_V2_UNSUPPORTED`)과 AFF4 v1.0 ZIP64(`stored`, `deflate`, `snappy`, `lz4`, `aff4:Map` 희소·0 매핑, 일반 ZIP 비오인, `AFF4_ENCRYPTED`) 왕복을 검증하고 `devices --source` `container_info`, `inspect`, `scan`, `dump` SHA-256 일치, 쓰기 명령의 `READONLY_CONTAINER` 거부를 확인한다.
+
+하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작, EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`이 직접 만든 이미지 시험, Windows/macOS 네이티브 `chkdsk`/`fsck_hfs` 검증.

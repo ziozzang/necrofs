@@ -1,5 +1,9 @@
 # On-disk layout register
 
+Public format specifications and fixture-verified offsets for every filesystem, container, and partition table necrofs reads or writes. [한국어](ONDISK.ko.md)
+
+- [Ext2/3/4 & JBD2](#stage-2-fixture-evidence) · [Partition tables & signatures](#partition-tables-and-container-signatures) · [FAT12/16/32 & exFAT](#fat12-fat16-fat32-and-exfat) · [HFS+ & HFSX](#hfs-and-hfsx-apple-tn1150) · [APFS](#apfs-apple-file-system-reference) · [NTFS](#ntfs) · [Virtual & forensic containers (incl. E01 & AFF4)](#virtual-disk-containers) · [Partition editing (`.nfpart`)](#partition-table-editing-srcpart)
+
 Ext offsets are little endian, relative to the 1024-byte superblock at byte 1024 unless another structure is named. The journal uses big endian.
 
 | Structure | Fields (byte offset, width) | Evidence |

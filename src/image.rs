@@ -539,13 +539,10 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         let (sha256, md5, sha1, urn, compression, segments) = match opts.format {
             ImageFormat::Raw => unreachable!(),
             ImageFormat::E01 => {
-                let res = e01::write_e01(
-                    &mut reader,
-                    &out_path,
-                    &forensic_meta,
-                    opts.split,
-                    |p| assert_separate_file(&src, p),
-                )?;
+                let res =
+                    e01::write_e01(&mut reader, &out_path, &forensic_meta, opts.split, |p| {
+                        assert_separate_file(&src, p)
+                    })?;
                 let segs: Vec<String> = res
                     .segments
                     .iter()

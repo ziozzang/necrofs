@@ -1,5 +1,9 @@
 # 디스크 구조 근거표
 
+necrofs가 읽거나 쓰는 모든 파일시스템, 컨테이너, 파티션 테이블의 공개 규격 및 고정 이미지 확인 오프셋 목록이다. [English](ONDISK.md)
+
+- [Ext2/3/4·JBD2](#2단계-확인-근거) · [파티션 표·표지](#파티션-표와-컨테이너-표지) · [FAT12/16/32·exFAT](#fat12-fat16-fat32-exfat) · [HFS+·HFSX](#hfs와-hfsx-apple-tn1150) · [APFS](#apfs-apple-file-system-reference) · [NTFS](#ntfs) · [가상·포렌식 컨테이너(E01·AFF4 포함)](#가상-디스크-컨테이너) · [파티션 편집(`.nfpart`)](#파티션-테이블-편집-srcpart)
+
 ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이트다. JBD2는 빅엔디언이다.
 
 | 구조 | 오프셋과 너비 | 근거 |

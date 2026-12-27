@@ -724,3 +724,32 @@ python3 scripts/third_party_licenses.py (배포 대상 5종)             exit 0
 ```
 
 하지 않은 것: QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실제 컨테이너 파일 시험, 실제 블록 장치 이미징·복원, macOS·Windows 실행 시험.
+
+## v0.7.0 통합 (`release/0.7.0`)
+
+v0.7.0 기능 번들 4개(`19A check/fsck`, `19B fs put/mkdir/rm + TUI P`, `19C 프로 포렌식 + zstd`, `19D E01·AFF4`)를 통합하고, 겹치는 파일을 정리했으며(`image create --split <BYTES>`에 `alias = "segment-size"`를 두어 raw 분할과 다중 분할 E01을 통합하고 `--compress none|zst|gzip`과 `--compression stored|deflate|snappy|lz4`를 구분), 버전을 `0.6.0`에서 `0.7.0`으로 올리고 TUI 스냅샷 7개를 갱신했다. 아울러 `README.md`, `README.ko.md`, `CHANGELOG.md`, `docs/SPEC.{md,ko.md}`(`§6.20`~`§6.23` 추가 및 KO `6.10`/`6.11` 순서 정렬), `docs/ONDISK.{md,ko.md}`, `docs/DECISIONS.{md,ko.md}`(`D134`~`D140`), `docs/TESTING.{md,ko.md}`, `docs/PLATFORMS.{md,ko.md}`, `docs/agent/`를 일관된 구조로 전면 정비했다.
+
+검증 결과(`zstd =0.14.3`, `zstd-sys =2.1.2` BSD-3-Clause 고정):
+```text
+충돌 표식 / 마크다운 상대 링크 / 내부 앵커 / 민감 정보 검사            이상 없음
+python3 scripts/third_party_licenses.py (배포 대상 5종)               PASS
+  x86_64-unknown-linux-musl:   99 components, 92 license texts
+  aarch64-unknown-linux-musl:  99 components, 92 license texts
+  aarch64-apple-darwin:       101 components, 95 license texts
+  x86_64-apple-darwin:        101 components, 95 license texts
+  x86_64-pc-windows-msvc:      93 components, 84 license texts
+cargo fmt --check                                                     exit 0
+cargo clippy --locked --all-targets -- -D warnings (Linux)            exit 0
+cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets    exit 0
+cargo test --locked --no-fail-fast (1차 실행)                          실행 파일 33개: 388 통과, 1 실패(0.6.0→0.7.0 TUI 스냅샷), 건너뜀 0
+  새 통합 시험:
+    tests/check_fsck.rs              11 통과, 실패 0
+    tests/fs_write.rs                 5 통과, 실패 0
+    tests/forensics_and_compress.rs   3 통과, 실패 0
+    tests/forensic_containers.rs      4 통과, 실패 0
+  src/tui/snapshots/*.snap 7개 갱신(0.6.0 → 0.7.0) 뒤 재실행:
+    tui::tests::main_screens_look_as_recorded                         1 통과, 실패 0
+  실행 파일 33개 합계                                                  389 통과, 실패 0, 건너뜀 0
+```
+
+하지 않은 것: 실제 USB·블록 장치, Windows·macOS 실행 시험, EnCase·FTK Imager·`aff4imager`·QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실물 이미지 시험.

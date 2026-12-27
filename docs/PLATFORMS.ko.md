@@ -1,6 +1,6 @@
 # 운영체제별 지원: Linux, macOS, Windows
 
-necrofs는 디스크의 바이트를 직접 읽어 지워진 Ext2/3/4 파일을 복구한다. 운영체제가 Ext를 몰라도, 그 파티션을 몰라도, 파티션 장치 파일이 없어도 된다. 이 문서는 어떻게 만들었는지, 어디서 무엇이 되는지, 실제로 확인한 것이 무엇인지 적는다. [English](PLATFORMS.md)
+necrofs는 Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, 비암호화 APFS(물리 디스크·`.img`·VM 컨테이너·E01·AFF4)에서 디스크의 바이트를 직접 읽어 생존·삭제 파일 복구, 무결성 검사, 포렌식 분석, 파티션 관리를 수행한다. 운영체제가 파일시스템이나 파티션을 몰라도, 파티션 장치 파일이 없어도 된다. 이 문서는 어떻게 만들었는지, 어디서 무엇이 되는지, 실제로 확인한 것이 무엇인지 적는다. [English](PLATFORMS.md)
 
 ## 만든 방식
 
@@ -63,6 +63,9 @@ necrofs는 디스크의 바이트를 직접 읽어 지워진 Ext2/3/4 파일을 
 | 시험이 만든 NTFS 그림 파일(MBR, GPT, 예비 부트 섹터, 조각난 `$MFT`, sparse, LZNT1, ADS, `$ATTRIBUTE_LIST`, 지워진 MFT, `$UsnJrnl`, `$LogFile`, BitLocker, EFS): 구간, inspect, journal, timeline, scan, filter, dump, plan, 화면 | 여기서 확인(단위 시험, 퍼징, 실제 프로그램) | 여기서는 C 헤더(`ring`·SQLite) 부재로 미빌드, 실행 안 함 | `x86_64-pc-windows-gnu` 확인(`exit 0`), `msvc`는 `lib.exe` 필요, 실행 안 함 |
 | Windows나 `mkntfs`가 실제로 쓴 NTFS | 안 해 봄 | 안 해 봄 | 안 해 봄 |
 | 화면 | 가상 터미널로 여기서 확인. GitHub | GitHub, Mac: 가상 터미널로 확인 | GitHub: 콘솔 없이 그리기·키·마우스. 진짜 Windows 콘솔을 움직이는 시험은 없음 |
+| `check`(읽기 전용·선택 `--repair`), `fs put/mkdir/rm`, `part`·`part resize`, `wipe` | 합성 이미지와 Linux Ext4 사본(해당 시 실제 `/sbin/e2fsck`, `/sbin/fsck.vfat`, `/sbin/fsck.exfat`)으로 여기서 확인 | macOS 미실행 | `x86_64-pc-windows-gnu` clippy 확인, 실행 안 함 |
+| 프로 포렌식(SHA-256/SHA-1/MD5, MACB, 이상 징후, `--grep`, bodyfile, `--archive .tar.zst`, `image create --compress`) | 여기서 확인(번들 `zstd =0.14.3`/`zstd-sys =2.1.2`, BSD-3-Clause) | 5대상 라이선스 확인, 실행 안 함 | `x86_64-pc-windows-gnu` clippy 및 5대상 라이선스 확인, 실행 안 함 |
+| E01(EWF v1)·AFF4 v1.0 ZIP64 컨테이너(읽기·생성) | 합성 왕복 시험으로 여기서 확인(EnCase/FTK/`aff4imager` 실물 미시험) | 5대상 라이선스 확인, 실행 안 함 | `x86_64-pc-windows-gnu` clippy 확인, 실행 안 함 |
 
 속도는 어느 운영체제에서도 실제 USB 디스크로 재지 않았다. 잰 것은 아래 「읽는 속도」에 있다.
 

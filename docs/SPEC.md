@@ -1,4 +1,13 @@
-# necrofs v0.2 — SPEC
+# necrofs — Specification
+
+Historical baseline: sections 4–5 describe the v0.2 architecture (replacing the original v0.1 carving design); sections 6.11–6.23 specify all features through v0.7.0. [한국어](SPEC.ko.md)
+
+- [4. Corrections to v0.1](#4-corrections-to-v01) · [5. Recovery engines](#5-five-recovery-engines-and-evidence-fusion)
+- [6.1–6.10 Core recovery, catalog, dump & agent mode](#6-module-specifications)
+- [6.11–6.12 Cross-OS source selection & TUI](#611-source-selection-scan-kinds-and-resuming-new)
+- [6.13–6.15 FAT/exFAT, HFS+/HFSX/APFS, NTFS](#613-fat-and-exfat-new)
+- [6.16–6.19 `wipe`, containers/`image`, live+`--only`, `part`/resize](#616-selective-zero-fill-wipe)
+- [6.20 `check` & safe repair](#620-integrity-checker-and-selective-safe-offline-repair-necrofs-check) · [6.21 `fs` writes](#621-mount-free-filesystem-writes-necrofs-fs-and-tui-p) · [6.22 Pro forensics & zstd](#622-pro-forensics-anomaly-detection-bodyfile-and-streaming-compression) · [6.23 E01 & AFF4](#623-forensic-disk-containers-e01-and-aff4)
 
 ## 4. Corrections to v0.1
 
@@ -288,3 +297,31 @@ Read-only container parsers in `src/disk/container/` expose VHD (Fixed/Dynamic),
   - System/boot disks are refused (`SYSTEM_DISK`, exit 22). Whole-disk changes (`init`, `repair`, `recover`, `restore-backup`) refuse if any partition on the disk is mounted (`LIVE_SOURCE`, exit 22); per-partition changes (`delete`, `edit`, `grow`, `resize`) refuse if the target partition is mounted (`LIVE_SOURCE`, exit 22).
 - **Pre-write backup & rollback**: Automatically saves LBA `0..34` and the last 34 sectors (plus any non-default GPT entry ranges) in a non-clobbering `.nfpart` file with SHA-256 verification before modifying the disk (unless `--no-backup`). `part restore-backup` verifies magic, header, payload SHA-256, and exact disk size before restoring.
 - **Interactive TUI Partition Editor**: Opened with `p` (or `File -> Partition editor`) from the Pick/Regions screen. Operates in memory-staged preview mode with diff badges (including `↔ RESIZE`), `i`/`a`/`d`/`e`/`g`/`s`/`r`/`u`/`U`/`w`/`Esc`, mandatory typed filename confirmation, automatic backup, disk-only notice, and immediate `app.disk` reload.
+
+### 6.20 Integrity checker and selective safe offline repair (`necrofs check`)
+
+- Pure-Rust, OS-neutral checker (`src/check/`: `part`, `ext`, `fat`, `ntfs`, `hfs`, `apfs`) covering GPT/MBR partition tables and Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, and unencrypted APFS.
+- Default mode is strictly read-only (`O_RDONLY`, 0 bytes written), including across virtual disk and forensic containers (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`, `.E01`, `.aff4`).
+- `--repair` defaults to `--dry-run` (0 bytes written). In-place repair requires BOTH `--allow-write` and `--i-understand-this-erases <EXACT_SOURCE>` (or `--out-image <NEW_FILE>` to keep `--source` strictly `O_RDONLY`), writes strictly to disk sectors only without notifying the OS kernel, refuses mounted/system disks and `--agent` writes (`HUMAN_REQUIRED`, exit 22), and refuses containers (`READONLY_CONTAINER`, exit 20).
+- Selective safe fixes: backup header/superblock/boot/GPT restoration, FAT1→FAT2 sync, checksum/FSInfo recomputation, and clean orphan bitmap reclaim. Unsafe corruptions (cross-linked blocks, dirty journals/NTFS `$LogFile`, broken B-trees, and APFS with `APFS_REPAIR_UNSUPPORTED`) are honestly refused with guidance to run `dump` read-only first and then native OS `fsck`/`chkdsk`/`diskutil`.
+
+### 6.21 Mount-free filesystem writes (`necrofs fs` and TUI `P`)
+
+- Subcommands: `fs put`, `fs mkdir`, and `fs rm` (`src/fs_write/`: `fat`, `exfat`, `ext`), plus TUI `Place::Files` **`P`** host-file copy.
+- Supported targets: **FAT16**, **FAT32**, **exFAT**, and **Ext2/Ext3/Ext4** raw disks and raw `.img` files.
+- Honest refusals (exit 20, 0 bytes written): NTFS, HFS+/HFSX, APFS, and FAT12 (`FS_WRITE_UNSUPPORTED`), dirty/unrecovered filesystems (`DIRTY_FILESYSTEM`), insufficient space (`INSUFFICIENT_SPACE`), and virtual/forensic containers (`READONLY_CONTAINER`).
+- Safety gates: defaults to `--dry-run`; in-place writes require BOTH `--allow-write` and `--i-understand-this-erases <EXACT_SOURCE>` (or `--out-image <NEW_FILE>` keeping `--source` strictly `O_RDONLY`); refuses mounted/system disks and `--agent` writes (`HUMAN_REQUIRED`, exit 22); writes strictly to disk sectors only (`sync_all()`, no kernel notifications).
+
+### 6.22 Pro forensics, anomaly detection, bodyfile, and streaming compression
+
+- Single-pass hashing and profiling (`src/forensics/`): computes `SHA-256`, `SHA-1`, `MD5`, Shannon entropy (`0.0–8.0`), and magic-byte MIME detection across `scan`, `filter`, and `dump` with zero extra reads.
+- Selectors: `--hashset <FILE>` (flags `HASHSET_MATCH`), `--exclude-hashset <FILE>` (known-good whitelist), streaming `--grep <PATTERN>` (`--grep-ignore-case`), `mime:` globs, `flag:` matching, and MACB + `atime` filter predicates (`created>=`/`<`, `mtime>=`/`<`, `ctime>=`/`<`, `atime>=`/`<`).
+- Anomaly flags: `TIMESTOMP_SUSPECT` (NTFS `$STANDARD_INFORMATION` predates `$FILE_NAME` by > 60 s), `HIGH_ENTROPY_MISMATCH` (>= 1024 B and entropy >= 7.8 on normally low-entropy extension), and `EXT_MIME_MISMATCH` (magic bytes disagree with file extension).
+- Timelines: `timeline --format text|json|csv|bodyfile` (11-field Sleuth Kit `mactime` bodyfile with MD5 and MACB timestamps; CSV includes `atime`, `mtime`, `ctime`, `crtime`).
+- Streaming archives and imaging: `dump --archive <FILE>` writes recovered files, `manifest.json`, `recovery.log`, and `SHA256SUMS` into `.tar.zst`, `.tar.gz`, or `.tar`. `image create --compress none|zst|gzip [--split BYTES]` records `raw_sha256`, `compressed_sha256`, and per-part hashes; `image write` refuses compressed/split sidecars. Bundled `zstd =0.14.3` / `zstd-sys =2.1.2` keep `BSD-3-Clause` across all 5 release targets.
+
+### 6.23 Forensic disk containers: E01 and AFF4
+
+- **E01 / EWF v1** (`src/disk/container/e01.rs`): read-only single- and multi-segment decoding (`.E01`, `.E02`–`.E99`, `.EAA`…) with symlink/traversal rejection, sequential geometry/GUID validation, and `EWF_SECTION_SKIPPED` warnings; EWF v2 (`.Ex01`) refused (`EWF_V2_UNSUPPORTED`). `image create --format e01` writes deflate-compressed EWF v1 with optional `--case-number`, `--evidence-number`, `--examiner`, `--description`, MD5 + SHA-1 + SHA-256 sidecars, and multi-segment splitting via `--split <BYTES>` (`alias = "segment-size"`).
+- **AFF4 v1.0 ZIP64** (`src/disk/container/aff4.rs`, `forensic_codecs.rs`): strict `information.turtle` detection (plain ZIPs ignored), `aff4:ImageStream` bevy and `aff4:Map` sparse/zero streams, pure-Rust `stored`/`deflate`/`snappy`/`lz4` codecs, and honest `AFF4_ENCRYPTED` refusal. `image create --format aff4` accepts `--compression stored|deflate|snappy|lz4` (distinct from raw `--compress none|zst|gzip`); `--split`/`--segment-size` is refused for AFF4.
+- Both expose `container_info` metadata across `devices --source` and `inspect` and are refused for mutating commands (`READONLY_CONTAINER`, exit 20).
