@@ -246,4 +246,13 @@ All partition-editor tests run exclusively on synthetic raw `.img` files in temp
 
 - `cargo test --locked --test forensic_containers`: round-trips single- and multi-segment E01 / EWF v1 (`--segment-size` / `--split` alias, missing segment refusal, symlink refusal, `EWF_V2_UNSUPPORTED`) and AFF4 v1.0 ZIP64 (`stored`, `deflate`, `snappy`, `lz4`, `aff4:Map` sparse/zero streams, plain ZIP non-misidentification, `AFF4_ENCRYPTED`) across GPT Ext4 + FAT32 + NTFS images, verifying `devices --source` `container_info`, `inspect`, `scan`, `dump` SHA-256 matches, and `READONLY_CONTAINER` refusals for write commands.
 
-Not exercised: real physical block devices (`/dev/*`), real OS system-disk rejection on live hardware, live mounted partition rejection on a mounted block device, images produced by EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`, or Windows/macOS native `chkdsk`/`fsck_hfs`.
+## v0.8.0 additions (XFS, Btrfs, F2FS, library crate, S.M.A.R.T., smart clone)
+
+- `cargo test --locked --test xfs`: synthetic XFS v4 and v5 CRC32C images (`devices`, `inspect --live-tree`, `journal`, `timeline`, `scan`/`dump`, targeted `--only`, read-only `check`, `XFS_REPAIR_UNSUPPORTED`).
+- `cargo test --locked --test btrfs`: synthetic single-device Btrfs images (superblock mirrors, chunk mapping, snapshots, orphan leaves, inline/zlib/LZO/zstd extents, honest RAID/missing-device/checksum warnings, `BTRFS_REPAIR_UNSUPPORTED`).
+- `cargo test --locked --test f2fs`: synthetic F2FS images (dual checkpoints, NAT/SIT, inline/direct/indirect layouts, orphan scan, `fscrypt` warning, targeted `--only`, `F2FS_REPAIR_UNSUPPORTED`).
+- `cargo check --locked --no-default-features --lib`, `cargo clippy --locked --no-default-features --lib -- -D warnings`, `cargo test --locked --doc`, and `cargo test --locked --test lib_api`: verifies the standalone public Rust library crate API (`disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, `BlockReader`).
+- `cargo test --locked --test smart`: synthetic NVMe 2.0 and ATA/ACS-4 S.M.A.R.T. dumps via `--from-dump`, `CRITICAL_IMAGING_RECOMMENDED`, checksum warnings, and `NOT_A_PHYSICAL_DISK` for regular files (no `/dev` access).
+- `cargo test --locked --test smart_clone`: `image create --used-only` and `necrofs clone` (`--smart`, Backup GPT relocation, `--auto-expand`, staged `--auto-shrink`, `--new-uuids`, read-back verification, `EXT4_BG_BLOCK_UNINIT`, and double-flag / `--agent` exit 22 safety gates).
+
+Not exercised: real physical block devices (`/dev/*`), real OS system-disk rejection on live hardware, live mounted partition rejection on a mounted block device, images produced by `mkfs.xfs`/`mkfs.btrfs`/`mkfs.f2fs`/EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`, or Windows/macOS native `chkdsk`/`fsck_hfs`.

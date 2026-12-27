@@ -208,12 +208,6 @@ fn history(
 ) -> Result<fs_ext::history::History> {
     Ok(history_with_md5(input, check_survival, progress)?.0)
 }
-pub(crate) fn json(value: &impl Serialize) -> Result<()> {
-    let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, value).map_err(io::Error::other)?;
-    writeln!(out)?;
-    Ok(())
-}
 /// FAT and exFAT have no journal: `journal` and `timeline` say so instead of failing.
 fn fat_kind(input: &cli::JournalArgs) -> Result<Option<crate::fs_fat::Kind>> {
     let (src, reader) = input.region.open(&input.source)?;
@@ -393,10 +387,12 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
 
 fn execute(cmd: Cmd, output: Output) -> Result<()> {
     match cmd {
+        #[cfg(feature = "tui")]
         Cmd::Tui { .. } if output.agent => Err(Error::Usage(
             "the screen needs a person at a terminal. Use scan, filter and dump with --agent"
                 .into(),
         )),
+        #[cfg(feature = "tui")]
         Cmd::Tui { source, lang } => crate::tui::run(source, &lang),
         Cmd::Devices {
             source: Some(source),
@@ -454,6 +450,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
                 .ok_or_else(|| Error::Usage(format!("unknown explanation key {key}")))?,
         ),
         Cmd::Schema { name } => output.report(&schema::get(&name)?),
+        #[cfg(feature = "update")]
         Cmd::Update(args) => crate::update::run(args, output),
         Cmd::Wipe(args) => crate::wipe::run(args, output),
         Cmd::Image(args) => crate::image::run(args, output),
@@ -469,6 +466,7 @@ pub(crate) fn run() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     let options = || args.iter().skip(1).take_while(|a| *a != "--");
     let agent = options().any(|a| a == "--agent");
+    #[cfg(feature = "update")]
     crate::update::start_background_check(&args, agent);
     let command = cli::with_help(Cli::command()).color(clap::ColorChoice::Never);
     let mut output = Output {
@@ -513,6 +511,7 @@ pub(crate) fn run() -> ExitCode {
                 execute(cli.command, output)
             }
             Err(e) if e.exit_code() == 0 => output.text(&e.to_string()),
+            #[cfg(feature = "tui")]
             Err(_) if args.len() == 1 && crate::tui::available() => crate::tui::run(None, "auto"),
             Err(e) if args.len() == 1 => Err(Error::Usage(format!(
                 "{e}\nStart with necrofs agent-guide."
@@ -533,6 +532,7 @@ pub(crate) fn run() -> ExitCode {
             ExitCode::from(e.code())
         }
     };
+    #[cfg(feature = "update")]
     crate::update::maybe_notify(&args, agent);
     exit
 }

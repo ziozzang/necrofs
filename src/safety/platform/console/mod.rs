@@ -11,6 +11,7 @@ mod windows;
 #[cfg(windows)]
 use windows as os;
 
+#[cfg(feature = "tui")]
 pub(crate) use os::{can_read, preferred_languages, stop_requests};
 use std::path::Path;
 

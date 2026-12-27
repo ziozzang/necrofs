@@ -13,7 +13,7 @@ pub(crate) const CRITICAL_IMAGING_ADVICE: &str =
 /// Overall pre-recovery drive health assessment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum HealthStatus {
+pub enum HealthStatus {
     Healthy,
     Warning,
     CriticalImagingRecommended,
@@ -33,7 +33,7 @@ impl HealthStatus {
 
 /// Hardware identity and geometry metadata gathered from controller/sysfs/OS descriptors.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub(crate) struct HardwareInfo {
+pub struct HardwareInfo {
     pub model: Option<String>,
     pub serial: Option<String>,
     pub firmware: Option<String>,
@@ -53,7 +53,7 @@ pub(crate) struct HardwareInfo {
 
 /// Unified S.M.A.R.T. & hardware inspection report emitted by `necrofs smart` and `devices --smart`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct SmartReport {
+pub struct SmartReport {
     pub source: String,
     pub protocol: String,
     pub supported: bool,

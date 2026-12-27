@@ -22,6 +22,7 @@ use crate::disk::Selection;
 use crate::error::{Error, Result};
 use crate::safety::access::Access;
 use crate::safety::guard::Source;
+#[cfg(feature = "cli")]
 use clap::{Args, Subcommand};
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
@@ -52,13 +53,13 @@ pub(crate) fn map_refusal(err: Error) -> Error {
 }
 
 /// CLI wrapper for `necrofs fs put | mkdir | rm`.
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct FsArgs {
-    #[command(subcommand)]
+    #[cfg_attr(feature = "cli", command(subcommand))]
     pub command: FsCmd,
 }
 
-#[derive(Subcommand)]
+#[cfg_attr(feature = "cli", derive(Subcommand))]
 pub(crate) enum FsCmd {
     /// Inject a local file into a FAT16/FAT32, exFAT, or Ext2/3/4 volume (dry-run by default).
     Put(PutArgs),
@@ -68,51 +69,54 @@ pub(crate) enum FsCmd {
     Rm(PathArgs),
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct CommonFsArgs {
     /// Unmounted raw disk, partition, or raw `.img` file (virtual disk containers are refused).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// Copy --source strictly read-only to a brand-new image file and apply the change to the copy.
-    #[arg(long, value_name = "NEW_FILE")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
     pub out_image: Option<PathBuf>,
     /// Compute the exact allocation plan without writing any bytes (default).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Human mode only: authorize writing directly to --source. Requires --i-understand-this-erases.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub allow_write: bool,
     /// Human mode only: exact spelling of --source confirming the in-place write.
-    #[arg(long, value_name = "EXACT_SOURCE", hide_short_help = true)]
+    #[cfg_attr(
+        feature = "cli",
+        arg(long, value_name = "EXACT_SOURCE", hide_short_help = true)
+    )]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct PutArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub common: CommonFsArgs,
     /// Local source file to copy into the filesystem image.
-    #[arg(long = "file")]
+    #[cfg_attr(feature = "cli", arg(long = "file"))]
     pub file: PathBuf,
     /// Target path inside the filesystem (e.g. /dir/report.txt).
-    #[arg(long = "dest", alias = "path")]
+    #[cfg_attr(feature = "cli", arg(long = "dest", alias = "path"))]
     pub dest: String,
     /// Replace an existing regular file at --dest, freeing its old clusters/blocks.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub overwrite: bool,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct PathArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub common: CommonFsArgs,
     /// Target path inside the filesystem (e.g. /dir/sub or /dir/old.txt).
-    #[arg(long = "path", alias = "dest")]
+    #[cfg_attr(feature = "cli", arg(long = "path", alias = "dest"))]
     pub path: String,
 }
 

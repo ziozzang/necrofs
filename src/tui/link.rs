@@ -271,7 +271,6 @@ pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
             warnings.push("BAD_RANGES".into());
         }
         return Ok(Opened {
-            size: reader.size(),
             block_size,
             warnings,
         });
@@ -283,7 +282,6 @@ pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
             warnings.push("BAD_RANGES".into());
         }
         return Ok(Opened {
-            size: reader.size(),
             block_size,
             warnings,
         });
@@ -397,7 +395,8 @@ pub(super) fn scan(
             return Ok(Scanned {
                 rows,
                 warnings,
-                partial: false,
+                trace: Trace::default(),
+                resumed: false,
                 limits: Vec::new(),
             });
         }
@@ -408,7 +407,8 @@ pub(super) fn scan(
             return Ok(Scanned {
                 rows,
                 warnings,
-                partial: false,
+                trace: Trace::default(),
+                resumed: false,
                 limits: Vec::new(),
             });
         }
@@ -503,7 +503,8 @@ pub(super) fn scan(
             return Ok(Scanned {
                 rows,
                 warnings,
-                partial: true,
+                trace: Trace::default(),
+                resumed: false,
                 limits: Vec::new(),
             });
         }
@@ -511,8 +512,9 @@ pub(super) fn scan(
         return Ok(Scanned {
             rows: full.view.rows,
             warnings: full.view.warnings,
-            partial: full.view.partial,
-            limits: full.view.limits,
+            trace: Trace::default(),
+            resumed: false,
+            limits: Vec::new(),
         });
     }
     if crate::fs_btrfs::app::is_btrfs(&reader) {
@@ -522,7 +524,8 @@ pub(super) fn scan(
             return Ok(Scanned {
                 rows,
                 warnings,
-                partial: true,
+                trace: Trace::default(),
+                resumed: false,
                 limits: Vec::new(),
             });
         }
@@ -530,8 +533,9 @@ pub(super) fn scan(
         return Ok(Scanned {
             rows: full.view.rows,
             warnings: full.view.warnings,
-            partial: full.view.partial,
-            limits: full.view.limits,
+            trace: Trace::default(),
+            resumed: false,
+            limits: Vec::new(),
         });
     }
     if crate::fs_f2fs::app::is_f2fs(&reader) {

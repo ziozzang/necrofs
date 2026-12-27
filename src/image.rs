@@ -10,6 +10,8 @@
 //! `--i-understand-this-erases` to write, unconditionally refuses `--agent` mode (exit 22),
 //! and verifies written bytes with a read-back SHA-256 by default.
 
+pub use crate::api::image::{ImageOptions, ImageReport, create_image, create_raw_image};
+
 use crate::{
     agent::Output,
     disk::{
@@ -23,6 +25,7 @@ use crate::{
         reader::{BadRange, BlockReader},
     },
 };
+#[cfg(feature = "cli")]
 use clap::{Args, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -39,13 +42,13 @@ const SAMPLE_HEAD: u64 = 1024 * 1024;
 const SAMPLE_TAIL: u64 = 64 * 1024;
 const MAX_SIDECAR_BYTES: u64 = 16 * 1024 * 1024;
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct ImageArgs {
-    #[command(subcommand)]
+    #[cfg_attr(feature = "cli", command(subcommand))]
     pub command: ImageCmd,
 }
 
-#[derive(Subcommand)]
+#[cfg_attr(feature = "cli", derive(Subcommand))]
 pub(crate) enum ImageCmd {
     /// Copy a whole disk, partition, or container image read-only into raw, E01 (EWF v1), or AFF4 v1.0 format with SHA-256 metadata.
     Create(CreateArgs),
@@ -53,7 +56,8 @@ pub(crate) enum ImageCmd {
     Write(WriteArgs),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ImageFormat {
     #[default]
@@ -72,7 +76,8 @@ impl ImageFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 pub(crate) enum CompressionChoice {
     Stored,
     #[default]
@@ -92,55 +97,56 @@ impl CompressionChoice {
     }
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct CreateArgs {
     /// Source disk, partition, raw image, or supported container image. Opened read-only.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// Output image format: raw (default), e01 (EWF v1), or aff4 (AFF4 v1.0 ZIP64).
-    #[arg(long, value_enum, default_value_t = ImageFormat::Raw)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t = ImageFormat::Raw))]
     pub format: ImageFormat,
     /// Destination path for the new image file (sidecar metadata written to <OUT>.json).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub out: PathBuf,
     /// Path for the bad-sector / checkpoint progress JSON map (defaults to <OUT>.map.json; raw only).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub map: Option<PathBuf>,
     /// Resume an interrupted raw copy from its checkpoint map after verifying source identity.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub resume: bool,
     /// Real-time streaming compression applied to --format raw: none, zst, or gzip.
-    #[arg(long, value_enum, default_value = "none")]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value = "none"))]
     pub compress: CompressArg,
     /// Split raw output into <OUT>.part001... or E01 output into .E01/.E02... of at most BYTES (accepts KiB, MiB, GiB, TiB).
-    #[arg(long, alias = "segment-size", value_parser = parse_split_bytes, value_name = "BYTES")]
+    #[cfg_attr(feature = "cli", arg(long, alias = "segment-size", value_parser = parse_split_bytes, value_name = "BYTES"))]
     pub split: Option<u64>,
     /// Optional case number embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub case_number: Option<String>,
     /// Optional evidence number embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub evidence_number: Option<String>,
     /// Optional examiner name embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub examiner: Option<String>,
     /// Optional acquisition description embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub description: Option<String>,
     /// Chunk compression codec for --format aff4 (default: deflate).
-    #[arg(long, value_enum)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum))]
     pub compression: Option<CompressionChoice>,
     /// Smart imaging: skip unallocated free space on clean Ext2/3/4, FAT12/16/32, exFAT, NTFS, and HFS+/HFSX volumes (zero-filled in stream / sparse on plain raw output).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub used_only: bool,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum CompressArg {
     #[default]
@@ -190,12 +196,13 @@ fn parse_split_bytes(value: &str) -> std::result::Result<u64, String> {
     Err("invalid split size".into())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Scope {
-    #[value(name = "whole_disk")]
+    #[cfg_attr(feature = "cli", value(name = "whole_disk"))]
     WholeDisk,
-    #[value(name = "partition")]
+    #[cfg_attr(feature = "cli", value(name = "partition"))]
     Partition,
 }
 
@@ -208,34 +215,34 @@ impl Scope {
     }
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct WriteArgs {
     /// Raw .img or supported container image (.vhd/.vhdx/.qcow2/.vmdk/.vdi/.dmg/.E01/.aff4) to restore.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
     /// Unmounted destination block device or pre-sized regular file.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub target: PathBuf,
     /// Explicit destination scope (whole_disk or partition). Auto-detected when omitted.
-    #[arg(long, value_enum)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum))]
     pub target_scope: Option<Scope>,
     /// Allow writing even when the image scope and target scope disagree.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub allow_scope_mismatch: bool,
     /// Print plan, scopes, sizes, and source SHA-256 without writing any bytes (default without write flags).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Authorize writing bytes to --target (must be combined with --i-understand-this-erases).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub allow_write: bool,
     /// Confirm that existing contents on --target will be erased (must be combined with --allow-write).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub i_understand_this_erases: bool,
     /// Skip post-write read-back SHA-256 verification.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub no_verify: bool,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 

@@ -46,7 +46,7 @@ pub(crate) struct AtaIdentify {
 
 /// One decoded ATA SMART attribute slot (joined with optional threshold data).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct AtaAttribute {
+pub struct AtaAttribute {
     pub id: u8,
     pub id_hex: String,
     pub name: String,
@@ -66,7 +66,7 @@ pub(crate) struct AtaAttribute {
 
 /// Combined ATA SMART Data + optional Thresholds report.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct AtaSmartReport {
+pub struct AtaSmartReport {
     pub data_revision: u16,
     pub data_checksum_ok: bool,
     pub thresholds_revision: Option<u16>,

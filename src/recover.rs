@@ -1221,12 +1221,22 @@ pub(crate) fn export_files(
     }
     if crate::fs_xfs::app::is_xfs(&reader) {
         return crate::fs_xfs::app::export(
-            opts, picked, progress, (source, reader), destination,
+            opts,
+            picked,
+            progress,
+            planned,
+            (source, reader),
+            destination,
         );
     }
     if crate::fs_btrfs::app::is_btrfs(&reader) {
         return crate::fs_btrfs::app::export(
-            opts, picked, progress, (source, reader), destination,
+            opts,
+            picked,
+            progress,
+            planned,
+            (source, reader),
+            destination,
         );
     }
     if crate::fs_f2fs::app::is_f2fs(&reader) {

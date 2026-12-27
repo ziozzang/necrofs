@@ -1,5 +1,37 @@
 # Changes
 
+## 0.8.0
+
+Expands read-only filesystem coverage to **8 filesystem families** (adding **XFS v4/v5 CRC32C**, **Btrfs**, and **F2FS**), refactors `necrofs` into an embeddable **public Rust library crate** (`src/lib.rs` + `src/api.rs` with Cargo feature flags `cli`, `tui`, `update`), adds strictly read-only **S.M.A.R.T. health & hardware identity inspection** (`necrofs smart` / `devices --smart`), and introduces Norton Ghost-style **smart used-blocks-only imaging and direct disk cloning** (`image create --used-only` and `necrofs clone`). Zero new external crates added.
+
+### New
+
+- **Linux XFS (v4 and v5 CRC32C, read-only)**:
+  - Parses superblocks, allocation-group headers (`XAGF`/`XAGI`), short-form B+trees (`ABTB`/`ABTC`/`IABT`/`FIBT`), v2/v3 inodes, local/extent/BMAP forks, v2/v3 directories, xattrs, and circular logs (`0xFEEDBABA`) with BE CRC32C validation.
+  - Supports `devices --source`, `inspect --live-tree`, `journal`, `timeline`, `scan`/`filter`/`dump` (including targeted `--only`), TUI browsing, and read-only `necrofs check` (`--repair` honestly refused with `XFS_REPAIR_UNSUPPORTED`).
+- **Btrfs (single-device, read-only)**:
+  - Reads superblock mirrors (64 KiB, 64 MiB, 256 GiB), CoW B-trees, chunk/stripe mappings, subvolumes/snapshots, orphan leaf scanning, and inline/zlib/LZO/zstd extents across CLI, TUI, and read-only `necrofs check` (`--repair` refused with `BTRFS_REPAIR_UNSUPPORTED`).
+  - Honestly warns on backup superblocks (`BTRFS_BACKUP_SUPERBLOCK`), unsupported checksums (`BTRFS_CSUM_UNSUPPORTED`), missing devices (`BTRFS_MISSING_DEVICE`), RAID5/6/10 (`BTRFS_RAID_UNSUPPORTED`), and orphan scan caps (`BTRFS_ORPHAN_SCAN_LIMIT`).
+- **F2FS (read-only)**:
+  - Decodes primary/backup superblocks, dual checkpoints (`CP_UMOUNT_FLAG`, `CP_ERROR_FLAG`, `CP_FSCK_FLAG`), NAT/SIT bitmaps, node/inline/direct/indirect layouts, and orphan node scanning across CLI, TUI, targeted `--only`, and read-only `necrofs check` (`--repair` refused with `F2FS_REPAIR_UNSUPPORTED`).
+  - Emits honest warnings for dirty checkpoints (`F2FS_VOLUME_DIRTY`), error/fsck flags (`F2FS_CP_ERROR_FLAG`, `F2FS_CP_FSCK_NEEDED`), `fscrypt` files (`F2FS_ENCRYPTED`), and scan caps (`F2FS_ORPHAN_SCAN_LIMIT`, `F2FS_WALK_LIMIT`).
+- **Public Rust library crate & Cargo feature flags (`src/lib.rs`, `src/api.rs`)**:
+  - Splits `necrofs` into a clean library + thin `src/main.rs` binary crate with `default = ["cli", "tui", "update"]`, optional `clap` (`cli`), optional `crossterm` + `unicode-width` (`tui`), optional `ureq` (`update`), and `[[bin]] name = "necrofs" required-features = ["cli"]`.
+  - Exposes SemVer-friendly public APIs: `Error`, `Result`, `BlockReader`, `disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, and `image` — without leaking `clap` or TUI internals.
+  - Verified with `--no-default-features --lib` (check + clippy `-D warnings`), rustdoc examples (`cargo test --locked --doc`), and external-style integration test `tests/lib_api.rs`.
+- **Read-only S.M.A.R.T. health & hardware identity (`necrofs smart`, `devices --smart`)**:
+  - Pure-Rust NVMe Identify/Log Page `0x02` and ATA IDENTIFY/SMART Data+Thresholds decoding (SAT-4 pass-through on Linux, read-only OS storage queries on Windows, honest fallback on macOS) without calling `smartctl`.
+  - Flags failing drives as `CRITICAL_IMAGING_RECOMMENDED` advising immediate imaging before scanning; reports `NOT_A_PHYSICAL_DISK` for regular image files and warns on `PERMISSION_DENIED`, `SMART_UNSUPPORTED_BY_BRIDGE`, and `SMART_CHECKSUM_BAD`.
+- **Smart used-blocks-only imaging & direct disk cloning (`image create --used-only`, `necrofs clone`)**:
+  - Norton Ghost-style sparse imaging skips unallocated free blocks on clean Ext2/3/4, FAT12/16/32, exFAT, NTFS, and HFS+/HFSX volumes (honestly falling back to full copy with `BITMAP_UNAVAILABLE_FULL_COPY` otherwise).
+  - `necrofs clone` clones disks, partitions, raw images, or supported containers directly onto an unmounted raw target with `--smart`, Backup GPT relocation, `--auto-expand`, safe staged `--auto-shrink` (never modifying `--source`), `--new-uuids`, and read-back verification (`--no-verify` skips).
+  - Defaults to `--dry-run`; requires BOTH `--allow-write` and `--i-understand-this-erases <EXACT_TARGET>`; refuses mounted/system/source-overlapping/undersized/container targets and unconditionally refuses `--agent` (`HUMAN_REQUIRED`, exit 22). Writes strictly to disk without notifying the OS kernel. Also preserves the `EXT4_BG_BLOCK_UNINIT` partial-final-group fix in `src/part_resize/ext.rs`.
+
+### Known limits
+
+- XFS, Btrfs, F2FS, S.M.A.R.T., `image create --used-only`, and `clone` have been tested on synthetic images/dumps and disposable copies of committed Ext4 fixtures — not yet on physical NVMe/SATA/USB drives or images formatted by `mkfs.xfs`, `mkfs.btrfs`, `mkfs.f2fs`, Windows, or macOS.
+- XFS, Btrfs, and F2FS are strictly read-only (`XFS_REPAIR_UNSUPPORTED`, `BTRFS_REPAIR_UNSUPPORTED`, `F2FS_REPAIR_UNSUPPORTED`). Single-device Btrfs cannot reconstruct missing devices or RAID5/6/10; F2FS cannot decrypt `fscrypt` files.
+
 ## 0.7.0
 
 Adds a built-in cross-platform integrity checker and safe offline repair (`necrofs check`), mount-free file copy/mkdir/rm (`necrofs fs` and TUI `P`), pro forensics (single-pass multi-hash, hashsets, MACB + `atime` filters, timestomp/entropy/MIME anomaly checks, streaming `--grep`, Sleuth Kit bodyfiles, `.tar.zst`/`.tar.gz`/`.tar` archive export, streaming `zst`/`gzip` + split imaging), pure-Rust **E01 / EWF v1** and **AFF4 v1.0 ZIP64** forensic container reading and creation, and a full structural overhaul of `README.md`, `README.ko.md`, and `docs/`.

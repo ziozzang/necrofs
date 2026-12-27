@@ -753,3 +753,33 @@ cargo test --locked --no-fail-fast (1차 실행)                          실행
 ```
 
 하지 않은 것: 실제 USB·블록 장치, Windows·macOS 실행 시험, EnCase·FTK Imager·`aff4imager`·QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실물 이미지 시험.
+
+## v0.8.0 릴리스 통합 및 검증 (XFS, Btrfs, F2FS, Rust 라이브러리 크레이트, S.M.A.R.T., 스마트 복제)
+
+`20A`(XFS v4/v5 CRC32C)·`20B`(단일 장치 Btrfs)·`20C`(F2FS)·`20E`(S.M.A.R.T. 상태 점검·하드웨어 식별)·`20F`(스마트 사용 블록 이미징·직접 복제, `EXT4_BG_BLOCK_UNINIT` 수정 유지) 번들을 합치고, 작업 `20D`(공개 Rust 라이브러리 크레이트 `src/lib.rs` + `src/api.rs` + Cargo 피처 `cli`·`tui`·`update`)를 구현했으며, 버전을 `0.7.0`에서 `0.8.0`으로 올리고 `src/tui/snapshots/*.snap` 7개와 `README.{md,ko.md}`·`CHANGELOG.md`·`docs/{SPEC,ONDISK,DECISIONS,TESTING,PROGRESS}.{md,ko.md}`(`D141`~`D146`)를 갱신했다.
+
+```text
+scripts/third_party_licenses.py (배포 대상 5종 전체):
+  x86_64-unknown-linux-musl     99 components, 92 license texts
+  aarch64-unknown-linux-musl    99 components, 92 license texts
+  aarch64-apple-darwin         101 components, 95 license texts
+  x86_64-apple-darwin          101 components, 95 license texts
+  x86_64-pc-windows-msvc        93 components, 84 license texts
+cargo fmt --check                                                     exit 0
+cargo check --locked --no-default-features --lib                      exit 0
+cargo clippy --locked --no-default-features --lib -- -D warnings      exit 0
+cargo clippy --locked --all-targets -- -D warnings (Linux)            exit 0
+cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets    exit 0
+cargo test --locked --doc                                             5 통과, 실패 0, 건너뜀 0
+cargo test --locked --no-fail-fast                                    실행 묶음 41개: 430 통과, 실패 0, 건너뜀 0
+  신규 통합 시험:
+    tests/xfs.rs                     3 통과, 실패 0
+    tests/btrfs.rs                   2 통과, 실패 0
+    tests/f2fs.rs                    3 통과, 실패 0
+    tests/lib_api.rs                 2 통과, 실패 0
+    tests/smart.rs                   4 통과, 실패 0
+    tests/smart_clone.rs             6 통과, 실패 0
+    Doc-tests necrofs                5 통과, 실패 0
+```
+
+하지 않은 것: 실제 NVMe/SATA/USB 장치, Windows·macOS 실행 시험, `mkfs.xfs`·`mkfs.btrfs`·`mkfs.f2fs`·EnCase·FTK Imager·`aff4imager`·QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실물 이미지 시험.

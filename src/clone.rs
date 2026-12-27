@@ -40,6 +40,7 @@ use crate::{
     part_resize::{self, ResizePlan},
     safety::{access::Access, guard::Source, platform::output, reader::BlockReader},
 };
+#[cfg(feature = "cli")]
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -114,40 +115,40 @@ pub(crate) struct DiskSmartMap {
 }
 
 /// CLI arguments for `necrofs clone`.
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct CloneArgs {
     /// Source disk, partition, raw image, or supported container image. Opened read-only.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
     /// Unmounted destination block device or pre-sized regular file.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub target: PathBuf,
     /// Skip unallocated free blocks/clusters on clean supported filesystems (Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub smart: bool,
     /// When --target is larger than --source, grow the last resizable partition to fill the extra space.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub auto_expand: bool,
     /// When --target is smaller than --source, shrink the last resizable partition via a staging copy if used data fits.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub auto_shrink: bool,
     /// Regenerate GPT Disk GUID and all Partition unique GUIDs on the clone to prevent collisions.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub new_uuids: bool,
     /// Skip post-write read-back verification.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub no_verify: bool,
     /// Compute the partition layout, used/free byte plan, and resize plan without writing any bytes (default without write flags).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Human mode only: authorize writing to --target (must be combined with --i-understand-this-erases <EXACT_TARGET>).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub allow_write: bool,
     /// Human mode only: confirm erasure of --target by repeating its exact path spelling.
-    #[arg(long, value_name = "EXACT_TARGET")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "EXACT_TARGET"))]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
@@ -1866,7 +1867,7 @@ pub(crate) fn run(opts: CloneArgs, output: Output) -> Result<()> {
     let plan_on_source =
         |reader: &mut BlockReader, offset: u64, cur_len: u64, new_len: u64| -> Result<ResizePlan> {
             if container_source.is_none() {
-                part_resize::plan_resize(&src.path, offset, cur_len, new_len)
+                part_resize::plan_resize_internal(&src.path, offset, cur_len, new_len)
             } else {
                 let tmp = stage_partition_to_temp(
                     reader,
@@ -1875,7 +1876,7 @@ pub(crate) fn run(opts: CloneArgs, output: Output) -> Result<()> {
                     cur_len,
                     &staging_dir,
                 )?;
-                part_resize::plan_resize(tmp.path(), 0, cur_len, new_len)
+                part_resize::plan_resize_internal(tmp.path(), 0, cur_len, new_len)
             }
         };
 

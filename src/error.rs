@@ -1,7 +1,8 @@
 use std::{fmt, io};
 
+/// Error returned by `necrofs` operations.
 #[derive(Debug)]
-pub(crate) enum Error {
+pub enum Error {
     Io(io::Error),
     Invalid(String),
     Output(String),
@@ -20,10 +21,12 @@ pub(crate) enum Error {
     SystemDisk(String),
 }
 
-pub(crate) type Result<T> = std::result::Result<T, Error>;
+/// Convenience result alias using [`Error`].
+pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    pub(crate) fn key(&self) -> &'static str {
+    /// Stable machine-readable error key (e.g. `LIVE_SOURCE`, `UNSAFE_OUTPUT`, `INVALID_INPUT`).
+    pub fn key(&self) -> &'static str {
         match self {
             Self::Live(_) => "LIVE_SOURCE",
             Self::SystemDisk(_) => "SYSTEM_DISK",
@@ -37,13 +40,23 @@ impl Error {
             Self::Region(_) => "REGION_REQUIRED",
         }
     }
-    pub(crate) fn code(&self) -> u8 {
+    /// Conventional CLI exit code corresponding to this error.
+    pub fn code(&self) -> u8 {
         match self {
             Self::Output(_) => 20,
             Self::Live(_) | Self::SystemDisk(_) | Self::AgentOverride => 22,
             Self::Usage(_) | Self::Region(_) => 2,
             Self::Gone(_) => 23,
             _ => 1,
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            _ => None,
         }
     }
 }

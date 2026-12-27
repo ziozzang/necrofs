@@ -15,6 +15,8 @@
 //! - Unsafe repairs (cross-linked blocks, dirty journals/NTFS `$LogFile`, broken B-trees, APFS)
 //!   are honestly marked `repairable: false` and refused with explicit recovery guidance.
 
+pub use crate::api::check::{CheckOptions, CheckReport, CheckSeverity, Issue, check_image};
+
 pub(crate) mod apfs;
 pub(crate) mod btrfs;
 pub(crate) mod ext;
@@ -31,6 +33,7 @@ use crate::error::{Error, Result};
 use crate::safety::access::Access;
 use crate::safety::guard::Source;
 use crate::safety::reader::BlockReader;
+#[cfg(feature = "cli")]
 use clap::Args;
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
@@ -48,30 +51,33 @@ pub(crate) const BTRFS_REPAIR_UNSUPPORTED: &str = "BTRFS_REPAIR_UNSUPPORTED: Btr
 pub(crate) const F2FS_REPAIR_UNSUPPORTED: &str = "F2FS_REPAIR_UNSUPPORTED: F2FS uses dual checkpoints, versioned NAT/SIT bitmaps, and segment summaries. Offline repair is not supported; run `necrofs dump` read-only first, then use Linux `fsck.f2fs`.";
 
 /// CLI options for `necrofs check`.
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct CheckArgs {
     /// Disk, partition, raw image, or read-only container image. Opened read-only unless `--repair` is paired with both write flags.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// Enable selective safe offline repair (defaults to --dry-run unless --allow-write + --i-understand-this-erases or --out-image is given).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub repair: bool,
     /// Report planned repairs without writing any bytes (default even with --repair when write flags are omitted).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Keep --source strictly O_RDONLY and write a repaired copy to this new image file.
-    #[arg(long, value_name = "NEW_FILE")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
     pub out_image: Option<PathBuf>,
     /// Human mode only: allow in-place safe repairs on --source. Requires --i-understand-this-erases <EXACT_SOURCE>.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub allow_write: bool,
     /// Human mode only: confirm in-place repair by repeating the exact spelling of --source.
-    #[arg(long, value_name = "SOURCE", hide_short_help = true)]
+    #[cfg_attr(
+        feature = "cli",
+        arg(long, value_name = "SOURCE", hide_short_help = true)
+    )]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
@@ -265,7 +271,7 @@ impl FsCheckOutcome {
 
 /// Complete JSON / human report emitted by `necrofs check`.
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct CheckReport {
+pub(crate) struct InternalCheckReport {
     pub ok: bool,
     pub mode: &'static str,
     pub filesystem: String,
@@ -435,6 +441,10 @@ fn detect_target(reader: &BlockReader, whole_disk: bool) -> TargetKind {
         return TargetKind::Btrfs;
     }
     TargetKind::Unknown
+}
+
+pub(crate) fn check_reader(reader: &mut BlockReader, whole_disk: bool) -> FsCheckOutcome {
+    run_check(reader, whole_disk)
 }
 
 fn run_check(reader: &mut BlockReader, whole_disk: bool) -> FsCheckOutcome {
@@ -810,7 +820,7 @@ pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
         };
 
     let recommendation = build_recommendation(&outcome, mode, applied, post_check_ok);
-    let report = CheckReport {
+    let report = InternalCheckReport {
         ok: final_ok,
         mode: mode.as_str(),
         filesystem: outcome.filesystem,

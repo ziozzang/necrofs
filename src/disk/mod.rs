@@ -19,14 +19,17 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+pub use crate::api::disk::{
+    DiskSummary, FilesystemKind, PartitionTableKind, RegionInfo, probe_disk, probe_reader,
+};
 use crate::{
     error::{Error, Result},
     safety::reader::BlockReader,
 };
-pub use select::Selection;
+pub(crate) use select::Selection;
 
 /// Bounded positional reads from an already opened, read-only source.
-pub trait ReadAt {
+pub(crate) trait ReadAt {
     /// Total readable bytes.
     fn size(&self) -> u64;
     /// Fill `out` from `offset`, or fail without partial results.
@@ -44,7 +47,7 @@ impl ReadAt for BlockReader {
 
 /// What the first bytes of a region say it contains. Never taken from the operating system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FsKind {
+pub(crate) enum FsKind {
     Ext2,
     Ext3,
     Ext4,
@@ -111,7 +114,7 @@ impl FsKind {
 
 /// Where a region was learned from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
+pub(crate) enum Origin {
     /// The disk from its first to its last byte.
     Whole,
     /// MBR partition number: 1 to 4 are primary, 5 and up are logical.
@@ -124,7 +127,7 @@ pub enum Origin {
 
 /// A byte range of the disk that can be opened as a recovery source.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Region {
+pub(crate) struct Region {
     pub start: u64,
     pub len: u64,
     pub origin: Origin,
@@ -134,7 +137,7 @@ pub struct Region {
 
 /// The partition table that produced the numbered regions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TableKind {
+pub(crate) enum TableKind {
     None,
     Mbr,
     Gpt,
@@ -153,7 +156,7 @@ impl TableKind {
 
 /// Regions plus what was learned while finding them.
 #[derive(Debug)]
-pub struct Layout {
+pub(crate) struct Layout {
     /// Sector size used to read the table. 512 when there is no table.
     pub sector_size: u32,
     pub table: TableKind,
@@ -176,11 +179,11 @@ impl Layout {
 }
 
 /// Default number of bytes a superblock search may read before it stops and says so.
-pub const QUICK_SEARCH_BYTES: u64 = 64 << 20;
+pub(crate) const QUICK_SEARCH_BYTES: u64 = 64 << 20;
 
 /// Knobs for [`layout`].
 #[derive(Clone, Copy, Debug)]
-pub struct Options {
+pub(crate) struct Options {
     /// Sector size reported by the device, when the caller has one. Images have none.
     pub sector_size: Option<u32>,
     /// Bytes a superblock search may read. `u64::MAX` searches the whole disk.
@@ -252,7 +255,7 @@ impl<R: ReadAt + ?Sized> Ctx<'_, R> {
 /// superblocks. Fails only when the source is empty.
 // The agreed entry point for the screens, which are built in a parallel branch.
 #[allow(dead_code)]
-pub fn regions(reader: &BlockReader) -> Result<Vec<Region>> {
+pub(crate) fn regions(reader: &BlockReader) -> Result<Vec<Region>> {
     Ok(layout(reader, &Options::default(), &mut |_, _| Ok(()))?.regions)
 }
 
@@ -260,7 +263,7 @@ pub fn regions(reader: &BlockReader) -> Result<Vec<Region>> {
 ///
 /// `progress` receives (bytes passed, total bytes) during a superblock search and may
 /// stop it by returning an error. Fails when the source is empty or `progress` fails.
-pub fn layout<R: ReadAt + ?Sized>(
+pub(crate) fn layout<R: ReadAt + ?Sized>(
     r: &R,
     options: &Options,
     progress: &mut impl FnMut(u64, u64) -> Result<()>,
@@ -328,7 +331,8 @@ pub fn layout<R: ReadAt + ?Sized>(
     } else if tabled && whole.fs == FsKind::Btrfs {
         ctx.note(
             "WHOLE_DISK_SIGNATURE a Btrfs superblock sits at 64 KiB on the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
-    } else } else if tabled && whole.fs == FsKind::F2fs {
+        );
+    } else if tabled && whole.fs == FsKind::F2fs {
         ctx.note(
             "WHOLE_DISK_SIGNATURE an F2FS superblock sits at byte 1024 or 5120 of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
         );

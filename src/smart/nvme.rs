@@ -52,7 +52,7 @@ pub(crate) struct NvmeIdentifyNamespace {
 
 /// Decoded flags from the NVMe SMART/Health `critical_warning` byte.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct CriticalWarningFlags {
+pub struct CriticalWarningFlags {
     pub available_spare_below_threshold: bool,
     pub temperature_threshold_exceeded: bool,
     pub nvm_subsystem_reliability_degraded: bool,
@@ -99,7 +99,7 @@ impl CriticalWarningFlags {
 
 /// Parsed fields from NVMe Log Page `0x02` (SMART / Health Information, 512 bytes).
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct NvmeSmartLog {
+pub struct NvmeSmartLog {
     pub critical_warning: u8,
     pub critical_warning_flags: CriticalWarningFlags,
     pub composite_temperature_kelvin: u16,

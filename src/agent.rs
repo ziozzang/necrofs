@@ -260,8 +260,14 @@ pub(crate) fn plan(
         .flatten();
     let ntfs = fat.is_none() && mac.is_none() && crate::fs_ntfs::app::is_ntfs(&reader);
     let xfs = fat.is_none() && mac.is_none() && !ntfs && crate::fs_xfs::app::is_xfs(&reader);
-    let btrfs = fat.is_none() && mac.is_none() && !ntfs && !xfs && crate::fs_btrfs::app::is_btrfs(&reader);
-    let f2fs = fat.is_none() && mac.is_none() && !ntfs && !xfs && !btrfs && crate::fs_f2fs::app::is_f2fs(&reader);
+    let btrfs =
+        fat.is_none() && mac.is_none() && !ntfs && !xfs && crate::fs_btrfs::app::is_btrfs(&reader);
+    let f2fs = fat.is_none()
+        && mac.is_none()
+        && !ntfs
+        && !xfs
+        && !btrfs
+        && crate::fs_f2fs::app::is_f2fs(&reader);
     let fs = match (fat, mac, ntfs, xfs, btrfs, f2fs) {
         (None, None, false, false, false, false) => Some(Superblock::read(&mut reader)?),
         _ => None,

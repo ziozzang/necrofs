@@ -9,14 +9,15 @@ const SECTOR: usize = 512;
 /// Times one unreadable sector is read again before it is recorded.
 const RETRIES: u32 = 2;
 
-#[derive(Debug, Serialize)]
-pub(crate) struct BadRange {
+/// Unreadable sector interval recorded by [`BlockReader`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BadRange {
     pub offset: u64,
     pub length: u64,
 }
 
 /// Reads one byte range of the source. Offsets are relative to the range and never leave it.
-pub(crate) struct BlockReader {
+pub struct BlockReader {
     file: Input,
     container: Option<Box<crate::disk::container::Container>>,
     /// First byte of the selected region within the opened source. Zero for the whole source.
@@ -28,8 +29,44 @@ pub(crate) struct BlockReader {
 }
 
 impl BlockReader {
+    /// Open a disk, partition, raw image, or supported container strictly read-only.
+    pub fn open_path(path: impl AsRef<Path>) -> Result<Self> {
+        crate::disk::Selection::open_all(path.as_ref()).map(|(_, reader)| reader)
+    }
+
+    /// Open a selected partition or byte slice of a disk/image strictly read-only.
+    pub fn open_path_region(
+        path: impl AsRef<Path>,
+        partition: Option<u32>,
+        offset: Option<u64>,
+        length: Option<u64>,
+    ) -> Result<Self> {
+        crate::disk::Selection {
+            partition,
+            offset,
+            length,
+        }
+        .open(path.as_ref())
+        .map(|(_, reader)| reader)
+    }
+
+    /// Readable length in bytes of the current view.
+    pub fn size(&self) -> u64 {
+        self.length
+    }
+
+    /// Fill `out` starting at `offset` relative to the current view without mutating the source.
+    pub fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<()> {
+        self.read_shared(offset, out)
+    }
+
+    /// Unreadable sector ranges recorded during reads.
+    pub fn bad_ranges(&self) -> &[BadRange] {
+        &self.bad_ranges
+    }
+
     /// Report whether unreadable sectors reduce trust in everything that was read.
-    pub(crate) fn impaired(&self) -> bool {
+    pub fn impaired(&self) -> bool {
         !self.bad_ranges.is_empty()
     }
 
@@ -69,12 +106,12 @@ impl BlockReader {
     }
 
     /// Format name when the opened source is a virtual disk container (e.g. `"qcow2-v3"`).
-    pub(crate) fn container_format(&self) -> Option<&'static str> {
+    pub fn container_format(&self) -> Option<&'static str> {
         self.container.as_ref().map(|c| c.format())
     }
 
     /// Non-fatal warnings recorded when parsing a virtual disk container header.
-    pub(crate) fn container_warnings(&self) -> &[String] {
+    pub fn container_warnings(&self) -> &[String] {
         self.container.as_ref().map_or(&[], |c| c.warnings())
     }
 
@@ -84,7 +121,7 @@ impl BlockReader {
     }
 
     /// Logical sector size of the opened source in bytes.
-    pub(crate) fn sector_size(&self) -> u32 {
+    pub fn sector_size(&self) -> u32 {
         self.file.sector_size()
     }
 
@@ -103,7 +140,7 @@ impl BlockReader {
     /// Offsets passed to `read`, and offsets recorded in `bad_ranges`, are then counted
     /// from `start`. Bytes outside the range are never read. Fails when the range is
     /// empty or does not lie inside the source.
-    pub(crate) fn narrow(&mut self, start: u64, len: u64) -> Result<()> {
+    pub fn narrow(&mut self, start: u64, len: u64) -> Result<()> {
         let end = start
             .checked_add(len)
             .ok_or_else(|| Error::Invalid("region end overflows".into()))?;
