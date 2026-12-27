@@ -62,7 +62,9 @@ pub enum FsKind {
     Ntfs,
     /// Linux XFS v4 or v5 filesystem (read by crate::fs_xfs).
     Xfs,
-    /// Recognized, but not readable here (for example "btrfs" or "swap").
+    /// Btrfs with a valid superblock (read by crate::fs_btrfs).
+    Btrfs,
+    /// Recognized, but not readable here (for example "f2fs" or "swap").
     Other(&'static str),
     Unknown,
 }
@@ -81,6 +83,7 @@ impl FsKind {
             Self::Mac(kind) => kind.name(),
             Self::Ntfs => "ntfs",
             Self::Xfs => "xfs",
+            Self::Btrfs => "btrfs",
             Self::Other(name) => name,
             Self::Unknown => "unknown",
         }
@@ -97,6 +100,7 @@ impl FsKind {
                 | Self::Mac(_)
                 | Self::Ntfs
                 | Self::Xfs
+                | Self::Btrfs
         )
     }
 }
@@ -316,6 +320,10 @@ pub fn layout<R: ReadAt + ?Sized>(
     } else if tabled && whole.fs == FsKind::Ntfs {
         ctx.note(
             "WHOLE_DISK_SIGNATURE an NTFS boot sector, or its backup copy, sits on the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
+        );
+    } else if tabled && whole.fs == FsKind::Btrfs {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE a Btrfs superblock sits at 64 KiB on the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
         );
     } else if tabled && matches!(whole.fs, FsKind::Mac(_)) {
         ctx.note(

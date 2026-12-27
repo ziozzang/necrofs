@@ -6,6 +6,7 @@ mod disk;
 mod error;
 mod export;
 mod forensics;
+mod fs_btrfs;
 mod fs_ext;
 mod fs_fat;
 mod fs_mac;

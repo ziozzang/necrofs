@@ -266,6 +266,8 @@ pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
     }
     if crate::fs_xfs::app::is_xfs(&reader) {
         let (block_size, mut warnings) = crate::fs_xfs::app::opened(&source, &mut reader)?;
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        let (block_size, mut warnings) = crate::fs_btrfs::app::opened(&source, &mut reader)?;
         warnings.extend(source.warnings());
         if !reader.bad_ranges.is_empty() {
             warnings.push("BAD_RANGES".into());
@@ -370,6 +372,10 @@ pub(super) fn scan(
             source.access()?;
             let (rows, warnings) =
                 crate::fs_xfs::app::targeted_rows(&source, &mut reader, only, progress)?;
+        if crate::fs_btrfs::app::is_btrfs(&reader) {
+            source.access()?;
+            let (rows, warnings) =
+                crate::fs_btrfs::app::targeted_rows(&source, &mut reader, only, progress)?;
             return Ok(Scanned {
                 rows,
                 warnings,
@@ -454,6 +460,10 @@ pub(super) fn scan(
     if crate::fs_xfs::app::is_xfs(&reader) {
         if depth == Depth::Quick {
             let (rows, warnings) = crate::fs_xfs::app::quick_rows(&source, &mut reader, progress)?;
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        if depth == Depth::Quick {
+            let (rows, warnings) =
+                crate::fs_btrfs::app::quick_rows(&source, &mut reader, progress)?;
             return Ok(Scanned {
                 rows,
                 warnings,
@@ -463,6 +473,7 @@ pub(super) fn scan(
             });
         }
         let full = crate::fs_xfs::app::inventory(&options, false, progress, (source, reader))?;
+        let full = crate::fs_btrfs::app::inventory(&options, false, progress, (source, reader))?;
         return Ok(Scanned {
             rows: full.view.rows,
             warnings: full.view.warnings,
@@ -533,6 +544,13 @@ pub(super) fn stream(
     }
     if crate::fs_xfs::app::is_xfs(&reader) {
         return crate::fs_xfs::app::stream(&mut reader, event, &mut progress.watch(out), progress);
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        return crate::fs_btrfs::app::stream(
+            &mut reader,
+            event,
+            &mut progress.watch(out),
+            progress,
+        );
     }
     let mut e = Evidence::open(source, reader)?;
     let mut recovery = Recovery::for_dump(&mut e.reader, &e.fs, progress)?;

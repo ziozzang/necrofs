@@ -16,6 +16,7 @@
 //!   are honestly marked `repairable: false` and refused with explicit recovery guidance.
 
 pub(crate) mod apfs;
+pub(crate) mod btrfs;
 pub(crate) mod ext;
 pub(crate) mod fat;
 pub(crate) mod hfs;
@@ -42,6 +43,7 @@ pub(crate) const UNSAFE_GUIDANCE: &str =
     "Run `necrofs dump` read-only first, then use native OS `fsck`/`chkdsk`/`diskutil`.";
 pub(crate) const APFS_REPAIR_UNSUPPORTED: &str = "APFS_REPAIR_UNSUPPORTED: APFS uses copy-on-write checkpoints and chained Fletcher-64 checksums. Offline repair is not supported; run `necrofs dump` read-only first, then use macOS `diskutil verifyVolume` or `fsck_apfs`.";
 pub(crate) const XFS_REPAIR_UNSUPPORTED: &str = "XFS_REPAIR_UNSUPPORTED: XFS uses allocation-group B+trees, circular journaling, and v5 CRC32C metadata checksums. Offline repair is not supported; run `necrofs dump` read-only first, then use Linux `xfs_repair`.";
+pub(crate) const BTRFS_REPAIR_UNSUPPORTED: &str = "BTRFS_REPAIR_UNSUPPORTED: Btrfs uses copy-on-write B-trees with chained checksums across superblocks, chunks, and subvolumes. Offline repair is not supported; run `necrofs dump` read-only first, then use `btrfs check`.";
 
 /// CLI options for `necrofs check`.
 #[derive(Args)]
@@ -293,6 +295,7 @@ enum TargetKind {
     Hfs,
     Apfs,
     Xfs,
+    Btrfs,
     Unknown,
 }
 
@@ -399,6 +402,8 @@ fn detect_target(reader: &BlockReader, whole_disk: bool) -> TargetKind {
     }
     if crate::fs_xfs::probe(&head).is_some() {
         return TargetKind::Xfs;
+    if crate::fs_btrfs::app::has_primary_magic(reader) {
+        return TargetKind::Btrfs;
     }
     // Check partition table when inspecting a whole disk without --partition/--offset.
     if whole_disk && part::has_partition_table(reader) {
@@ -419,6 +424,9 @@ fn detect_target(reader: &BlockReader, whole_disk: bool) -> TargetKind {
     if has_hfs_alternate(reader) {
         return TargetKind::Hfs;
     }
+    if crate::fs_btrfs::app::is_btrfs(reader) {
+        return TargetKind::Btrfs;
+    }
     TargetKind::Unknown
 }
 
@@ -431,6 +439,7 @@ fn run_check(reader: &mut BlockReader, whole_disk: bool) -> FsCheckOutcome {
         TargetKind::Hfs => hfs::check(reader),
         TargetKind::Apfs => apfs::check(reader),
         TargetKind::Xfs => xfs::check(reader),
+        TargetKind::Btrfs => btrfs::check(reader),
         TargetKind::Unknown => FsCheckOutcome {
             filesystem: "unknown".into(),
             repair_supported: false,
@@ -606,6 +615,8 @@ fn build_recommendation(
     }
     if !outcome.repair_supported && outcome.filesystem == "xfs" {
         return "XFS is inspected read-only only. Run `necrofs dump` read-only first, then use Linux `xfs_repair`.".into();
+    if !outcome.repair_supported && outcome.filesystem == "btrfs" {
+        return "Btrfs is inspected read-only only. Run `necrofs dump` read-only first, then use `btrfs check`.".into();
     }
     if post_ok == Some(true) {
         return "Repairs applied and verified clean on disk only (OS kernel was not notified)."
@@ -692,6 +703,8 @@ pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
     }
     if opts.repair && outcome.filesystem == "xfs" {
         return Err(Error::Output(XFS_REPAIR_UNSUPPORTED.into()));
+    if opts.repair && outcome.filesystem == "btrfs" {
+        return Err(Error::Output(BTRFS_REPAIR_UNSUPPORTED.into()));
     }
 
     warnings.extend(outcome.warnings.iter().cloned());

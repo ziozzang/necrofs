@@ -226,6 +226,8 @@ pub(super) fn describe(
         directory_entry(&mut r, e, l);
     } else if e.evidence.engine == Engine::Mft {
         ntfs_entry(&mut r, e, l);
+    } else if e.evidence.details.iter().any(|d| d.starts_with("Btrfs")) {
+        btrfs_entry(&mut r, e, l);
     } else if matches!(
         e.evidence.engine,
         Engine::Snapshot | Engine::Checkpoint | Engine::Orphan | Engine::Journal
@@ -411,6 +413,38 @@ fn mac_entry(r: &mut Report, e: &crate::fs_ext::history::Event, l: Lang) {
         for path in e.evidence.reused_by.iter().take(MOST) {
             r.add(Tone::Bad, &format!("  {}", text::name(path)));
         }
+    }
+    for detail in e.evidence.details.iter().take(MOST) {
+        r.add(Tone::Plain, &text::show(detail.as_bytes()));
+    }
+}
+
+/// Btrfs: explain snapshot, live subvolume, or orphan CoW leaf evidence honestly.
+fn btrfs_entry(r: &mut Report, e: &crate::fs_ext::history::Event, l: Lang) {
+    r.heading(l.t("■ How the file was found"));
+    let (tone, summary) = match e.evidence.confidence.as_str() {
+        "SNAPSHOT" => (
+            Tone::Good,
+            l.t("Recovered from a Btrfs snapshot (highest confidence)."),
+        ),
+        "MAPPED_ORPHAN" => (
+            Tone::Bad,
+            l.t("Recovered from an unreferenced older-generation Btrfs leaf node (medium confidence)."),
+        ),
+        _ => (Tone::Plain, l.t("estimated from traces")),
+    };
+    r.add(tone, summary);
+    for flag in &e.evidence.flags {
+        let text = match flag.as_str() {
+            "BTRFS_COMPRESS_ZLIB" | "BTRFS_COMPRESS_ZSTD" | "BTRFS_COMPRESS_LZO" => {
+                l.t("transparently compressed (Btrfs)")
+            }
+            "CLONED_EXTENT" => l.t("blocks shared with a live file or clone"),
+            "BTRFS_DECODE_FAILED" => l.t("decompression failed"),
+            "LOW_CONFIDENCE" | "SNAPSHOT_VERIFIED" => continue,
+            other => other,
+        };
+        r.add(Tone::Plain, &format!("· {}", text::show(text.as_bytes())));
     }
     for detail in e.evidence.details.iter().take(MOST) {
         r.add(Tone::Plain, &text::show(detail.as_bytes()));

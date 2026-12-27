@@ -72,7 +72,7 @@ fn describe(region: &Region) -> String {
 
 fn not_readable(what: &str, fs: FsKind) -> Error {
     Error::Region(format!(
-        "{what} holds {} content, which necrofs cannot read yet. Only Ext2, Ext3, Ext4, FAT/exFAT, HFS+/APFS and NTFS filesystems can be recovered.",
+        "{what} holds {} content, which necrofs cannot read yet. Only Ext2, Ext3, Ext4, FAT/exFAT, HFS+/APFS, NTFS and Btrfs filesystems can be recovered.",
         fs.name()
     ))
 }

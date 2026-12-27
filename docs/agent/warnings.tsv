@@ -109,3 +109,9 @@ FS_WRITE_UNSUPPORTED	Mount-free writes are not supported for this filesystem for
 EWF_V2_UNSUPPORTED	The source uses the EWF v2 (.Ex01) signature, which necrofs does not currently support.
 AFF4_ENCRYPTED	The AFF4 container uses ZIP encryption or encrypted RDF metadata and cannot be read without decryption support.
 EWF_SECTION_SKIPPED	An auxiliary non-data EWF v1 section (such as error2, session, or ltree) was skipped while opening the container.
+BTRFS_REPAIR_UNSUPPORTED	Btrfs uses copy-on-write B-trees with chained checksums across superblocks, chunks, and subvolumes; offline repair is honestly refused. Run necrofs dump read-only first, then use btrfs check.
+BTRFS_BACKUP_SUPERBLOCK	The primary Btrfs superblock at 64 KiB was missing, damaged, or older than a mirror; a mirror copy at 64 MiB or 256 GiB was used.
+BTRFS_CSUM_UNSUPPORTED	The Btrfs volume uses a checksum algorithm not verified in this version (such as BLAKE2b). Nodes are inspected structurally without checksum verification.
+BTRFS_MISSING_DEVICE	The Btrfs volume or chunk references a device ID absent from the opened single-device image; stripes on missing devices cannot be read.
+BTRFS_RAID_UNSUPPORTED	The Btrfs volume or chunk uses RAID5, RAID6, or RAID10 parity/striping that cannot be reconstructed on a single-device read-only image.
+BTRFS_ORPHAN_SCAN_LIMIT	The orphan CoW leaf scan stopped at its safety cap; older unreferenced leaf nodes beyond the cap were not scanned.

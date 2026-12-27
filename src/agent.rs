@@ -256,8 +256,9 @@ pub(crate) fn plan(
         .flatten();
     let ntfs = fat.is_none() && mac.is_none() && crate::fs_ntfs::app::is_ntfs(&reader);
     let xfs = fat.is_none() && mac.is_none() && !ntfs && crate::fs_xfs::app::is_xfs(&reader);
-    let fs = match (fat, mac, ntfs, xfs) {
-        (None, None, false, false) => Some(Superblock::read(&mut reader)?),
+    let btrfs = fat.is_none() && mac.is_none() && !ntfs && !xfs && crate::fs_btrfs::app::is_btrfs(&reader);
+    let fs = match (fat, mac, ntfs, xfs, btrfs) {
+        (None, None, false, false, false) => Some(Superblock::read(&mut reader)?),
         _ => None,
     };
     let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
@@ -290,7 +291,7 @@ pub(crate) fn plan(
     };
     let attached = src.warnings();
     let mut warnings = fs.as_ref().map(|f| f.warnings()).unwrap_or_default();
-    if fat.is_some() || mac == Some(crate::fs_mac::MacKind::Apfs) {
+    if fat.is_some() || mac == Some(crate::fs_mac::MacKind::Apfs) || btrfs {
         warnings.push("NO_JOURNAL");
     } else if ntfs {
         warnings.push("NTFS_EVIDENCE");
@@ -708,6 +709,12 @@ mod tests {
             "part",
             "check",
             "APFS_REPAIR_UNSUPPORTED",
+            "BTRFS_REPAIR_UNSUPPORTED",
+            "BTRFS_BACKUP_SUPERBLOCK",
+            "BTRFS_CSUM_UNSUPPORTED",
+            "BTRFS_MISSING_DEVICE",
+            "BTRFS_RAID_UNSUPPORTED",
+            "BTRFS_ORPHAN_SCAN_LIMIT",
             "fs",
             "FS_WRITE_UNSUPPORTED",
             "DIRTY_FILESYSTEM",

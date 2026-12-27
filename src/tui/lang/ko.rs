@@ -213,6 +213,18 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Scan APFS checkpoints", "APFS 기록 시점 살피기"),
     ("Scan leftover APFS nodes", "남은 APFS 마디 살피기"),
     ("Check APFS candidates", "APFS 후보 확인"),
+    ("Read Btrfs subvolumes", "Btrfs 서브볼륨 읽기"),
+    ("Scan orphan Btrfs leaves", "남은 Btrfs 리프 살피기"),
+    ("Check Btrfs candidates", "Btrfs 후보 확인"),
+    (
+        "Recovered from a Btrfs snapshot (highest confidence).",
+        "Btrfs 스냅샷에서 꺼낸 파일입니다(가장 높은 등급).",
+    ),
+    (
+        "Recovered from an unreferenced older-generation Btrfs leaf node (medium confidence).",
+        "참조되지 않은 이전 세대 Btrfs 리프 마디에서 찾은 파일입니다(중간 등급).",
+    ),
+    ("transparently compressed (Btrfs)", "투명 압축 파일(Btrfs)"),
     (
         "Recovered from an immutable APFS snapshot (highest confidence).",
         "바뀌지 않는 APFS 스냅샷에서 꺼낸 파일입니다(가장 높은 등급).",

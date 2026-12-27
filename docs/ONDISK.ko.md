@@ -2,7 +2,7 @@
 
 necrofs가 읽거나 쓰는 모든 파일시스템, 컨테이너, 파티션 테이블의 공개 규격 및 고정 이미지 확인 오프셋 목록이다. [English](ONDISK.md)
 
-- [Ext2/3/4·JBD2](#2단계-확인-근거) · [XFS (v4·v5 CRC32C)](#xfs-v4-및-v5-crc32c) · [파티션 표·표지](#파티션-표와-컨테이너-표지) · [FAT12/16/32·exFAT](#fat12-fat16-fat32-exfat) · [HFS+·HFSX](#hfs와-hfsx-apple-tn1150) · [APFS](#apfs-apple-file-system-reference) · [NTFS](#ntfs) · [가상·포렌식 컨테이너(E01·AFF4 포함)](#가상-디스크-컨테이너) · [파티션 편집(`.nfpart`)](#파티션-테이블-편집-srcpart)
+- [Ext2/3/4·JBD2](#2단계-확인-근거) · [XFS (v4·v5 CRC32C)](#xfs-v4-및-v5-crc32c) · [파티션 표·표지](#파티션-표와-컨테이너-표지) · [FAT12/16/32·exFAT](#fat12-fat16-fat32-exfat) · [HFS+·HFSX](#hfs와-hfsx-apple-tn1150) · [APFS](#apfs-apple-file-system-reference) · [NTFS](#ntfs) · [Btrfs](#btrfs) · [가상·포렌식 컨테이너(E01·AFF4 포함)](#가상-디스크-컨테이너) · [파티션 편집(`.nfpart`)](#파티션-테이블-편집-srcpart)
 
 ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이트다. JBD2는 빅엔디언이다.
 
@@ -171,3 +171,16 @@ GPT 배치는 UEFI 명세 §5.3("GUID Partition Table (GPT) Disk Layout")을, MB
 | 디렉터리 v2/v3 | 단형(`count`, `i8count`, `parent`, 항목). 데이터/단일 블록: `XD2B`/`XDB3`(단일 블록: 끝 `(count, stale)` + 리프 해시 배열), `XD2D`/`XDD3`(다중 블록 데이터). v2 헤더 16 B, v3 헤더 64 B(`crc` 0x04/u32, `owner` 0x28/u64). 보조 블록: `XD2L`/`XDL3`, `XD2N`/`XDN3`, `XD2F`/`XDF3`, `0xFEBE`/`0x3EBE` | *XFS Algorithms & Data Structures* — Directories |
 | 확장 속성(xattr) | 단형(`totsize` u16, `count` u8, 항목); 리프 블록(`0xFBEE`/`0x3BEE`, v3 `xfs_da3_blkinfo` CRC 0x0C, 80 B 헤더) | *XFS Algorithms & Data Structures* — Extended Attributes |
 | 순환 로그(`0xFEEDBABA`) | `xlog_rec_header_t`: 매직 `0xFEEDBABA` 0x00/u32, `cycle` 0x04/u32, `version` 0x08/u32, `len` 0x0C/u32, `lsn` 0x10/u64, `tail_lsn` 0x18/u64, `h_crc` 0x20/u32(LE CRC32C), `num_logops` 0x28/u32, `cycle_data[32]` 0x2C/128 B, `fmt` 0xAC/u32, `fs_uuid` 0xB0/16 B, `size` 0xC0/u32. op 헤더(12 B): `tid` 0x00/u32, `len` 0x04/u32, `clientid` 0x08/u8, `flags` 0x09/u8. 항목: `XFS_LI_INODE`(`0x123B`), `XFS_LI_BUF`(`0x123C`) | *XFS Algorithms & Data Structures* — Journaling Log |
+
+## Btrfs
+
+모든 정수 필드는 리틀엔디언이다. 아래 오프셋은 공개 Btrfs 온디스크 형식 문서(`https://btrfs.readthedocs.io/en/latest/On-disk-format.html`)와 공개 LZO 스트림 형식 설명(`docs.kernel.org/staging/lzo.html`)에서만 가져왔다. GPL 소스는 읽지 않았고 새 외부 크레이트도 없다. 모든 항목은 `tests/btrfs.rs`에서 만든 합성 Btrfs 이미지로만 확인했으며, 실제 커널 포맷 볼륨과는 아직 대조하지 않았다.
+
+| 구조 | 오프셋과 너비 | 근거 |
+|---|---|---|
+| `btrfs_super_block`(64 KiB·64 MiB·256 GiB, 각 4096 B) | `csum` 0x000/32 B(0x020~0x1000 대상), `fsid` 0x020/16 B, `bytenr` 0x030/u64, `flags` 0x038/u64, 매직 `"_BHRfS_M"` 0x040/8 B, `generation` 0x048/u64, `root` 0x050/u64, `chunk_root` 0x058/u64, `log_root` 0x060/u64, `total_bytes` 0x070/u64, `bytes_used` 0x078/u64, `root_dir_objectid` 0x080/u64, `num_devices` 0x088/u64, `sectorsize` 0x090/u32, `nodesize` 0x094/u32, `stripesize` 0x09C/u32, `sys_chunk_array_size` 0x0A0/u32, `compat_flags` 0x0AC/u64, `compat_ro_flags` 0x0B4/u64, `incompat_flags` 0x0BC/u64, `csum_type` 0x0C4/u16(`0` CRC32C, `1` xxHash64, `2` SHA-256, `3` BLAKE2b 미지원), `root_level` 0x0C6/u8, `chunk_root_level` 0x0C7/u8, `dev_item.devid` 0x0C9/u64, `label` 0x12B/256 B, `sys_chunk_array` 0x32B/2048 B | Btrfs 온디스크 규격 문서 |
+| `btrfs_header`(101 B = `0x65`) | `csum` 0x00/32 B(0x20~nodesize 대상), `fsid` 0x20/16 B, `bytenr` 0x30/u64, `flags` 0x38/u64, `generation` 0x50/u64, `owner` 0x58/u64, `nritems` 0x60/u32, `level` 0x64/u8(`0` 리프, `>0` 내부 노드) | Btrfs 온디스크 규격 문서 |
+| `btrfs_disk_key`(17 B)·`btrfs_item`(25 B)·`btrfs_key_ptr`(33 B) | 키: `objectid` 0x00/u64, `type` 0x08/u8, `offset` 0x09/u64. 리프 `btrfs_item`: 키 + `offset` 0x11/u32(0x65 기준) + `size` 0x15/u32. 내부 `btrfs_key_ptr`: 키 + `blockptr` 0x11/u64 + `generation` 0x19/u64 | Btrfs 온디스크 규격 문서 |
+| `btrfs_chunk`(48 B)·`btrfs_stripe`(32 B) | 키 종류 `228`(`CHUNK_ITEM`). 청크: `length` 0x00/u64, `owner` 0x08/u64, `stripe_len` 0x10/u64, `type` 0x18/u64(SINGLE/DUP/RAID0/RAID1/RAID10/RAID5/RAID6/RAID1C3/RAID1C4), `num_stripes` 0x2C/u16, `sub_stripes` 0x2E/u16. 스트라이프: `devid` 0x00/u64, `offset` 0x08/u64, `dev_uuid` 0x10/16 B | Btrfs 온디스크 규격 문서 |
+| `btrfs_root_item`(v0 239 B / v2 439 B)·`btrfs_root_ref`(18 B + 이름) | 키 종류 `132`(`ROOT_ITEM`), `156`(`ROOT_REF`). 루트 항목: `inode` 0x00/160 B, `generation` 0xA0/u64, `root_dirid` 0xA8/u64, `bytenr` 0xB0/u64, `flags` 0xD0/u64(`1` 읽기 전용), `level` 0xEE/u8, `uuid` 0xF7/16 B, `parent_uuid` 0x107/16 B(0이 아니면 스냅샷). 루트 참조: `dirid` 0x00/u64, `sequence` 0x08/u64, `name_len` 0x10/u16, UTF-8 이름 0x12 | Btrfs 온디스크 규격 문서 |
+| `btrfs_inode_item`(160 B)·`btrfs_dir_item`(30 B + 이름/값)·`btrfs_file_extent_item`(인라인 21 B / 일반 53 B) | 키 종류 `1`(`INODE_ITEM`), `24`(`XATTR_ITEM`), `84`(`DIR_ITEM`), `96`(`DIR_INDEX`), `108`(`EXTENT_DATA`). Inode: `generation` 0x00, `transid` 0x08, `size` 0x10, `nlink` 0x28/u32, `uid` 0x2C/u32, `gid` 0x30/u32, `mode` 0x34/u32, `atime`/`ctime`/`mtime`/`otime` 0x70/0x7C/0x88/0x94(각 12 B: `sec` i64 + `nsec` u32). Extent: `ram_bytes` 0x08/u64, `compression` 0x10/u8(`0` 없음, `1` zlib, `2` LZO, `3` zstd), `type` 0x14/u8(`0` 인라인, `1` 일반, `2` 사전 할당), `disk_bytenr` 0x15/u64, `disk_num_bytes` 0x1D/u64, `offset` 0x25/u64, `num_bytes` 0x2D/u64. LZO 프레이밍: LE32 `total_len` + 섹터 정렬 LE32 `seg_len` + LZO1X 페이로드 | Btrfs 온디스크 규격 문서; 공개 LZO 스트림 형식 |
