@@ -219,6 +219,12 @@ pub mod disk {
     }
 }
 
+/// Progress counters that print nothing: a library call must not write to the caller's
+/// stderr or stdout. The counters still advance, so nothing else changes.
+fn silent_progress() -> Progress {
+    Progress::monitored(std::sync::Arc::new(crate::progress::Monitor::default()))
+}
+
 fn make_selection(
     partition: Option<u32>,
     offset: Option<u64>,
@@ -291,26 +297,66 @@ struct CollectedCandidates {
     partial: bool,
 }
 
-fn collect_candidates(
-    source_path: &Path,
+/// What [`collect_candidates`] reads and how it narrows the rows.
+struct CollectRequest<'a> {
     partition: Option<u32>,
     offset: Option<u64>,
     length: Option<u64>,
-    only: &[String],
+    only: &'a [String],
     quick: bool,
-) -> Result<CollectedCandidates> {
+    /// Keep the full-scan catalog at this path instead of a temporary folder.
+    catalog: Option<&'a Path>,
+    /// Filter expressions in the `necrofs filter --filter` grammar, all of which must match.
+    filters: &'a [String],
+}
+
+/// Parse filter expressions in the CLI `--filter` grammar (for example `kind:deleted`,
+/// `size>=1024`, `ext:pdf,docx`, `mime:image/*`, `path-prefix:/home`).
+///
+/// # Errors
+///
+/// [`Error::Usage`] names the first expression that does not parse.
+fn parse_filters(filters: &[String]) -> Result<Vec<crate::cli::Predicate>> {
+    filters
+        .iter()
+        .map(|f| {
+            f.parse::<crate::cli::Predicate>()
+                .map_err(|e| Error::Usage(format!("invalid filter {f:?}: {e}")))
+        })
+        .collect()
+}
+
+fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<CollectedCandidates> {
+    let CollectRequest {
+        partition,
+        offset,
+        length,
+        only,
+        quick,
+        catalog: keep_catalog,
+        filters,
+    } = *req;
+    let predicates = parse_filters(filters)?;
+    if keep_catalog.is_some() && (quick || !only.is_empty()) {
+        return Err(Error::Usage(
+            "a catalog is written only by a full scan; drop quick and only, or the catalog".into(),
+        ));
+    }
     let region = make_selection(partition, offset, length);
     let (source, mut reader) = region.open(source_path)?;
     source.access()?;
-    let progress = Progress::new(false);
+    let progress = silent_progress();
     let source_size = reader.length;
     let container = reader.container_format().map(str::to_owned);
     let fs_name = detect_fs_name(&reader).to_owned();
     let mut warnings: Vec<String> = reader.container_warnings().to_vec();
     warnings.extend(source.warnings());
     let temp = tempfile::tempdir()?;
-    let catalog = temp.path().join("catalog.sqlite");
-    let opts = build_scan_args(
+    let catalog = match keep_catalog {
+        Some(path) => path.to_path_buf(),
+        None => temp.path().join("catalog.sqlite"),
+    };
+    let mut opts = build_scan_args(
         source_path,
         catalog,
         partition,
@@ -409,6 +455,14 @@ fn collect_candidates(
         (full.view.rows, full.view.warnings, false)
     };
     warnings.extend(extra_warnings);
+    let rows = if predicates.is_empty() {
+        rows
+    } else {
+        opts.predicates = predicates;
+        rows.into_iter()
+            .filter(|c| crate::catalog::selected(&opts, c))
+            .collect()
+    };
     Ok(CollectedCandidates {
         filesystem: fs_name,
         container,
@@ -445,6 +499,15 @@ pub mod scan {
         pub only: Vec<String>,
         pub quick: bool,
         pub max_entries: Option<usize>,
+        /// Keep the persistent SQLite catalog of a full scan at this path (on storage other
+        /// than the source). A later full scan of the same unchanged source reuses it.
+        /// Rejected together with `quick` or `only`, which never write a catalog.
+        pub catalog: Option<PathBuf>,
+        /// Filter expressions in the `necrofs filter --filter` grammar, all of which must
+        /// match: `kind:live|deleted|prev`, `size>=BYTES`, `size<=BYTES`, `ext:pdf,docx`,
+        /// `mime:image/*`, `path-prefix:TEXT`, `deleted>=TIME`, `mtime<TIME`, `status:NAME`,
+        /// `engine:NAME`, `flag:NAME`, `uid:NUMBER`.
+        pub filters: Vec<String>,
     }
 
     impl Default for ScanOptions {
@@ -458,6 +521,8 @@ pub mod scan {
                 only: Vec::new(),
                 quick: false,
                 max_entries: None,
+                catalog: None,
+                filters: Vec::new(),
             }
         }
     }
@@ -534,14 +599,23 @@ pub mod scan {
     }
 
     /// Scan a disk image or partition read-only and return normalized live/deleted entries.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Usage`] for an unparsable filter or a `catalog` combined with `quick`/`only`;
+    /// I/O, safety (live or system source) and format errors from the scan itself.
     pub fn scan_image(path: impl AsRef<Path>, opts: &ScanOptions) -> Result<ScanReport> {
         let collected = collect_candidates(
             path.as_ref(),
-            opts.partition,
-            opts.offset,
-            opts.length,
-            &opts.only,
-            opts.quick,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &opts.only,
+                quick: opts.quick,
+                catalog: opts.catalog.as_deref(),
+                filters: &opts.filters,
+            },
         )?;
         let mut entries: Vec<FileEntry> = collected
             .rows
@@ -575,6 +649,7 @@ pub mod scan {
         let mut targeted = opts.clone();
         targeted.only = only.iter().map(|s| s.as_ref().to_owned()).collect();
         targeted.quick = false;
+        targeted.catalog = None;
         scan_image(path, &targeted)
     }
 }
@@ -597,6 +672,12 @@ pub mod extract {
         pub include_deleted: bool,
         pub preserve_paths: bool,
         pub overwrite: bool,
+        /// Filter expressions in the `necrofs filter --filter` grammar (see
+        /// [`crate::scan::ScanOptions::filters`]), all of which must match.
+        pub filters: Vec<String>,
+        /// Read every written file back from the destination and compare its SHA-256 with
+        /// the bytes streamed from the source and with the scan's content hash when known.
+        pub verify: bool,
     }
 
     impl Default for ExtractOptions {
@@ -610,8 +691,29 @@ pub mod extract {
                 include_deleted: true,
                 preserve_paths: true,
                 overwrite: false,
+                filters: Vec::new(),
+                verify: false,
             }
         }
+    }
+
+    /// One file written by [`extract_files`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct ExtractedFile {
+        /// Path of the file inside the source filesystem.
+        pub path: String,
+        /// Where the file was written (lossy UTF-8 for display).
+        pub output: String,
+        pub bytes: u64,
+        /// Whether the file came from a deleted (or previous-version) record.
+        pub deleted: bool,
+        /// SHA-256 of the bytes streamed from the source into `output`.
+        pub sha256: String,
+        /// Content SHA-256 recorded by the scan, when the scan computed one.
+        pub expected_sha256: Option<String>,
+        /// `Some(true)` when `verify` was requested and the file read back matched;
+        /// `Some(false)` on a mismatch; `None` without `verify`.
+        pub verified: Option<bool>,
     }
 
     /// Summary returned by [`extract_files`].
@@ -622,6 +724,54 @@ pub mod extract {
         pub skipped: usize,
         pub bytes_written: u64,
         pub warnings: Vec<String>,
+        /// Every written file, in extraction order.
+        pub files: Vec<ExtractedFile>,
+        /// Number of files whose read-back verification failed (always 0 without `verify`).
+        pub verify_failures: usize,
+    }
+
+    /// Forwards writes and keeps a running SHA-256 of every byte that was accepted.
+    struct HashingWriter<'a, W: Write> {
+        inner: &'a mut W,
+        hasher: sha2::Sha256,
+    }
+
+    impl<W: Write> Write for HashingWriter<'_, W> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            use sha2::Digest;
+            let n = self.inner.write(buf)?;
+            self.hasher.update(&buf[..n.min(buf.len())]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    fn hex(digest: &[u8]) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(digest.len() * 2);
+        for b in digest {
+            let _ = write!(out, "{b:02x}");
+        }
+        out
+    }
+
+    fn sha256_of_file(path: &Path) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut file = fs::File::open(path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex(&hasher.finalize()))
     }
 
     fn safe_rel_path(raw: &str, preserve_paths: bool) -> PathBuf {
@@ -649,6 +799,12 @@ pub mod extract {
     }
 
     /// Extract matched live/deleted files read-only into `destination` on separate storage.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Output`] when `destination` lies on the source, [`Error::Usage`] for an
+    /// unparsable filter, and I/O, safety and format errors. A file that fails to stream is
+    /// skipped with an `EXTRACT_FAILED` warning; a failed `verify` adds `VERIFY_MISMATCH`.
     pub fn extract_files(
         source_path: impl AsRef<Path>,
         destination: impl AsRef<Path>,
@@ -664,11 +820,15 @@ pub mod extract {
 
         let collected = collect_candidates(
             src_path,
-            opts.partition,
-            opts.offset,
-            opts.length,
-            &opts.only,
-            false,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &opts.only,
+                quick: false,
+                catalog: None,
+                filters: &opts.filters,
+            },
         )?;
         let filesystem = collected.filesystem;
         let mut warnings = collected.warnings;
@@ -681,10 +841,12 @@ pub mod extract {
             })
             .collect();
 
-        let progress = Progress::new(false);
+        let progress = silent_progress();
         let mut extracted = 0usize;
         let mut skipped = 0usize;
         let mut bytes_written = 0u64;
+        let mut files = Vec::new();
+        let mut verify_failures = 0usize;
 
         let is_fat = crate::fs_fat::app::is_fat(&reader);
         let is_mac = !is_fat && crate::fs_mac::app::is_mac(&reader);
@@ -715,11 +877,15 @@ pub mod extract {
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut file = OpenOptions::new()
+            let mut out_file = OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(&out_path)?;
+            let mut file = HashingWriter {
+                inner: &mut out_file,
+                hasher: sha2::Sha256::default(),
+            };
             let res = if is_fat {
                 crate::fs_fat::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
                     .map(|_| ())
@@ -746,12 +912,44 @@ pub mod extract {
             };
             match res {
                 Ok(()) => {
+                    use sha2::Digest;
                     file.flush()?;
-                    bytes_written += out_path.metadata()?.len();
+                    let streamed = hex(&file.hasher.finalize());
+                    drop(out_file);
+                    let bytes = out_path.metadata()?.len();
+                    bytes_written += bytes;
                     extracted += 1;
+                    let expected = Some(cand.content_sha256.clone()).filter(|h| h.len() == 64);
+                    let verified = if opts.verify {
+                        let on_disk = sha256_of_file(&out_path)?;
+                        let ok = on_disk == streamed
+                            && expected
+                                .as_deref()
+                                .is_none_or(|h| h.eq_ignore_ascii_case(&on_disk));
+                        if !ok {
+                            verify_failures += 1;
+                            warnings.push(format!(
+                                "VERIFY_MISMATCH {}: written {on_disk}, streamed {streamed}, expected {}",
+                                cand.event.path,
+                                expected.as_deref().unwrap_or("unknown")
+                            ));
+                        }
+                        Some(ok)
+                    } else {
+                        None
+                    };
+                    files.push(ExtractedFile {
+                        path: cand.event.path.clone(),
+                        output: out_path.to_string_lossy().into_owned(),
+                        bytes,
+                        deleted: !cand.event.is_live(),
+                        sha256: streamed,
+                        expected_sha256: expected,
+                        verified,
+                    });
                 }
                 Err(e) => {
-                    drop(file);
+                    drop(out_file);
                     let _ = fs::remove_file(&out_path);
                     skipped += 1;
                     warnings.push(format!("EXTRACT_FAILED {}: {e}", cand.event.path));
@@ -765,6 +963,8 @@ pub mod extract {
             skipped,
             bytes_written,
             warnings,
+            files,
+            verify_failures,
         })
     }
 }

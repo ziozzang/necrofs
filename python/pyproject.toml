@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "necrofs"
+# Follows the necrofs crate version (checked by ffi/tests/python.rs).
+version = "0.8.0"
+description = "Read-only, mount-free filesystem forensics and file recovery (ctypes bindings to the necrofs C library)"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Filesystems",
+    "Topic :: System :: Recovery Tools",
+]
+
+[tool.setuptools]
+packages = ["necrofs"]
+
+[tool.setuptools.package-data]
+# Copy the built shared library next to __init__.py before building a wheel.
+necrofs = ["libnecrofs_ffi.so", "libnecrofs_ffi.dylib", "necrofs_ffi.dll"]

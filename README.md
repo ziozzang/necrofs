@@ -229,6 +229,27 @@ assert_eq!(detect_mime(b"%PDF-1.7"), Some("application/pdf"));
 
 Available feature flags: `cli` (`dep:clap`), `tui` (`cli`, `dep:crossterm`, `dep:unicode-width`), `update` (`dep:ureq`); `default = ["cli", "tui", "update"]`. Public facade modules: `disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, plus `BlockReader`, `Error`, and `Result`.
 
+## Use from C or Python (`ffi/`, `python/`)
+
+The workspace member `ffi/` (`necrofs-ffi`) wraps the read-only library in a small C ABI: every function takes a source path plus an optional JSON options object and returns a JSON document. `cargo build --release -p necrofs-ffi` produces `libnecrofs_ffi.so` / `.dylib` / `necrofs_ffi.dll` and the static `libnecrofs_ffi.a` / `necrofs_ffi.lib` in `target/release/`. The hand-written header [`ffi/include/necrofs.h`](ffi/include/necrofs.h) documents ownership: results are freed with `necrofs_string_free`, `necrofs_last_error()` describes the last failure on the calling thread as `{"code", "message"}`, and no Rust panic ever crosses the boundary. Only read-only operations are exported (`probe`, `scan`, `extract` to separate storage, `check`, `smart_decode`, `hash_file`).
+
+```c
+#include "necrofs.h"
+char *json = necrofs_scan("disk.img", "{\"partition\":1,\"filters\":[\"kind:deleted\"]}");
+if (json) { puts(json); necrofs_string_free(json); } else { puts(necrofs_last_error()); }
+```
+
+The Python package [`python/necrofs`](python/README.md) loads the shared library with `ctypes` (from `$NECROFS_LIB` or the package folder) and returns plain dictionaries, raising `necrofs.NecrofsError` on failure:
+
+```python
+import necrofs  # PYTHONPATH=python NECROFS_LIB=target/release/libnecrofs_ffi.so
+report = necrofs.scan("disk.img", partition=1, only=["*.pdf"])
+result = necrofs.extract("disk.img", "/mnt/other/recovered", partition=1, only=["*.pdf"])
+assert result["verify_failures"] == 0  # every file read back and SHA-256 checked
+```
+
+`cargo test -p necrofs-ffi` (or `cargo test --workspace`) runs the Rust C-ABI tests, links a C smoke program against the static library with the system `cc`, and runs `python/tests` with pytest or unittest on synthetic FAT32 and Ext4 images.
+
 ## Mode 3 — Partition tool (`necrofs part` & TUI `p`)
 
 Manage GPT/MBR partition tables and perform offline partition + filesystem resizing on raw disks or raw `.img` files from the CLI (`necrofs part ...`) or TUI (**`p`** on target screen, **`s`** to resize).

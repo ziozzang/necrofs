@@ -1,5 +1,20 @@
 # Changes
 
+## Unreleased
+
+Makes necrofs usable from C and Python, not only from Rust. A new workspace member `ffi/` (`necrofs-ffi`) exports a small read-only C interface that takes and returns JSON text, and `python/necrofs` wraps it with the standard `ctypes` module. Zero new external crates; the `necrofs` binary and release archives are unchanged.
+
+### New
+
+- **C ABI library (`ffi/`, `necrofs-ffi`)**: builds `libnecrofs_ffi.so` / `.dylib` / `necrofs_ffi.dll` (cdylib) and `libnecrofs_ffi.a` / `necrofs_ffi.lib` (staticlib). Functions: `necrofs_version`, `necrofs_abi_version`, `necrofs_probe`, `necrofs_scan`, `necrofs_extract`, `necrofs_check`, `necrofs_smart_decode`, `necrofs_hash_file`, `necrofs_last_error`, `necrofs_string_free`. Every entry point runs inside `catch_unwind` (a panic becomes the error code `PANIC`), keeps a per-thread last error as `{"code", "message"}`, and rejects unknown option keys. No write entry points. The hand-written header `ffi/include/necrofs.h` documents ownership.
+- **Python bindings (`python/necrofs`, `python/pyproject.toml`)**: `probe()`, `scan()`, `extract()`, `check()`, `smart_decode()`, `hash_file()` return dictionaries and raise `NecrofsError`; the shared library is found through `$NECROFS_LIB` or the package folder.
+- **Library options**: `scan::ScanOptions` gains `catalog` (keep the full scan's SQLite catalog) and `filters` (the `necrofs filter --filter` grammar); `extract::ExtractOptions` gains `filters` and `verify` (read every written file back and compare SHA-256); `extract::ExtractReport` gains `files` (per-file output path, size, SHA-256 and verification result) and `verify_failures`.
+
+### Changed
+
+- Library calls (`scan_image`, `scan_targeted`, `extract_files`) no longer print progress lines to stderr.
+- CI (`portable.yml`) lints the whole workspace and runs `cargo test -p necrofs-ffi` (Rust ABI tests, a C program linked with the system `cc`, and the Python tests) on Linux.
+
 ## 0.8.0
 
 Expands read-only filesystem coverage to **8 filesystem families** (adding **XFS v4/v5 CRC32C**, **Btrfs**, and **F2FS**), refactors `necrofs` into an embeddable **public Rust library crate** (`src/lib.rs` + `src/api.rs` with Cargo feature flags `cli`, `tui`, `update`), adds strictly read-only **S.M.A.R.T. health & hardware identity inspection** (`necrofs smart` / `devices --smart`), and introduces Norton Ghost-style **smart used-blocks-only imaging and direct disk cloning** (`image create --used-only` and `necrofs clone`). Zero new external crates added.

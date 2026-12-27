@@ -229,6 +229,27 @@ assert_eq!(detect_mime(b"%PDF-1.7"), Some("application/pdf"));
 
 피처 플래그: `cli`(`dep:clap`), `tui`(`cli`, `dep:crossterm`, `dep:unicode-width`), `update`(`dep:ureq`); `default = ["cli", "tui", "update"]`. 공개 파사드 모듈: `disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, 그리고 `BlockReader`, `Error`, `Result`.
 
+## C·Python에서 사용하기 (`ffi/`, `python/`)
+
+워크스페이스 멤버 `ffi/`(`necrofs-ffi`)는 읽기 전용 라이브러리를 작은 C ABI로 감싼다. 모든 함수는 원본 경로와 선택적 JSON 옵션 객체를 받아 JSON 문서를 돌려준다. `cargo build --release -p necrofs-ffi`를 실행하면 `target/release/`에 공유 라이브러리 `libnecrofs_ffi.so`·`.dylib`·`necrofs_ffi.dll`과 정적 라이브러리 `libnecrofs_ffi.a`·`necrofs_ffi.lib`가 생긴다. 손으로 쓴 헤더 [`ffi/include/necrofs.h`](ffi/include/necrofs.h)에 메모리 소유 규칙이 적혀 있다: 결과는 `necrofs_string_free`로 해제하고, `necrofs_last_error()`는 호출한 스레드의 마지막 실패를 `{"code", "message"}`로 알려 주며, Rust 패닉은 경계를 넘지 않는다. 읽기 전용 작업만 내보낸다(`probe`, `scan`, 다른 저장소로의 `extract`, `check`, `smart_decode`, `hash_file`).
+
+```c
+#include "necrofs.h"
+char *json = necrofs_scan("disk.img", "{\"partition\":1,\"filters\":[\"kind:deleted\"]}");
+if (json) { puts(json); necrofs_string_free(json); } else { puts(necrofs_last_error()); }
+```
+
+Python 패키지 [`python/necrofs`](python/README.md)는 `ctypes`로 공유 라이브러리(`$NECROFS_LIB` 또는 패키지 폴더)를 불러 일반 딕셔너리를 돌려주고, 실패하면 `necrofs.NecrofsError`를 던진다:
+
+```python
+import necrofs  # PYTHONPATH=python NECROFS_LIB=target/release/libnecrofs_ffi.so
+report = necrofs.scan("disk.img", partition=1, only=["*.pdf"])
+result = necrofs.extract("disk.img", "/mnt/other/recovered", partition=1, only=["*.pdf"])
+assert result["verify_failures"] == 0  # 쓴 파일을 다시 읽어 SHA-256 확인
+```
+
+`cargo test -p necrofs-ffi`(또는 `cargo test --workspace`)는 Rust C-ABI 시험, 시스템 `cc`로 정적 라이브러리에 링크한 C 시험 프로그램, 그리고 합성 FAT32·Ext4 이미지에서 pytest 또는 unittest로 `python/tests`를 실행한다.
+
 ## 모드 3 — 파티션 도구 (`necrofs part`·TUI `p`)
 
 raw 디스크나 raw `.img` 파일의 GPT/MBR 파티션 테이블을 관리하고 오프라인 파티션+파일시스템 크기 변경을 수행한다(CLI `necrofs part ...` 및 TUI 대상 화면 **`p`**, 크기 변경 **`s`**).

@@ -329,3 +329,107 @@ fn public_forensics_and_smart_decoders() {
     assert!(ata.supported);
     assert_eq!(ata.status, HealthStatus::Healthy);
 }
+
+#[test]
+fn public_scan_filters_catalog_and_verified_extract() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("filters_gpt.img");
+    let (fat_bytes, live_data, del_data) = make_fat32_fixture();
+    write_gpt_disk(&img_path, 1024 * 1024, &fat_bytes, "LIBTEST");
+    let before_hash = compute_hashes(&fs::read(&img_path).unwrap()).sha256;
+
+    // Filters use the CLI `--filter` grammar and must all match.
+    let deleted = scan_image(
+        &img_path,
+        &ScanOptions {
+            partition: Some(1),
+            filters: vec!["kind:deleted".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!deleted.entries.is_empty());
+    assert!(deleted.entries.iter().all(|e| e.deleted));
+    let pdf = scan_image(
+        &img_path,
+        &ScanOptions {
+            partition: Some(1),
+            filters: vec!["ext:pdf".into(), format!("size>={}", live_data.len())],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pdf.entries.len(), 1);
+    assert!(pdf.entries[0].path.ends_with("report.pdf"));
+    let bad = scan_image(
+        &img_path,
+        &ScanOptions {
+            partition: Some(1),
+            filters: vec!["colour:red".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(bad.key(), "USAGE");
+
+    // A persistent catalog is kept at the requested path and reused.
+    let catalog = dir.path().join("kept.sqlite");
+    let first = scan_image(
+        &img_path,
+        &ScanOptions {
+            partition: Some(1),
+            catalog: Some(catalog.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(catalog.is_file());
+    let again = scan_image(
+        &img_path,
+        &ScanOptions {
+            partition: Some(1),
+            catalog: Some(catalog.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(first.entries.len(), again.entries.len());
+    let quick_with_catalog = scan_image(
+        &img_path,
+        &ScanOptions {
+            partition: Some(1),
+            quick: true,
+            catalog: Some(catalog),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(quick_with_catalog.key(), "USAGE");
+
+    // Verified extraction lists every written file with its SHA-256.
+    let out_dir = dir.path().join("verified");
+    let ext = extract_files(
+        &img_path,
+        &out_dir,
+        &ExtractOptions {
+            partition: Some(1),
+            verify: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ext.verify_failures, 0, "{:?}", ext.warnings);
+    assert_eq!(ext.files.len(), ext.extracted);
+    for (name, data) in [("report.pdf", &live_data), ("secret.txt", &del_data)] {
+        let file = ext
+            .files
+            .iter()
+            .find(|f| f.path.to_ascii_lowercase().ends_with(name))
+            .unwrap_or_else(|| panic!("{name} missing in {:?}", ext.files));
+        assert_eq!(file.verified, Some(true));
+        assert_eq!(file.sha256, compute_hashes(data).sha256);
+        assert_eq!(&fs::read(&file.output).unwrap(), data);
+    }
+    let after_hash = compute_hashes(&fs::read(&img_path).unwrap()).sha256;
+    assert_eq!(before_hash, after_hash);
+}
