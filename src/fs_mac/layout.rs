@@ -279,6 +279,7 @@ pub(crate) mod apfs {
     pub const OMAP_VAL_FLAGS: usize = 0;
     pub const OMAP_VAL_SIZE_OFF: usize = 4;
     pub const OMAP_VAL_PADDR: usize = 8;
+    pub const OMAP_VAL_DELETED: u32 = 0x0000_0001;
 
     /// Volume superblock `apfs_superblock_t` offsets (Apple File System Reference).
     pub const APSB_MIN_SIZE: usize = 0x3C0;
@@ -305,7 +306,7 @@ pub(crate) mod apfs {
     pub const APSB_NUM_FILES: usize = 0xB8;
     pub const APSB_NUM_DIRS: usize = 0xC0;
     pub const APSB_NUM_SYMLINKS: usize = 0xC8;
-    pub const APSB_NUM_SNAPSHOTS: usize = 0xE0;
+    pub const APSB_NUM_SNAPSHOTS: usize = 0xD8;
     pub const APSB_VOL_UUID: usize = 0xF0;
     pub const APSB_LAST_MOD_TIME: usize = 0x100;
     pub const APSB_FS_FLAGS: usize = 0x108;

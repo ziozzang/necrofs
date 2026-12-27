@@ -97,14 +97,14 @@ ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이�
 
 ## APFS (Apple File System Reference)
 
-모든 값은 리틀엔디언이다. 위치 값은 공개 규격인 Apple 「Apple File System Reference」와 BSD-3-Clause 공개 LZFSE 참고 규격(`docs/licenses/lzfse.txt`)에서만 가져왔고 GPL 소스는 보지 않았다. 모든 줄은 시험에서 만든 합성 그림 파일로만 확인했으며, macOS가 실제로 만든 컨테이너와는 아직 대조하지 않았다.
+모든 값은 리틀엔디언이다. 위치 값은 공개 규격인 Apple 「Apple File System Reference」와 BSD-3-Clause 공개 LZFSE 참고 규격(`docs/licenses/lzfse.txt`)에서만 가져왔고 GPL 소스는 보지 않았다. 합성 이미지 검증은 `src/fs_mac/tests.rs`에 있으며(`OMAP_VAL_DELETED` 삭제 표식 처리, `apfs_num_snapshots` `0xD8` 수정, 가상 `xp_desc_blocks` MSB 보호 포함), 실제 macOS `hdiutil create -fs APFS`(`UDRW`·`UDZO`) 대조 검증은 `tests/os_interop.rs::real_macos_apfs_hdiutil_interop`에 추가되어 `.github/workflows/portable.yml`(`interop (macos-latest)`)에서 자동 실행된다.
 
 | 구조 | 오프셋과 너비 | 근거 |
 |---|---|---|
 | `obj_phys_t` (32 B) | Fletcher-64 검사합 0x00/u64(8바이트 이후 `0xFFFFFFFF` 나머지 계산), oid 0x08/u64, xid 0x10/u64, type 0x18/u32(하위 16비트), subtype 0x1C/u32 | Apple File System Reference |
 | `nx_superblock_t` | 매직 `"NXSB"` 0x20/u32, block_size 0x24/u32, block_count 0x28/u64, UUID 0x48/16 B, xp_desc_blocks 0x68/u32, xp_desc_base 0x70/u64, xp_desc_index 0x88/u32, xp_desc_len 0x8C/u32, spaceman_oid 0x98/u64, omap_oid 0xA0/u64, max_file_systems 0xB4/u32, fs_oid[] 0xB8 | Apple File System Reference |
 | `omap_phys_t` (88 B) | flags 0x20/u32, tree_oid 0x30/u64. 키 `(oid u64, xid u64)`, 값 `(flags u32, size u32, paddr u64)` | Apple File System Reference |
-| `apfs_superblock_t` | 매직 `"APSB"` 0x20/u32, fs_index 0x24/u32, meta_crypto 0x60(20 B), omap_oid 0x80/u64, root_tree_oid 0x88/u64, extentref_tree_oid 0x90/u64, snap_meta_tree_oid 0x98/u64, num_snapshots 0xE0/u64, vol_uuid 0xF0/16 B, fs_flags 0x108/u64(`0x01` 비암호화, `0x08` 단일 키, `0x10` 키백), volname 0x2C0/256 B | Apple File System Reference |
+| `apfs_superblock_t` | 매직 `"APSB"` 0x20/u32, fs_index 0x24/u32, meta_crypto 0x60(20 B), omap_oid 0x80/u64, root_tree_oid 0x88/u64, extentref_tree_oid 0x90/u64, snap_meta_tree_oid 0x98/u64, num_snapshots 0xD8/u64, vol_uuid 0xF0/16 B, fs_flags 0x108/u64(`0x01` 비암호화, `0x08` 단일 키, `0x10` 키백), volname 0x2C0/256 B | Apple File System Reference |
 | `btree_node_phys_t` (56 B) | flags 0x20/u16(1 루트, 2 리프, 4 고정 KV), level 0x22/u16, nkeys 0x24/u32, table_space 0x28(off/len u16), free_space 0x2C. 목차(TOC) 0x38(4 B `kvoff_t` 또는 8 B `kvloc_t`). 루트 마디 끝 40 B에 `btree_info_t` | Apple File System Reference |
 | FS-tree 기록 | 키 헤더 u64: 상위 4비트 종류(1 스냅샷 메타, 3 inode, 4 확장 속성, 8 파일 조각, 9 디렉터리 기록), 하위 60비트 객체 ID. inode(92 B + `xf_blob_t`), 해시 디렉터리 기록(len/hash u32 + UTF-8 이름), 파일 조각(logical u64 → len/flags u64 + phys_block u64), 확장 속성(인라인 또는 스트림), 스냅샷 메타(sblock_oid, 이름) | Apple File System Reference |
 | `com.apple.decmpfs` | 매직 `"fpmc"` 0x00/u32, 종류 0x04/u32(3/4 zlib, 7/8 LZVN, 11/12 LZFSE), 원래 크기 0x08/u64. 종류 4는 빅엔디언 리소스 포크 헤더 + 리틀엔디언 `(off, len)` 표, 종류 8/12는 리틀엔디언 u32 청크 위치 표. LZFSE는 `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$` 블록 지원 | Apple BSD-3-Clause LZFSE 공개 규격(`docs/licenses/lzfse.txt`) |
@@ -213,7 +213,7 @@ GPT 배치는 UEFI 명세 §5.3("GUID Partition Table (GPT) Disk Layout")을, MB
 
 ## ZFS·ISO 9660·UDF·SquashFS v4 (`src/fs_zfs/`, `src/fs_iso/`, `src/fs_squashfs/`)
 
-아래 네 가지 읽기 전용 파일시스템 지원은 공개 명세만 참고하여 순수 Rust로 구현했다. CDDL/GPL 소스는 일절 읽지 않았고 새 외부 크레이트도 추가하지 않았다(`flate2`·`zstd`·`sha2` 및 `src/disk/container/forensic_codecs.rs`의 순수 Rust LZ4 디코더 재사용). 모든 오프셋은 `tests/zfs_iso_squashfs.rs`의 합성 이미지로 확인했으며, 실제 `zpool`/`genisoimage`/`mkudffs`/`mksquashfs`가 만든 이미지와는 아직 대조하지 않았다.
+아래 네 가지 읽기 전용 파일시스템 지원은 공개 명세만 참고하여 순수 Rust로 구현했다. CDDL/GPL 소스는 일절 읽지 않았고 새 외부 크레이트도 추가하지 않았다(`flate2`·`zstd`·`sha2` 및 `src/disk/container/forensic_codecs.rs`의 순수 Rust LZ4 디코더 재사용). 합성 이미지 검증은 `tests/zfs_iso_squashfs.rs`에 있다. 실제 OS 도구 상호운용성 테스트(`tests/os_interop.rs`)는 ISO 9660 + Joliet + Rock Ridge(로컬 `xorriso 1.5.6`에서 순수 Joliet·공유 LBA 빈 파일까지 직접 검증 완료), SquashFS v4(`mksquashfs -comp gzip|lz4|zstd`), UDF(`mkudffs --utf8 --media-type=hd` 또는 `genisoimage -udf`)를 다루며 `.github/workflows/portable.yml`(`squashfs-tools xorriso udftools`)의 `ubuntu-latest` CI에서 실행된다. OpenZFS는 `zpool`과 `/dev/zfs`가 없는 환경에서는 계속 명세 기반 합성 이미지로만 검증된 상태다.
 
 | 파일시스템 | 주요 구조와 필드(오프셋, 너비) | 공개 명세 |
 |---|---|---|

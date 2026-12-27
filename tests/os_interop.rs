@@ -1736,3 +1736,413 @@ fn real_macos_hdiutil_hfs_and_dmg_interop() {
         println!("[os-interop] real_macos_hdiutil: verified {label}");
     }
 }
+
+#[test]
+fn real_squashfs_interop() {
+    let Some(mksquashfs) = require_tool("real_squashfs", "mksquashfs") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed");
+    let expected = populate_seed_dir(&seed, true);
+
+    for comp in ["gzip", "lz4", "zstd"] {
+        let img = dir.path().join(format!("sq_{comp}.img"));
+        let img_s = img.to_str().unwrap();
+        run_tool(
+            &mksquashfs,
+            &[
+                seed.to_str().unwrap(),
+                img_s,
+                "-comp",
+                comp,
+                "-noappend",
+                "-quiet",
+            ],
+            &format!("mksquashfs {comp}"),
+        );
+
+        let dev = devices_json(&img, &format!("squashfs {comp} devices"));
+        assert!(
+            dev["regions"]
+                .as_array()
+                .is_some_and(|rs| rs.iter().any(|r| r["fs"]
+                    .as_str()
+                    .is_some_and(|fs| fs.to_ascii_lowercase().contains("squashfs")))),
+            "squashfs {comp}: devices did not report a squashfs region: {dev}"
+        );
+
+        let insp = inspect_json(&img, None, true, &format!("squashfs {comp} inspect"));
+        assert!(
+            insp["compression"].as_str() == Some(comp) && insp["live_tree"].is_array(),
+            "squashfs {comp}: unexpected inspect report: {insp}"
+        );
+        let _ = check_ok(&img, None, &format!("squashfs {comp} check"));
+        let hashes = scan_dump_live_hashes(dir.path(), &img, None, &format!("squashfs_{comp}"));
+        assert_expected_hashes(&hashes, &expected, &format!("squashfs {comp} dump"));
+        assert_scan_only(
+            &img,
+            None,
+            "*large.bin",
+            "/sub/nested/large.bin",
+            &format!("squashfs {comp} scan --only"),
+        );
+        println!(
+            "[os-interop] real_squashfs: verified {comp} ({} files)",
+            expected.len()
+        );
+    }
+}
+
+#[test]
+fn real_iso9660_interop() {
+    let (tool_name, tool_path, is_xorriso) = if let Some(p) = find_tool("xorriso") {
+        ("xorriso", p, true)
+    } else if let Some(p) = find_tool("genisoimage") {
+        ("genisoimage", p, false)
+    } else if let Some(p) = find_tool("mkisofs") {
+        ("mkisofs", p, false)
+    } else {
+        println!(
+            "[os-interop] real_iso9660: skipping (none of xorriso/genisoimage/mkisofs installed)"
+        );
+        return;
+    };
+    println!(
+        "[os-interop] real_iso9660: using real tool {tool_name} -> {}",
+        tool_path.display()
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed");
+    let mut expected = populate_seed_dir(&seed, true);
+    // Multiple 0-byte files share a dummy extent LBA in xorriso; verify none are dropped.
+    for empty in ["empty1.txt", "empty2.txt"] {
+        fs::write(seed.join(empty), []).unwrap();
+        expected.insert(format!("/{empty}"), Vec::new());
+    }
+
+    let iso = dir.path().join("real_jr.iso");
+    let iso_s = iso.to_str().unwrap();
+    let mut args = Vec::new();
+    if is_xorriso {
+        args.extend(["-as", "mkisofs"]);
+    }
+    args.extend([
+        "-J",
+        "-R",
+        "-V",
+        "REALISO",
+        "-o",
+        iso_s,
+        seed.to_str().unwrap(),
+    ]);
+    run_tool(&tool_path, &args, &format!("{tool_name} -J -R"));
+
+    let dev = devices_json(&iso, "iso9660 devices");
+    assert!(
+        dev["regions"]
+            .as_array()
+            .is_some_and(|rs| rs.iter().any(|r| r["fs"]
+                .as_str()
+                .is_some_and(|fs| fs.to_ascii_lowercase().contains("iso")))),
+        "iso9660: devices did not report an iso region: {dev}"
+    );
+    let insp = inspect_json(&iso, None, true, "iso9660 inspect");
+    assert!(
+        insp["joliet"] == true && insp["live_tree"].is_array(),
+        "iso9660: unexpected inspect report: {insp}"
+    );
+    let _ = check_ok(&iso, None, "iso9660 check");
+    let hashes = scan_dump_live_hashes(dir.path(), &iso, None, "iso9660_jr");
+    assert_expected_hashes(&hashes, &expected, "iso9660 -J -R dump");
+    assert_scan_only(
+        &iso,
+        None,
+        "*large.bin",
+        "/sub/nested/large.bin",
+        "iso9660 scan --only",
+    );
+    println!(
+        "[os-interop] real_iso9660: verified {tool_name} -J -R ({} files)",
+        expected.len()
+    );
+
+    if is_xorriso {
+        // Also verify pure Joliet (UTF-16BE, Rock Ridge disabled) including multiple empty files.
+        let j_iso = dir.path().join("real_joliet_only.iso");
+        run_tool(
+            &tool_path,
+            &[
+                "-rockridge",
+                "off",
+                "-joliet",
+                "on",
+                "-volid",
+                "JOLPURE",
+                "-outdev",
+                j_iso.to_str().unwrap(),
+                "-map",
+                seed.to_str().unwrap(),
+                "/",
+            ],
+            "xorriso pure Joliet",
+        );
+        let j_dev = devices_json(&j_iso, "iso9660 pure Joliet devices");
+        assert!(
+            j_dev["regions"]
+                .as_array()
+                .is_some_and(|rs| rs.iter().any(|r| r["fs"]
+                    .as_str()
+                    .is_some_and(|fs| fs.to_ascii_lowercase().contains("iso")))),
+            "iso9660 pure Joliet: devices did not report an iso region: {j_dev}"
+        );
+        let j_insp = inspect_json(&j_iso, None, true, "iso9660 pure Joliet inspect");
+        assert!(
+            j_insp["joliet"] == true
+                && j_insp["rock_ridge"] == false
+                && j_insp["live_tree"].is_array(),
+            "iso9660 pure Joliet: unexpected inspect report: {j_insp}"
+        );
+        let _ = check_ok(&j_iso, None, "iso9660 pure Joliet check");
+        let j_hashes = scan_dump_live_hashes(dir.path(), &j_iso, None, "iso9660_joliet_only");
+        assert_expected_hashes(&j_hashes, &expected, "iso9660 pure Joliet dump");
+        println!(
+            "[os-interop] real_iso9660: verified xorriso pure Joliet ({} files)",
+            expected.len()
+        );
+    }
+}
+
+#[test]
+fn real_udf_interop() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("real.udf");
+    let img_s = img.to_str().unwrap();
+    let pure_udf = if let Some(mkudffs) = find_tool("mkudffs") {
+        println!(
+            "[os-interop] real_udf: using real tool mkudffs -> {}",
+            mkudffs.display()
+        );
+        create_sparse_image(&img, 16 * MIB);
+        // mkudffs requires encoding flags such as --utf8 before other options.
+        run_tool(
+            &mkudffs,
+            &["--utf8", "--media-type=hd", "-l", "REALUDF", img_s],
+            "udf mkudffs",
+        );
+        true
+    } else if let Some(genisoimage) = find_tool("genisoimage") {
+        println!(
+            "[os-interop] real_udf: using real tool genisoimage -udf -> {}",
+            genisoimage.display()
+        );
+        let seed = dir.path().join("seed");
+        let _ = populate_seed_dir(&seed, true);
+        run_tool(
+            &genisoimage,
+            &["-udf", "-V", "REALUDF", "-o", img_s, seed.to_str().unwrap()],
+            "udf genisoimage -udf",
+        );
+        false
+    } else {
+        println!("[os-interop] real_udf: skipping (neither mkudffs nor genisoimage installed)");
+        return;
+    };
+
+    let dev = devices_json(&img, "udf devices");
+    assert!(
+        dev["regions"]
+            .as_array()
+            .is_some_and(|rs| rs.iter().any(|r| {
+                r["fs"].as_str().is_some_and(|fs| {
+                    let low = fs.to_ascii_lowercase();
+                    if pure_udf {
+                        low.contains("udf")
+                    } else {
+                        low.contains("udf") || low.contains("iso")
+                    }
+                })
+            })),
+        "udf: devices did not report expected region (pure_udf={pure_udf}): {dev}"
+    );
+    let _ = inspect_json(&img, None, true, "udf inspect");
+    let _ = check_ok(&img, None, "udf check");
+    let _ = scan_dump_live_hashes(dir.path(), &img, None, "udf");
+    println!("[os-interop] real_udf: verified (pure_udf={pure_udf})");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_macos_apfs_hdiutil_interop() {
+    let Some(hdiutil) = require_tool("real_macos_apfs_hdiutil", "hdiutil") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed");
+    let expected = populate_seed_dir(&seed, true);
+
+    let raw_dmg = dir.path().join("apfs_raw.dmg");
+    run_tool(
+        &hdiutil,
+        &[
+            "create",
+            "-fs",
+            "APFS",
+            "-volname",
+            "REALAPFS",
+            "-srcfolder",
+            seed.to_str().unwrap(),
+            "-format",
+            "UDRW",
+            "-ov",
+            raw_dmg.to_str().unwrap(),
+        ],
+        "hdiutil create APFS UDRW",
+    );
+
+    let udzo_dmg = dir.path().join("apfs_udzo.dmg");
+    run_tool(
+        &hdiutil,
+        &[
+            "convert",
+            raw_dmg.to_str().unwrap(),
+            "-format",
+            "UDZO",
+            "-o",
+            udzo_dmg.to_str().unwrap(),
+        ],
+        "hdiutil convert APFS UDZO",
+    );
+
+    for (label, path) in [("apfs_udrw", &raw_dmg), ("apfs_udzo", &udzo_dmg)] {
+        let dev = devices_json(path, &format!("{label} devices"));
+        let regions = dev["regions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: missing regions in {dev}"));
+        let apfs_region = regions
+            .iter()
+            .find(|r| {
+                r["fs"]
+                    .as_str()
+                    .is_some_and(|fs| fs.to_ascii_lowercase().starts_with("apfs"))
+            })
+            .unwrap_or_else(|| panic!("{label}: no APFS region in {dev}"));
+        let select: Vec<String> = apfs_region["select"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let path_s = path.to_str().unwrap();
+
+        let mut insp_args = vec!["inspect", "--source", path_s, "--live-tree", "--json"];
+        insp_args.extend(select.iter().map(String::as_str));
+        let _ = run_necrofs_json(&insp_args, &format!("{label} inspect"));
+
+        let mut check_args = vec!["check", "--source", path_s, "--json"];
+        check_args.extend(select.iter().map(String::as_str));
+        let rep = run_necrofs_json(&check_args, &format!("{label} check"));
+        assert_eq!(rep["ok"], true, "check not ok for {label}: {rep}");
+
+        let catalog = dir.path().join(format!("{label}.sqlite"));
+        let out_dir = dir.path().join(format!("{label}_dump"));
+        let mut scan_args = vec![
+            "scan",
+            "--source",
+            path_s,
+            "--catalog",
+            catalog.to_str().unwrap(),
+            "--full",
+            "--json",
+        ];
+        scan_args.extend(select.iter().map(String::as_str));
+        let _ = run_necrofs_json(&scan_args, &format!("{label} scan"));
+
+        let mut dump_args = vec![
+            "dump",
+            "--source",
+            path_s,
+            "--catalog",
+            catalog.to_str().unwrap(),
+            "--target",
+            out_dir.to_str().unwrap(),
+            "--json",
+        ];
+        dump_args.extend(select.iter().map(String::as_str));
+        let _ = run_necrofs_json(&dump_args, &format!("{label} dump"));
+
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(out_dir.join("manifest.json")).unwrap()).unwrap();
+        let mut hashes = BTreeMap::new();
+        for entry in manifest["files"].as_array().expect("manifest files array") {
+            if entry["kind"].as_str() != Some("LIVE") {
+                continue;
+            }
+            if let (Some(orig), Some(rel)) = (entry["path"].as_str(), entry["output"].as_str()) {
+                let norm = if orig.starts_with('/') {
+                    orig.to_owned()
+                } else {
+                    format!("/{orig}")
+                };
+                hashes.insert(norm, sha256_file(&out_dir.join(rel)));
+            }
+        }
+        assert_expected_hashes(&hashes, &expected, &format!("{label} dump"));
+        println!("[os-interop] real_macos_apfs_hdiutil: verified {label}");
+    }
+}
+
+#[test]
+fn real_zfs_interop() {
+    let Some(zpool) = require_tool("real_zfs", "zpool") else {
+        return;
+    };
+    if !Path::new("/dev/zfs").exists() {
+        println!("[os-interop] real_zfs: skipping (/dev/zfs kernel module not present)");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("zfs.img");
+    create_sparse_image(&img, 64 * MIB);
+    let img_s = img.to_str().unwrap();
+    let pool_name = format!("necrofs_interop_{}", std::process::id());
+
+    let created = Command::new(&zpool)
+        .args([
+            "create",
+            "-f",
+            "-m",
+            "none",
+            "-o",
+            "cachefile=none",
+            &pool_name,
+            img_s,
+        ])
+        .output()
+        .expect("run zpool create");
+    if !created.status.success() {
+        println!(
+            "[os-interop] real_zfs: skipping (zpool create unavailable without ZFS privileges/module: {})",
+            String::from_utf8_lossy(&created.stderr).trim()
+        );
+        return;
+    }
+    run_tool(&zpool, &["export", &pool_name], "zfs export");
+
+    let dev = devices_json(&img, "zfs devices");
+    assert!(
+        dev["regions"]
+            .as_array()
+            .is_some_and(|rs| rs.iter().any(|r| r["fs"]
+                .as_str()
+                .is_some_and(|fs| fs.to_ascii_lowercase().contains("zfs")))),
+        "zfs: devices did not report a zfs region: {dev}"
+    );
+    let _ = inspect_json(&img, None, false, "zfs inspect");
+    let _ = check_ok(&img, None, "zfs check");
+    let _ = scan_dump_live_hashes(dir.path(), &img, None, "zfs");
+    println!("[os-interop] real_zfs: verified pool {pool_name}");
+}
