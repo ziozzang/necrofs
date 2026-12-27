@@ -40,11 +40,11 @@ fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-/// XFS CRC32C (big-endian slot) using the `crc32c` crate already in dev/deps.
+/// XFS v5 CRC32C (`__le32` on disk per `xfs_end_cksum`) using the `crc32c` crate already in deps.
 fn stamp_crc_be(buf: &mut [u8], csum_off: usize) {
     buf[csum_off..csum_off + 4].fill(0);
     let crc = crc32c::crc32c(buf);
-    buf[csum_off..csum_off + 4].copy_from_slice(&crc.to_be_bytes());
+    buf[csum_off..csum_off + 4].copy_from_slice(&crc.to_le_bytes());
 }
 
 /// XFS log record header CRC32C (little-endian slot at 0x20).
@@ -90,7 +90,7 @@ impl XfsBuilder {
         let inodesize = 512u16;
         let inopblock = (blocksize / u32::from(inodesize)) as u16;
         let inopblog = inopblock.trailing_zeros() as u8;
-        let agblklog = (64u32 - (agblocks - 1).leading_zeros()).max(1) as u8;
+        let agblklog = (32u32 - (agblocks - 1).leading_zeros()).max(1) as u8;
         let dblocks = u64::from(agcount) * u64::from(agblocks);
         let total_bytes = (dblocks * u64::from(blocksize)) as usize;
         let uuid = [

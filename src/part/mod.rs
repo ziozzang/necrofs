@@ -302,6 +302,7 @@ pub(crate) enum DiffKind {
     Edit,
     Grow,
     Resize,
+    Format,
     Repair,
     Recover,
 }
@@ -316,6 +317,17 @@ pub(crate) struct PendingResize {
     pub old_end_lba: u64,
     pub new_end_lba: u64,
     pub plan: crate::part_resize::ResizePlan,
+}
+
+/// Staged offline partition filesystem format operation.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PendingFormat {
+    pub partition: u32,
+    pub offset: u64,
+    pub len_bytes: u64,
+    pub fs: crate::part_format::FsType,
+    pub label: Option<String>,
+    pub plan: crate::part_format::FormatPlan,
 }
 
 /// One staged operation recorded in [`PartPlan`].
@@ -365,6 +377,7 @@ type UndoFrame = (
     Vec<String>,
     Vec<PartEntry>,
     Vec<PendingResize>,
+    Vec<PendingFormat>,
 );
 
 /// In-memory staged partition table plan shared by CLI `--dry-run` and the TUI editor.
@@ -385,6 +398,8 @@ pub(crate) struct PartPlan {
     pub entry_badges: Vec<(u32, DiffKind)>,
     /// Staged offline filesystem + partition resizes.
     pub pending_resizes: Vec<PendingResize>,
+    /// Staged offline partition filesystem formats.
+    pub pending_formats: Vec<PendingFormat>,
     undo_stack: Vec<UndoFrame>,
 }
 
@@ -432,6 +447,7 @@ impl PartPlan {
             deleted_entries: Vec::new(),
             entry_badges: Vec::new(),
             pending_resizes: Vec::new(),
+            pending_formats: Vec::new(),
             undo_stack: Vec::new(),
         })
     }
@@ -445,6 +461,7 @@ impl PartPlan {
             self.warnings.clone(),
             self.deleted_entries.clone(),
             self.pending_resizes.clone(),
+            self.pending_formats.clone(),
         ));
     }
 
@@ -479,7 +496,7 @@ impl PartPlan {
     }
 
     pub(crate) fn undo(&mut self) -> bool {
-        if let Some((after, ops, whole, touched, warnings, deleted, resizes)) =
+        if let Some((after, ops, whole, touched, warnings, deleted, resizes, formats)) =
             self.undo_stack.pop()
         {
             self.after = after;
@@ -489,6 +506,7 @@ impl PartPlan {
             self.warnings = warnings;
             self.deleted_entries = deleted;
             self.pending_resizes = resizes;
+            self.pending_formats = formats;
             self.recompute_badges();
             true
         } else {
@@ -504,6 +522,7 @@ impl PartPlan {
         self.deleted_entries.clear();
         self.entry_badges.clear();
         self.pending_resizes.clear();
+        self.pending_formats.clear();
         self.undo_stack.clear();
     }
 
@@ -525,6 +544,8 @@ impl PartPlan {
         self.after = next;
         self.require_whole_disk_unmounted = true;
         self.deleted_entries.clear();
+        self.pending_resizes.clear();
+        self.pending_formats.clear();
         let kind = match scheme {
             Scheme::Gpt => DiffKind::InitGpt,
             Scheme::Mbr => DiffKind::InitMbr,
@@ -677,6 +698,8 @@ impl PartPlan {
             .ok_or_else(|| Error::Usage(format!("partition {number} does not exist")))?;
         self.push_undo();
         let removed = self.after.entries_mut().unwrap().remove(idx);
+        self.pending_formats.retain(|f| f.partition != number);
+        self.pending_resizes.retain(|r| r.partition != number);
         let start_byte = removed.start_lba * sec;
         let len_bytes = removed.len_bytes(self.after.sector_size());
         self.touched_ranges.push((start_byte, len_bytes));
@@ -865,6 +888,11 @@ impl PartPlan {
                 "partition {number} already has a staged resize; undo it before staging another"
             )));
         }
+        if self.pending_formats.iter().any(|f| f.partition == number) {
+            return Err(Error::Invalid(format!(
+                "partition {number} has a staged format; undo it before resizing"
+            )));
+        }
         let sec = u64::from(self.after.sector_size());
         let entry = self
             .after
@@ -1006,6 +1034,85 @@ impl PartPlan {
             summary,
         });
         self.pending_resizes.push(pending.clone());
+        self.recompute_badges();
+        Ok(pending)
+    }
+
+    /// Stage formatting partition `number` as `fs` (and update its GPT/MBR type to match).
+    ///
+    /// Unlike `stage_resize`, this works on newly staged partitions that do not exist on disk yet.
+    pub(crate) fn stage_format(
+        &mut self,
+        number: u32,
+        fs: crate::part_format::FsType,
+        label: Option<&str>,
+    ) -> Result<PendingFormat> {
+        let scheme = self
+            .after
+            .scheme()
+            .ok_or_else(|| Error::Usage("disk has no partition table".into()))?;
+        if self.pending_resizes.iter().any(|r| r.partition == number) {
+            return Err(Error::Invalid(format!(
+                "partition {number} has a staged resize; undo it before formatting"
+            )));
+        }
+        if self.pending_formats.iter().any(|f| f.partition == number) {
+            return Err(Error::Invalid(format!(
+                "partition {number} already has a staged format; undo it before staging another"
+            )));
+        }
+        let sec = self.after.sector_size();
+        let entry = self
+            .after
+            .entries()
+            .iter()
+            .find(|e| e.number == number)
+            .cloned()
+            .ok_or_else(|| Error::Usage(format!("partition {number} does not exist")))?;
+        let offset = entry.start_byte(sec);
+        let len_bytes = entry.len_bytes(sec);
+        let clean_label = label.map(str::trim).filter(|s| !s.is_empty());
+        let fs_plan = crate::part_format::plan_format(fs, sec, len_bytes, clean_label)?;
+        let pending = PendingFormat {
+            partition: number,
+            offset,
+            len_bytes,
+            fs,
+            label: fs_plan.volume_label.clone(),
+            plan: fs_plan,
+        };
+        let (new_guid, new_mbr_type) = match scheme {
+            Scheme::Gpt => (Some(gpt::parse_type_alias(fs.gpt_type_alias())?), None),
+            Scheme::Mbr => (None, Some(mbr::parse_type_alias(fs.mbr_type_alias())?)),
+        };
+
+        self.push_undo();
+        if let Some(entries) = self.after.entries_mut()
+            && let Some(slot) = entries.iter_mut().find(|e| e.number == number)
+        {
+            if let Some(g) = new_guid {
+                slot.type_guid = g;
+            }
+            if let Some(m) = new_mbr_type {
+                slot.mbr_type = m;
+            }
+        }
+        self.touched_ranges.push((offset, len_bytes));
+        let label_note = pending
+            .label
+            .as_deref()
+            .map_or(String::new(), |lbl| format!(", label='{lbl}'"));
+        self.ops.push(PlanOp {
+            kind: DiffKind::Format,
+            partition: Some(number),
+            summary: format!(
+                "Format partition {number} as {} ({len_bytes} B, {} {} B{label_note})",
+                fs.display_name(),
+                pending.plan.unit_kind,
+                pending.plan.unit_size
+            ),
+        });
+        self.pending_formats.push(pending.clone());
         self.recompute_badges();
         Ok(pending)
     }
@@ -1216,8 +1323,12 @@ impl PartPlan {
             .any(|r| r.plan.direction != "noop")
     }
 
-    /// Save automatic backup (unless `no_backup`), execute strict shrink -> table -> grow order,
-    /// and `sync_all()`.
+    fn has_effective_format(&self) -> bool {
+        !self.pending_formats.is_empty()
+    }
+
+    /// Save automatic backup (unless `no_backup`), execute strict shrink -> table -> grow -> format
+    /// order, and `sync_all()`.
     ///
     /// Never notifies the OS kernel (no `BLKPG`, `BLKRRPART`, or `IOCTL_DISK_UPDATE_PROPERTIES`).
     pub(crate) fn apply(
@@ -1226,7 +1337,7 @@ impl PartPlan {
         no_backup: bool,
     ) -> Result<ApplyResult> {
         let table_changed = self.has_table_change();
-        if !table_changed && !self.has_effective_resize() {
+        if !table_changed && !self.has_effective_resize() && !self.has_effective_format() {
             return Ok(ApplyResult {
                 backup_path: None,
                 bytes_written: 0,
@@ -1277,6 +1388,18 @@ impl PartPlan {
             .filter(|r| r.plan.direction == "grow")
         {
             crate::part_resize::apply_resize(&src.path, r.offset, r.current_len, r.target_len)?;
+        }
+
+        // 4. Format staged partitions AFTER partition table (and updated type GUID/byte) is synced.
+        for f in &self.pending_formats {
+            crate::part_format::format_slice(
+                &src.path,
+                f.offset,
+                f.len_bytes,
+                f.fs,
+                self.sector_size,
+                f.label.as_deref(),
+            )?;
         }
 
         Ok(ApplyResult {
@@ -1365,7 +1488,7 @@ impl PartPlan {
         temp.as_file_mut().sync_all()?;
         let temp_path = temp.path().to_path_buf();
 
-        // Execute strict shrink -> table -> grow order on the temporary copy only.
+        // Execute strict shrink -> table -> grow -> format order on the temporary copy only.
         for r in self
             .pending_resizes
             .iter()
@@ -1380,6 +1503,16 @@ impl PartPlan {
             .filter(|r| r.plan.direction == "grow")
         {
             crate::part_resize::apply_resize(&temp_path, r.offset, r.current_len, r.target_len)?;
+        }
+        for f in &self.pending_formats {
+            crate::part_format::format_slice(
+                &temp_path,
+                f.offset,
+                f.len_bytes,
+                f.fs,
+                self.sector_size,
+                f.label.as_deref(),
+            )?;
         }
         temp.as_file_mut().sync_all()?;
         temp.persist_noclobber(&abs_out).map_err(|e| {
@@ -1748,6 +1881,8 @@ pub(crate) enum PartCmd {
     Grow(GrowArgs),
     /// Resize both the filesystem inside a partition and its GPT/MBR boundary offline (dry-run by default).
     Resize(ResizeArgs),
+    /// Format a partition cleanly as FAT16, FAT32, exFAT, Ext4, or NTFS (dry-run by default; disk-only).
+    Format(FormatArgs),
     /// Repair a damaged Primary or Backup GPT, stale backup LBA, or missing Protective MBR (dry-run by default).
     Repair(CommonWriteArgs),
     /// Scan unallocated regions for filesystems (Ext, FAT/exFAT, NTFS, HFS+/HFSX, APFS) and propose/write entries.
@@ -1879,6 +2014,24 @@ pub(crate) struct ResizeArgs {
     #[cfg_attr(feature = "cli", arg(long))]
     pub size: String,
     /// Copy --source strictly read-only to a brand-new image file and resize the copy instead.
+    #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
+    pub out_image: Option<PathBuf>,
+}
+
+#[cfg_attr(feature = "cli", derive(Args))]
+pub(crate) struct FormatArgs {
+    #[cfg_attr(feature = "cli", command(flatten))]
+    pub write: CommonWriteArgs,
+    /// Partition number (1-based) to format.
+    #[cfg_attr(feature = "cli", arg(long))]
+    pub partition: u32,
+    /// Target filesystem type to create inside the partition.
+    #[cfg_attr(feature = "cli", arg(long, value_enum))]
+    pub fs: crate::part_format::FsType,
+    /// Optional volume label (validated against the chosen filesystem's limits).
+    #[cfg_attr(feature = "cli", arg(long, value_name = "NAME"))]
+    pub label: Option<String>,
+    /// Copy --source strictly read-only to a brand-new image file and format the copy instead.
     #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
     pub out_image: Option<PathBuf>,
 }
@@ -2153,6 +2306,7 @@ pub(crate) fn run(args: PartArgs, output: Output) -> Result<()> {
             finish_plan(&plan, &a.write, do_write, output, None)
         }
         PartCmd::Resize(a) => cmd_resize(a, output),
+        PartCmd::Format(a) => cmd_format(a, output),
         PartCmd::Repair(w) => {
             let do_write = resolve_write_mode(
                 &w.source,
@@ -2257,6 +2411,89 @@ fn cmd_resize(a: ResizeArgs, output: Output) -> Result<()> {
         return Ok(());
     }
 
+    finish_plan(&plan, &a.write, do_in_place, output, Some(extra))
+}
+
+fn cmd_format(a: FormatArgs, output: Output) -> Result<()> {
+    if output.agent && (a.write.allow_write || a.write.i_understand_this_erases.is_some()) {
+        return Err(Error::AgentOverride);
+    }
+    if a.out_image.is_some() && (a.write.allow_write || a.write.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --out-image with in-place write flags (--allow-write / --i-understand-this-erases)".into(),
+        ));
+    }
+    let do_in_place = if a.out_image.is_some() {
+        false
+    } else {
+        resolve_write_mode(
+            &a.write.source,
+            a.write.dry_run,
+            a.write.allow_write,
+            a.write.i_understand_this_erases.as_deref(),
+            output.agent,
+        )?
+    };
+    let mut plan = PartPlan::load(&a.write.source)?;
+    let pending = plan.stage_format(a.partition, a.fs, a.label.as_deref())?;
+    let extra = serde_json::json!({ "format_plan": pending.plan });
+
+    if let Some(ref out_path) = a.out_image
+        && !a.write.dry_run
+    {
+        let res = plan.apply_out_image(out_path, a.write.backup.as_deref())?;
+        let report = serde_json::json!({
+            "mode": "out_image",
+            "written": true,
+            "source_modified": false,
+            "out_image": out_path.to_string_lossy(),
+            "bytes_written": res.bytes_written,
+            "sectors_written": res.sectors_written,
+            "backup_path": res.backup_path,
+            "source": plan.source_path.to_string_lossy(),
+            "operations": plan.ops,
+            "format_plan": pending.plan,
+            "before": serialize_table(&plan.before, None),
+            "after": serialize_table(&plan.after, None),
+            "kernel_notified": false,
+            "notice": res.notice,
+            "warnings": plan.warnings,
+        });
+        if a.write.json || output.agent {
+            return output.report(&report);
+        }
+        let mut out = io::stdout().lock();
+        for op in &plan.ops {
+            writeln!(out, "Applied (copy): {}", op.summary)?;
+        }
+        writeln!(out, "Formatted copy written to: {}", out_path.display())?;
+        writeln!(out, "Source image remained strictly read-only.")?;
+        for warn in &plan.warnings {
+            writeln!(out, "Warning: {warn}")?;
+        }
+        writeln!(out, "{}", res.notice)?;
+        return Ok(());
+    }
+
+    if !do_in_place && !a.write.json && !output.agent {
+        let mut out = io::stdout().lock();
+        let fp = &pending.plan;
+        writeln!(
+            out,
+            "Format preview: fs={} sector_size={} B {}_size={} B total_{}s={} label={} volume_id={} gpt_type={} mbr_type={}",
+            fp.filesystem,
+            fp.sector_size,
+            fp.unit_kind,
+            fp.unit_size,
+            fp.unit_kind,
+            fp.total_units,
+            fp.volume_label.as_deref().unwrap_or("-"),
+            fp.volume_id,
+            fp.gpt_type_guid,
+            fp.mbr_type_byte,
+        )?;
+    }
     finish_plan(&plan, &a.write, do_in_place, output, Some(extra))
 }
 

@@ -82,18 +82,20 @@ If nothing matches, `necrofs` emits `TARGETED_NO_MATCH`: unnamed carved data req
 
 ## Partition table editing and offline resizing (read-only planning and disk-only writes)
 
-Use the `part` subcommand to inspect, plan, resize, repair, recover, or back up GPT/MBR partition tables and supported filesystems (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused) on raw disks or raw `.img` files:
+Use the `part` subcommand to inspect, plan, format (FAT16, FAT32, exFAT, Ext4, NTFS), resize, repair, recover, or back up GPT/MBR partition tables and supported filesystems (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused) on raw disks or raw `.img` files:
 
 ```sh
 necrofs part list --source copy.img --json
 necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part format --source copy.img --partition 1 --fs ext4 --label DATA --dry-run
+necrofs part format --source copy.img --partition 1 --fs exfat --out-image formatted.img
 necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
 necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
 necrofs part recover --source copy.img --dry-run
 necrofs part backup --source copy.img --out table.nfpart
 ```
 
-Agents can run `part list`, `part backup`, `--dry-run` previews, and `part resize --out-image` (keeping `--source` strictly `O_RDONLY`), but any in-place write flags (`--allow-write`, `--i-understand-this-erases`) are unconditionally refused with `HUMAN_REQUIRED` (exit 22). Human writes update disk sectors only without notifying the OS kernel (`kernel_notified: false`).
+Agents can run `part list`, `part backup`, `--dry-run` previews, and `--out-image` copy operations (`part format --out-image` / `part resize --out-image`, keeping `--source` strictly `O_RDONLY`), but any in-place write flags (`--allow-write`, `--i-understand-this-erases`) are unconditionally refused with `HUMAN_REQUIRED` (exit 22). Human writes update disk sectors only without notifying the OS kernel (`kernel_notified: false`).
 
 ## Integrity checking, pro forensics, forensic containers, and mount-free writes
 

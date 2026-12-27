@@ -227,10 +227,16 @@ fn decode_lzvn_chunk(data: &[u8], limit: usize) -> Result<Vec<u8>> {
 /// Pure-Rust LZVN decoder following Apple's BSD-3-Clause `lzvn_decode_base.c` opcode specification.
 pub(crate) fn decode_lzvn(src: &[u8], max_out: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(max_out.min(L::CHUNK_SIZE));
+    decode_lzvn_into(src, &mut out, max_out)?;
+    Ok(out)
+}
+
+fn decode_lzvn_into(src: &[u8], out: &mut Vec<u8>, max_total_out: usize) -> Result<()> {
     let mut pos = 0usize;
     let mut prev_dist = 0usize;
     // Bound total loop iterations against hostile streams of NOP bytes.
-    let max_ops = src.len().saturating_add(max_out).saturating_add(16);
+    let block_budget = max_total_out.saturating_sub(out.len());
+    let max_ops = src.len().saturating_add(block_budget).saturating_add(16);
     let mut ops = 0usize;
 
     while pos < src.len() {
@@ -261,14 +267,14 @@ pub(crate) fn decode_lzvn(src: &[u8], max_out: usize) -> Result<Vec<u8>> {
             let len =
                 usize::from(*src.get(pos + 1).ok_or_else(|| invalid("truncated lrg_l"))?) + 16;
             pos += 2;
-            copy_literals(src, &mut pos, &mut out, len, max_out)?;
+            copy_literals(src, &mut pos, out, len, max_total_out)?;
             continue;
         }
         if (0xE1..=0xEF).contains(&opc) {
             // sml_l: literal length = opc & 0x0F
             let len = usize::from(opc & 0x0F);
             pos += 1;
-            copy_literals(src, &mut pos, &mut out, len, max_out)?;
+            copy_literals(src, &mut pos, out, len, max_total_out)?;
             continue;
         }
         if opc == 0xF0 {
@@ -276,14 +282,14 @@ pub(crate) fn decode_lzvn(src: &[u8], max_out: usize) -> Result<Vec<u8>> {
             let mlen =
                 usize::from(*src.get(pos + 1).ok_or_else(|| invalid("truncated lrg_m"))?) + 16;
             pos += 2;
-            copy_match(&mut out, prev_dist, mlen, max_out)?;
+            copy_match(out, prev_dist, mlen, max_total_out)?;
             continue;
         }
         if (0xF1..=0xFF).contains(&opc) {
             // sml_m: match length = opc & 0x0F, distance = prev_dist
             let mlen = usize::from(opc & 0x0F);
             pos += 1;
-            copy_match(&mut out, prev_dist, mlen, max_out)?;
+            copy_match(out, prev_dist, mlen, max_total_out)?;
             continue;
         }
 
@@ -324,11 +330,11 @@ pub(crate) fn decode_lzvn(src: &[u8], max_out: usize) -> Result<Vec<u8>> {
             (l, m, d)
         };
 
-        copy_literals(src, &mut pos, &mut out, lit_len, max_out)?;
-        copy_match(&mut out, dist, match_len, max_out)?;
+        copy_literals(src, &mut pos, out, lit_len, max_total_out)?;
+        copy_match(out, dist, match_len, max_total_out)?;
     }
 
-    Ok(out)
+    Ok(())
 }
 
 fn copy_literals(
@@ -468,28 +474,27 @@ pub(crate) fn decode_lzfse(src: &[u8], max_out: usize) -> Result<Vec<u8>> {
                 let payload = src
                     .get(start..end)
                     .ok_or_else(|| invalid("bvxn payload truncated"))?;
-                if out.len().saturating_add(n_raw) > max_out {
+                let target_end = out
+                    .len()
+                    .checked_add(n_raw)
+                    .ok_or_else(|| invalid("bvxn output overflow"))?;
+                if target_end > max_out {
                     return Err(invalid("bvxn block exceeds output bound"));
                 }
-                let decoded = decode_lzvn(payload, n_raw)?;
-                if decoded.len() != n_raw {
+                decode_lzvn_into(payload, &mut out, target_end)?;
+                if out.len() != target_end {
                     return Err(invalid("bvxn decoded size mismatch"));
                 }
-                out.extend_from_slice(&decoded);
                 pos = end;
             }
             LZFSE_MAGIC_V1 => {
-                let (block, next) =
-                    decode_lzfse_v1(&src[pos..], max_out.saturating_sub(out.len()))?;
-                out.extend_from_slice(&block);
+                let next = decode_lzfse_v1_into(&src[pos..], &mut out, max_out)?;
                 pos = pos
                     .checked_add(next)
                     .ok_or_else(|| invalid("bvx1 offset overflow"))?;
             }
             LZFSE_MAGIC_V2 => {
-                let (block, next) =
-                    decode_lzfse_v2(&src[pos..], max_out.saturating_sub(out.len()))?;
-                out.extend_from_slice(&block);
+                let next = decode_lzfse_v2_into(&src[pos..], &mut out, max_out)?;
                 pos = pos
                     .checked_add(next)
                     .ok_or_else(|| invalid("bvx2 offset overflow"))?;
@@ -688,7 +693,8 @@ fn build_val_table(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decode_lzfse_payload(
+fn decode_lzfse_payload_into(
+    out: &mut Vec<u8>,
     n_raw: usize,
     n_literals: usize,
     n_matches: usize,
@@ -704,114 +710,122 @@ fn decode_lzfse_payload(
     m_freq: &[u16; M_SYMBOLS],
     d_freq: &[u16; D_SYMBOLS],
     lit_freq: &[u16; LIT_SYMBOLS],
-) -> Result<Vec<u8>> {
-    if n_literals > n_raw.saturating_add(4) {
+) -> Result<()> {
+    if n_literals > n_raw.saturating_add(64) {
         return Err(invalid("LZFSE literal count exceeds output"));
     }
     if n_matches > n_raw.saturating_add(4) {
         return Err(invalid("LZFSE match count exceeds output"));
     }
-    let lit_table = build_lit_table(lit_freq)?;
-    let l_table = build_val_table(L_STATES, l_freq, &L_EXTRA_BITS, &L_BASE_VALUE)?;
-    let m_table = build_val_table(M_STATES, m_freq, &M_EXTRA_BITS, &M_BASE_VALUE)?;
-    let d_table = build_val_table(D_STATES, d_freq, &D_EXTRA_BITS, &D_BASE_VALUE)?;
+    let start_len = out.len();
+    let target_end = start_len
+        .checked_add(n_raw)
+        .ok_or_else(|| invalid("LZFSE output size overflow"))?;
 
-    // Decode all literals from 4 interleaved FSE streams.
-    let mut lit_reader = FseBitReader::new(lit_payload, lit_bits)?;
+    // Decode all literals from 4 interleaved FSE streams when present.
     let mut literals = Vec::with_capacity(n_literals);
-    let mut i = 0usize;
-    while i < n_literals {
-        for slot in &mut lit_states {
-            let st = usize::from(*slot);
-            let e = lit_table
-                .get(st)
-                .ok_or_else(|| invalid("LZFSE literal state out of range"))?;
-            let bits = lit_reader.get_bits(e.k)? as i32;
-            let next = i32::from(e.delta) + bits;
-            if next < 0 || next >= LIT_STATES as i32 {
-                return Err(invalid("LZFSE literal next state invalid"));
-            }
-            *slot = next as u16;
-            if i < n_literals {
-                literals.push(e.symbol);
-                i += 1;
+    if n_literals > 0 {
+        let lit_table = build_lit_table(lit_freq)?;
+        let mut lit_reader = FseBitReader::new(lit_payload, lit_bits)?;
+        let mut i = 0usize;
+        while i < n_literals {
+            for slot in &mut lit_states {
+                let st = usize::from(*slot);
+                let e = lit_table
+                    .get(st)
+                    .ok_or_else(|| invalid("LZFSE literal state out of range"))?;
+                let bits = lit_reader.get_bits(e.k)? as i32;
+                let next = i32::from(e.delta) + bits;
+                if next < 0 || next >= LIT_STATES as i32 {
+                    return Err(invalid("LZFSE literal next state invalid"));
+                }
+                *slot = next as u16;
+                if i < n_literals {
+                    literals.push(e.symbol);
+                    i += 1;
+                }
             }
         }
     }
 
-    // Decode L/M/D sequences and materialize output.
-    let mut lmd_reader = FseBitReader::new(lmd_payload, lmd_bits)?;
-    let mut out = Vec::with_capacity(n_raw.min(L::CHUNK_SIZE));
+    // Decode L/M/D sequences and materialize output into the shared sliding window `out`.
     let mut lit_pos = 0usize;
     let mut prev_dist = 0usize;
 
-    for _ in 0..n_matches {
-        let l_e = *l_table
-            .get(usize::from(l_state))
-            .ok_or_else(|| invalid("LZFSE L state out of range"))?;
-        let l_bits = lmd_reader.get_bits(l_e.total_bits)?;
-        let l_k = l_e.total_bits - l_e.value_bits;
-        l_state = (i32::from(l_e.delta) + (l_bits >> l_e.value_bits) as i32)
-            .try_into()
-            .map_err(|_| invalid("LZFSE L next state invalid"))?;
-        let lit_len = (l_e.vbase + (l_bits & ((1u32 << l_e.value_bits) - 1))) as usize;
-        let _ = l_k;
+    if n_matches > 0 {
+        let l_table = build_val_table(L_STATES, l_freq, &L_EXTRA_BITS, &L_BASE_VALUE)?;
+        let m_table = build_val_table(M_STATES, m_freq, &M_EXTRA_BITS, &M_BASE_VALUE)?;
+        let d_table = build_val_table(D_STATES, d_freq, &D_EXTRA_BITS, &D_BASE_VALUE)?;
+        let mut lmd_reader = FseBitReader::new(lmd_payload, lmd_bits)?;
 
-        let m_e = *m_table
-            .get(usize::from(m_state))
-            .ok_or_else(|| invalid("LZFSE M state out of range"))?;
-        let m_bits = lmd_reader.get_bits(m_e.total_bits)?;
-        m_state = (i32::from(m_e.delta) + (m_bits >> m_e.value_bits) as i32)
-            .try_into()
-            .map_err(|_| invalid("LZFSE M next state invalid"))?;
-        let match_len = (m_e.vbase + (m_bits & ((1u32 << m_e.value_bits) - 1))) as usize;
+        for _ in 0..n_matches {
+            let l_e = *l_table
+                .get(usize::from(l_state))
+                .ok_or_else(|| invalid("LZFSE L state out of range"))?;
+            let l_bits = lmd_reader.get_bits(l_e.total_bits)?;
+            let l_k = l_e.total_bits - l_e.value_bits;
+            l_state = (i32::from(l_e.delta) + (l_bits >> l_e.value_bits) as i32)
+                .try_into()
+                .map_err(|_| invalid("LZFSE L next state invalid"))?;
+            let lit_len = (l_e.vbase + (l_bits & ((1u32 << l_e.value_bits) - 1))) as usize;
+            let _ = l_k;
 
-        let d_e = *d_table
-            .get(usize::from(d_state))
-            .ok_or_else(|| invalid("LZFSE D state out of range"))?;
-        let d_bits = lmd_reader.get_bits(d_e.total_bits)?;
-        d_state = (i32::from(d_e.delta) + (d_bits >> d_e.value_bits) as i32)
-            .try_into()
-            .map_err(|_| invalid("LZFSE D next state invalid"))?;
-        let d_raw = (d_e.vbase + (d_bits & ((1u32 << d_e.value_bits) - 1))) as usize;
-        let dist = if d_raw == 0 { prev_dist } else { d_raw };
-        prev_dist = dist;
+            let m_e = *m_table
+                .get(usize::from(m_state))
+                .ok_or_else(|| invalid("LZFSE M state out of range"))?;
+            let m_bits = lmd_reader.get_bits(m_e.total_bits)?;
+            m_state = (i32::from(m_e.delta) + (m_bits >> m_e.value_bits) as i32)
+                .try_into()
+                .map_err(|_| invalid("LZFSE M next state invalid"))?;
+            let match_len = (m_e.vbase + (m_bits & ((1u32 << m_e.value_bits) - 1))) as usize;
 
-        let lit_end = lit_pos
-            .checked_add(lit_len)
-            .ok_or_else(|| invalid("LZFSE literal cursor overflow"))?;
-        let slice = literals
-            .get(lit_pos..lit_end)
-            .ok_or_else(|| invalid("LZFSE literal stream exhausted"))?;
-        if out.len().saturating_add(lit_len) > n_raw {
-            return Err(invalid("LZFSE literal exceeds n_raw"));
-        }
-        out.extend_from_slice(slice);
-        lit_pos = lit_end;
+            let d_e = *d_table
+                .get(usize::from(d_state))
+                .ok_or_else(|| invalid("LZFSE D state out of range"))?;
+            let d_bits = lmd_reader.get_bits(d_e.total_bits)?;
+            d_state = (i32::from(d_e.delta) + (d_bits >> d_e.value_bits) as i32)
+                .try_into()
+                .map_err(|_| invalid("LZFSE D next state invalid"))?;
+            let d_raw = (d_e.vbase + (d_bits & ((1u32 << d_e.value_bits) - 1))) as usize;
+            let dist = if d_raw == 0 { prev_dist } else { d_raw };
+            prev_dist = dist;
 
-        if match_len > 0 {
-            copy_match(&mut out, dist, match_len, n_raw)?;
+            let lit_end = lit_pos
+                .checked_add(lit_len)
+                .ok_or_else(|| invalid("LZFSE literal cursor overflow"))?;
+            let slice = literals
+                .get(lit_pos..lit_end)
+                .ok_or_else(|| invalid("LZFSE literal stream exhausted"))?;
+            if out.len().saturating_add(lit_len) > target_end {
+                return Err(invalid("LZFSE literal exceeds n_raw"));
+            }
+            out.extend_from_slice(slice);
+            lit_pos = lit_end;
+
+            if match_len > 0 {
+                copy_match(out, dist, match_len, target_end)?;
+            }
         }
     }
 
-    // Emit any trailing literals after the final match.
-    if lit_pos < literals.len() {
-        let tail = &literals[lit_pos..];
-        if out.len().saturating_add(tail.len()) > n_raw {
-            return Err(invalid("LZFSE trailing literals exceed n_raw"));
-        }
-        out.extend_from_slice(tail);
+    // Apple's encoder pads `n_literals` up to a multiple of 4 (0..3 unused bytes remain when
+    // `n_matches` already produced `n_raw` bytes). Only copy remaining literals when needed.
+    if out.len() < target_end && lit_pos < literals.len() {
+        let need = target_end - out.len();
+        let avail = literals.len() - lit_pos;
+        let take = need.min(avail);
+        out.extend_from_slice(&literals[lit_pos..lit_pos + take]);
     }
-    if out.len() != n_raw {
+    if out.len() != target_end {
         return Err(invalid(format!(
             "LZFSE decoded length mismatch ({} != {n_raw})",
-            out.len()
+            out.len().saturating_sub(start_len)
         )));
     }
-    Ok(out)
+    Ok(())
 }
 
-fn decode_lzfse_v1(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
+fn decode_lzfse_v1_into(buf: &[u8], out: &mut Vec<u8>, max_out: usize) -> Result<usize> {
     // Apple lzfse_compressed_block_header_v1 layout:
     // magic(4), n_raw(4), n_payload(4), n_literals(4), n_matches(4),
     // n_literal_payload(4), n_lmd_payload(4), literal_bits(4), literal_state[4](8),
@@ -822,7 +836,7 @@ fn decode_lzfse_v1(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
         return Err(invalid("truncated LZFSE bvx1 header"));
     }
     let n_raw = le32(buf, 4).ok_or_else(|| invalid("short bvx1 n_raw"))? as usize;
-    if n_raw > max_out {
+    if out.len().saturating_add(n_raw) > max_out {
         return Err(invalid("LZFSE bvx1 block exceeds output bound"));
     }
     let n_payload = le32(buf, 8).ok_or_else(|| invalid("short bvx1 n_payload"))? as usize;
@@ -868,7 +882,8 @@ fn decode_lzfse_v1(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
         return Err(invalid("bvx1 payload truncated"));
     }
 
-    let decoded = decode_lzfse_payload(
+    decode_lzfse_payload_into(
+        out,
         n_raw,
         n_literals,
         n_matches,
@@ -885,15 +900,15 @@ fn decode_lzfse_v1(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
         &d_freq,
         &lit_freq,
     )?;
-    Ok((decoded, payload_end))
+    Ok(payload_end)
 }
 
-fn decode_lzfse_v2(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
+fn decode_lzfse_v2_into(buf: &[u8], out: &mut Vec<u8>, max_out: usize) -> Result<usize> {
     if buf.len() < 32 {
         return Err(invalid("truncated LZFSE bvx2 header"));
     }
     let n_raw = le32(buf, 4).ok_or_else(|| invalid("short bvx2 n_raw"))? as usize;
-    if n_raw > max_out {
+    if out.len().saturating_add(n_raw) > max_out {
         return Err(invalid("LZFSE bvx2 block exceeds output bound"));
     }
     let pf0 = le64(buf, 8).ok_or_else(|| invalid("short bvx2 pf0"))?;
@@ -924,7 +939,9 @@ fn decode_lzfse_v2(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
     }
     let total_freqs = L_SYMBOLS + M_SYMBOLS + D_SYMBOLS + LIT_SYMBOLS;
     let mut freqs = vec![0u16; total_freqs];
-    decode_v2_freqs(&buf[32..header_size], &mut freqs)?;
+    if header_size > 32 {
+        decode_v2_freqs(&buf[32..header_size], &mut freqs)?;
+    }
 
     let mut l_freq = [0u16; L_SYMBOLS];
     let mut m_freq = [0u16; M_SYMBOLS];
@@ -944,7 +961,8 @@ fn decode_lzfse_v2(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
     if total_end > buf.len() {
         return Err(invalid("bvx2 payload truncated"));
     }
-    let decoded = decode_lzfse_payload(
+    decode_lzfse_payload_into(
+        out,
         n_raw,
         n_literals,
         n_matches,
@@ -961,7 +979,7 @@ fn decode_lzfse_v2(buf: &[u8], max_out: usize) -> Result<(Vec<u8>, usize)> {
         &d_freq,
         &lit_freq,
     )?;
-    Ok((decoded, total_end))
+    Ok(total_end)
 }
 
 /// Decode Apple LZFSE v2 prefix-coded symbol frequency tables.

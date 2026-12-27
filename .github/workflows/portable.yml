@@ -109,3 +109,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/device_test_windows.ps1 -Unplug
+
+  interop:
+    # Real OS userspace tool interoperability on disposable temp images (no mount, no /dev).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Rust toolchain
+        run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal && rustup default ${{ env.RUST_VERSION }}
+      - name: Install userspace filesystem and container tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y e2fsprogs dosfstools exfatprogs ntfs-3g xfsprogs btrfs-progs f2fs-tools qemu-utils
+      - name: Run real OS tool interoperability suite
+        run: cargo test --locked --test os_interop -- --nocapture

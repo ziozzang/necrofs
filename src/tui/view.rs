@@ -637,16 +637,14 @@ fn regions(app: &mut App, s: &mut Screen, r: Rect) {
             let (note, style) = if let Some(trouble) = &d.refused[*n] {
                 (trouble.explain(l).1, t.marked())
             } else if region::describe(region.fs, l).1 {
+                (l.t("Enter chooses this range."), t.folder())
+            } else if region.fs == region::FsKind::Encrypted {
                 (
-                    l.t("Enter chooses this range."),
-                    t.folder(),
+                    l.t("Encrypted volume. Press U to unlock read-only."),
+                    t.marked(),
                 )
             } else {
-                (
-                    l.t("This kind cannot be scanned yet.",
-                    ),
-                    t.faint(),
-                )
+                (l.t("This kind cannot be scanned yet."), t.faint())
             };
             lines.extend(paragraph(note, style));
         }
@@ -1409,6 +1407,7 @@ fn progress(app: &App, s: &mut Screen) {
         Task::Search => l.t("Searching the disk"),
         Task::Recognize => l.t("Checking the reconnected disk"),
         Task::Probe => l.t("Checking the range"),
+        Task::Unlock => l.t("Unlocking encrypted volume"),
         Task::Scan(Depth::Quick) => l.t("Quick scan"),
         Task::Scan(Depth::Full) => l.t("Full scan"),
         Task::Scan(Depth::Targeted) => l.t("Targeted scan"),
@@ -1418,6 +1417,8 @@ fn progress(app: &App, s: &mut Screen) {
         Task::Image => l.t("Making an image"),
         Task::Clone(false) => l.t("Planning the clone"),
         Task::Clone(true) => l.t("Cloning"),
+        Task::Diff => l.t("Comparing images"),
+        Task::Artifacts => l.t("Extracting OS artifacts"),
         Task::Read => return,
     };
     let long = matches!(

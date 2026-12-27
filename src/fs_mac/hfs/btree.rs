@@ -329,15 +329,27 @@ fn find_leftmost_leaf(
 /// Compare two UTF-16BE HFS+/HFSX filenames.
 ///
 /// For HFSX with `key_compare_type == 0xBC`, performs strict binary code-unit comparison
-/// (case-sensitive). Otherwise uses Unicode simple case folding (TN1150 Appendix B subset:
-/// ASCII + standard lowercase folding).
+/// (case-sensitive). Otherwise follows Apple TN1150 `FastUnicodeCompare`:
+/// - skips the 16 default-ignorable formatting code units (`0x200C..=0x200F`,
+///   `0x202A..=0x202E`, `0x206A..=0x206F`, `0xFEFF`),
+/// - maps `U+0000` (NUL) to `0xFFFF` (matching `gLowerCaseTable[0x0000] == 0xFFFF`,
+///   so `\0\0\0\0HFS+ Private Data` sorts after regular filenames),
+/// - folds uppercase Latin code units to lowercase.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compare_names(a: &[u16], b: &[u16], binary: bool) -> std::cmp::Ordering {
     if binary {
         return a.cmp(b);
     }
+    let is_ignorable = |u: u16| -> bool {
+        matches!(
+            u,
+            0x200C..=0x200F | 0x202A..=0x202E | 0x206A..=0x206F | 0xFEFF
+        )
+    };
     let fold = |u: u16| -> u16 {
-        if (0x0041..=0x005A).contains(&u)
+        if u == 0x0000 {
+            0xFFFF
+        } else if (0x0041..=0x005A).contains(&u)
             || (0x00C0..=0x00D6).contains(&u)
             || (0x00D8..=0x00DE).contains(&u)
         {
@@ -346,13 +358,21 @@ pub(crate) fn compare_names(a: &[u16], b: &[u16], binary: bool) -> std::cmp::Ord
             u
         }
     };
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        let ord = fold(x).cmp(&fold(y));
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
+    let mut ai = a.iter().copied().filter(|&u| !is_ignorable(u)).map(fold);
+    let mut bi = b.iter().copied().filter(|&u| !is_ignorable(u)).map(fold);
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(x), Some(y)) => {
+                let ord = x.cmp(&y);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, None) => return std::cmp::Ordering::Equal,
         }
     }
-    a.len().cmp(&b.len())
 }
 
 /// Decode UTF-16BE code units into a Rust String (replacing lone surrogates with U+FFFD).

@@ -1,5 +1,43 @@
 # Changes
 
+## 1.0.0
+
+Integrates all `v1.0.0` features with **zero new external crates** (`zstd =0.14.3` & `zstd-sys =2.1.2` stay pinned): expands read-only filesystem coverage from 8 to **12 filesystem families** (adding **OpenZFS**, **ISO 9660**, **UDF 2.60**, and **SquashFS v4.0**), adds a **pure-Rust partition formatter** (`necrofs part format` + TUI `f`), **offline HTML/Markdown forensic reports** (`necrofs report`), **universal unallocated file carving** (`necrofs carve`, 14+ formats), **zero-crate YARA-lite rule matching** (`--rules`), **read-only HTTP/1.1 evidence server** (`necrofs serve`) + custom remote HTTP auth headers, **TUI completion** (`U`/`D`/`A`/`L` + masked `Field::Secret`), **8-language TUI & README localization** (`en`, `ko`, `zh`, `ja`, `fr`, `de`, `pt`, `es` + root `--lang`), and a **real OS tool interoperability suite** (`tests/os_interop.rs` + CI `interop` job) with real-world VHDX and `mkntfs` compatibility fixes.
+
+### New
+
+- **Real OS tool interoperability suite & compatibility fixes (`tests/os_interop.rs`, `.github/workflows/portable.yml`)**:
+  - Exercises real Linux userspace tools (`e2fsprogs`, `dosfstools`, `exfatprogs`, `ntfs-3g`, `xfsprogs`, `btrfs-progs`, `f2fs-tools`, `qemu-utils`) and macOS `hdiutil` (`UDRW`/`UDZO`/`ULFO` DMG + HFS+) on disposable temp images (no mounts, no `/dev`, no `sudo`).
+  - Fixes VHDX `Page 83 Data` metadata recognition (`src/disk/container/vhdx.rs`) and real `mkntfs` `$MFT` growth handling (`src/fs_write/ntfs.rs`).
+- **4 new read-only filesystem families (`src/fs_zfs/`, `src/fs_iso/`, `src/fs_squashfs/`)**:
+  - **OpenZFS** (single-vdev / single-member mirror, read-only): vdev labels L0–L3, XDR `nvlist`, uberblock ring, MOS/DSL datasets, snapshots & checkpoints, MicroZAP/FatZAP, SA & legacy znode MACB timestamps, Fletcher-4/SHA-256 verification, and LZ4/gzip/zstd decompression. Refuses repair with `ZFS_REPAIR_UNSUPPORTED`; warns honestly on `ZFS_ENCRYPTED`, `ZFS_MISSING_VDEV`, and `ZFS_BLK_CHECKSUM_BAD`.
+  - **ISO 9660** (ECMA-119, Joliet UTF-16BE, Rock Ridge SUSP/RRIP) and **UDF 2.60** (ECMA-167, AVDP/VDS/FSD, FE/EFE, OSTA CS0).
+  - **SquashFS v4.0** (gzip/zlib, LZ4, zstd; metadata blocks, fragment table, basic/extended inodes). Optical & SquashFS repair refused with `READONLY_FS_REPAIR_UNSUPPORTED`.
+  - Adds remote probe optimizations (`only_partition`, `is_ext_primary`, partitioned-disk ZFS skip).
+- **Pure-Rust partition formatter (`src/part_format/`, `necrofs part format`, TUI `f`)**:
+  - Formats active MBR/GPT partitions to `fat16`, `fat32`, `exfat`, `ext4`, or `ntfs` under existing dry-run / `--allow-write` / `--i-understand-this-erases <EXACT_SOURCE>` gates (refused in `--agent` mode), verified with real OS `fsck.vfat`, `fsck.exfat`, `e2fsck`, and `ntfsfix`.
+- **Offline forensic reporting, universal carving & YARA-lite (`src/report.rs`, `src/forensics/carve_uni.rs`, `src/forensics/yara.rs`)**:
+  - `necrofs report`: single-file offline HTML (inline CSS only, zero CDN/JS/fonts, strict HTML escaping) or Markdown case reports combining summary, S.M.A.R.T., integrity check, `--before` diff & ransomware suspects, `--rules` YARA-lite matches, and OS artifacts.
+  - `necrofs carve`: universal unallocated-space carving (14+ formats: PDF, PNG, JPEG, GIF, BMP, MP4/MOV, ZIP/OOXML, 7z, GZIP, ZSTD, SQLite, ELF, PE, OLE2/HWP), skipping live allocated ranges via clean bitmaps (`--include-allocated` overrides), reporting `CARVED` / `UNVERIFIED` with exact offset, validated size, SHA-256/SHA-1/MD5, and Shannon entropy.
+  - YARA-lite (`--rules` on `scan`/`filter`/`dump`/`report`): ASCII/wide/nocase strings, hex wildcards, boolean/quantifier conditions; streams across **all 12 filesystem families** (`YARA_MATCH` flag and `yara_matches`).
+- **Read-only evidence server & remote HTTP auth (`src/serve.rs`, `src/disk/remote.rs`)**:
+  - `necrofs serve`: strictly read-only HTTP/1.1 `HEAD`/`GET` byte-range server (`200`/`206`/`416`; rejects mutating methods with `405`). Optional constant-time Bearer auth (`--token`, `--token-file`, `NECROFS_SERVE_TOKEN`); refuses unauthenticated non-loopback binds unless `--allow-unauthenticated`.
+  - Remote reads gain `--http-header`, `--http-token-file`, and `NECROFS_HTTP_TOKEN` (redacted in `Debug`, omitted from `Selection::args()`, zeroized on drop).
+- **TUI completion & 8-language localization (`src/tui/`, `README.*.md`)**:
+  - Adds masked `Field::Secret` (`zeroize` on drop) and TUI actions `U` (LUKS1/2 & BitLocker read-only unlock), `D` (image diff report), `A` (OS artifacts viewer), `f` (staged partition format), and `L` (cycles all 8 languages and prints the active language name).
+  - Adds Simplified Chinese (`zh`), Japanese (`ja`), French (`fr`), German (`de`), Portuguese (`pt`), and Spanish (`es`) TUI tables (full 8-language parity with 0 missing/unused/overflowing strings) plus `README.{zh,ja,fr,de,pt,es}.md` and top-level `--lang` CLI flag (`auto, en, ko, zh, ja, fr, de, pt, es`).
+
+### Changed
+
+- Version bumped to `1.0.0` across `necrofs`, `necrofs-ffi`, `python/necrofs`, `ffi/include/necrofs.h`, `Cargo.lock` (workspace members only), and all 7 TUI snapshots.
+- CI (`portable.yml`) adds the `interop` matrix job (`ubuntu-latest` and `macos-latest`).
+- `necrofs diff` and `api::scan_for_report` cover all 12 supported filesystem families.
+
+### Known limits
+
+- ZFS, ISO 9660, UDF, and SquashFS v4 are read-only and currently verified against spec-built synthetic images (not yet against images produced by `zpool`, `genisoimage`, `mkudffs`, or `mksquashfs`).
+- Real physical devices, native Windows `chkdsk`, and encrypted/multi-vdev ZFS RAID-Z pools remain out of scope or unsupported (reported honestly via warning codes).
+
 ## 0.9.0
 
 Adds read-only two-image forensic diff and ransomware-suspect detection (`necrofs diff`), pure-Rust user-key encrypted volume unlocking & volume managers (**LUKS1/2**, **BitLocker** 48-digit recovery password, **LVM2** linear/striped, **mdadm RAID0/1/5**), remote HTTP/HTTPS byte-range disk reading + streaming stdout imaging (`image create --out -`), OS forensic artifact extraction (`necrofs artifacts`), mount-free writes (`fs put/mkdir/rm` and TUI `P`) for **NTFS** and **HFS+/HFSX**, integrated TUI workflows (`h` S.M.A.R.T., `k`/`R` check/repair, `g` image/clone wizard, `i` forensic columns + `F4` flags/MACB filters, 135 Korean translations), read-only **C ABI & Python bindings** (`ffi/` `necrofs-ffi` + `python/necrofs/`), and a zero-crate parser fuzz harness with 7 crash/hang/OOM fixes. Zero new external crates added.

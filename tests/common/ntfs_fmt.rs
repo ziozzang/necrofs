@@ -25,6 +25,8 @@ pub struct NtfsFmt {
     pub dirty_logfile: bool,
     /// Extra MFT records (from 16 upward) marked in use in `$MFT:$BITMAP` without contents.
     pub fill_mft_bitmap: bool,
+    /// Mark all remaining data clusters used in `$Bitmap` so `$MFT` cannot grow.
+    pub fill_lcn_bitmap: bool,
     pub label: String,
     pub serial: u64,
 }
@@ -37,6 +39,7 @@ impl Default for NtfsFmt {
             dirty: false,
             dirty_logfile: false,
             fill_mft_bitmap: false,
+            fill_lcn_bitmap: false,
             label: "NECRO".into(),
             serial: 0x1234_5678_9ABC_DEF0,
         }
@@ -392,6 +395,9 @@ pub fn format(opts: &NtfsFmt) -> Vec<u8> {
     bm_set(&mut bm, 0, 2);
     bm_set(&mut bm, MIRR_LCN, 1);
     bm_set(&mut bm, MFT_LCN, next - MFT_LCN);
+    if opts.fill_lcn_bitmap {
+        bm_set(&mut bm, 0, nr_clusters);
+    }
     // Padding bits past the end of the volume are set (never allocatable).
     for c in nr_clusters..(bm_bytes as u64 * 8) {
         bm[(c / 8) as usize] |= 1 << (c % 8);

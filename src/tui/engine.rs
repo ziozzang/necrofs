@@ -160,9 +160,19 @@ impl Disk {
 pub(super) struct Target {
     pub path: PathBuf,
     pub region: Region,
+    /// Optional in-memory volume-manager / decryption credentials (redacted & zeroized on drop).
+    pub unlock: Option<crate::disk::volmgr::UnlockOptions>,
 }
 
 impl Target {
+    pub(super) fn new(path: PathBuf, region: Region) -> Self {
+        Self {
+            path,
+            region,
+            unlock: None,
+        }
+    }
+
     pub(super) fn range(&self) -> Option<(u64, u64)> {
         (self.region.origin != Origin::Whole).then_some((self.region.start, self.region.len))
     }
@@ -220,6 +230,9 @@ pub(super) enum Reply {
     Imaged(Box<std::result::Result<Created, Trouble>>),
     /// A planned clone, or with `true` one that was written.
     Cloned(bool, Box<std::result::Result<Created, Trouble>>),
+    Unlocked(Box<Target>, Box<std::result::Result<Probe, Trouble>>),
+    Diffed(Box<std::result::Result<crate::diff::DiffReport, Trouble>>),
+    Artifacts(Box<std::result::Result<crate::artifacts::ArtifactsReport, Trouble>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -228,6 +241,7 @@ pub(super) enum Task {
     Search,
     Recognize,
     Probe,
+    Unlock,
     Scan(Depth),
     Read,
     Export,
@@ -236,6 +250,8 @@ pub(super) enum Task {
     Image,
     /// Planning a clone, or with `true` writing it.
     Clone(bool),
+    Diff,
+    Artifacts,
 }
 
 pub(super) struct Job {
@@ -468,6 +484,53 @@ impl Engine {
             )
         });
     }
+
+    /// Unlock an encrypted region read-only using user-supplied credentials.
+    pub(super) fn unlock(&mut self, target: Target, unlock: crate::disk::volmgr::UnlockOptions) {
+        let retry_target = target.clone();
+        self.start(Task::Unlock, move |_| {
+            let result = guarded(|| {
+                let (opened, region) =
+                    link::open_unlocked(&target.path, target.range(), &unlock, &target.region)?;
+                let seen = link::look(&target.path, target.range())?;
+                Ok(Probe {
+                    target: Target {
+                        path: target.path,
+                        region,
+                        unlock: Some(unlock),
+                    },
+                    seen,
+                    opened,
+                })
+            });
+            Reply::Unlocked(Box::new(retry_target), Box::new(result))
+        });
+    }
+
+    /// Compare a "before" image path against the selected "after" target read-only.
+    pub(super) fn diff(&mut self, before: PathBuf, after: Target) {
+        self.start(Task::Diff, move |_| {
+            let result = guarded(|| {
+                link::diff(
+                    &before,
+                    &after.path,
+                    after.region.origin,
+                    after.range(),
+                    after.unlock.as_ref(),
+                )
+            });
+            Reply::Diffed(Box::new(result))
+        });
+    }
+
+    /// Extract forensic OS artifacts read-only from the selected target.
+    pub(super) fn artifacts(&mut self, target: Target) {
+        self.start(Task::Artifacts, move |_| {
+            let result =
+                guarded(|| link::artifacts(&target.path, target.range(), target.unlock.as_ref()));
+            Reply::Artifacts(Box::new(result))
+        });
+    }
 }
 
 /// Options of `necrofs check` for one range. A repair passes the confirmation the user typed.
@@ -477,9 +540,14 @@ fn check_args(target: &Target, repair: bool) -> CheckArgs {
             partition: None,
             offset: Some(offset),
             length: Some(length),
-            unlock: Default::default(),
+            unlock: target.unlock.clone().unwrap_or_default(),
+            http_headers: Vec::new(),
+            http_token_file: None,
         },
-        None => Selection::default(),
+        None => Selection {
+            unlock: target.unlock.clone().unwrap_or_default(),
+            ..Selection::default()
+        },
     };
     CheckArgs {
         source: target.path.clone(),
@@ -535,6 +603,8 @@ impl ImageOrder {
                 offset: Some(offset),
                 length: Some(length),
                 unlock: Default::default(),
+                http_headers: Vec::new(),
+                http_token_file: None,
             },
             None => Selection::default(),
         };
@@ -612,7 +682,7 @@ fn open(path: &Path, deep: bool, progress: &Progress) -> Result<Disk> {
 
 fn probe(target: Target) -> Result<Probe> {
     Ok(Probe {
-        opened: link::open(&target.path, target.range())?,
+        opened: link::open(&target.path, target.range(), target.unlock.as_ref())?,
         seen: link::look(&target.path, target.range())?,
         target,
     })
@@ -631,6 +701,7 @@ fn scan(
         catalog,
         depth,
         &only,
+        target.unlock.as_ref(),
         progress,
     )?;
     let mut found = Findings::new(depth, done.rows, done.warnings, done.trace);
@@ -691,6 +762,7 @@ fn read(request: &ReadRequest, progress: &Progress) -> Result<Slice> {
         request.target.range(),
         candidate.event.clone(),
         &mut window,
+        request.target.unlock.as_ref(),
         progress,
     );
     let matches = match result {
@@ -736,6 +808,7 @@ impl Order {
                 self.from.range(),
                 &self.catalog,
                 self.only.clone(),
+                self.from.unlock.as_ref(),
             ),
             target_kind: cli::TargetKind::Directory,
             dry_run: false,

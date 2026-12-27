@@ -81,11 +81,6 @@ impl Superblock {
         self.is_v5() && self.features_incompat & L::SB_FEAT_INCOMPAT_SPINODES != 0
     }
 
-    /// True when `NREXT64` (64-bit inode extent counts) is enabled.
-    pub(crate) fn has_nrext64(&self) -> bool {
-        self.is_v5() && self.features_incompat & L::SB_FEAT_INCOMPAT_NREXT64 != 0
-    }
-
     /// True when `BIGTIME` timestamps are enabled.
     pub(crate) fn has_bigtime(&self) -> bool {
         self.is_v5() && self.features_incompat & L::SB_FEAT_INCOMPAT_BIGTIME != 0
@@ -302,7 +297,7 @@ impl Superblock {
                 "XFS sb_agcount ({agcount}) disagrees with dblocks/agblocks ({expected_ags})"
             )));
         }
-        let expected_agblklog = 64u32.saturating_sub(agblocks.saturating_sub(1).leading_zeros());
+        let expected_agblklog = 32u32.saturating_sub(agblocks.saturating_sub(1).leading_zeros());
         // XFS uses ceil(log2(agblocks)), with a minimum of 1 when agblocks == 1.
         let expected_agblklog = expected_agblklog.max(1);
         if u32::from(agblklog) != expected_agblklog && agblklog != 0 {
@@ -449,12 +444,6 @@ impl Superblock {
                 "XFS_SB_CHECKSUM_BAD primary v5 superblock failed CRC32C verification.".into(),
             );
         }
-        if sb.has_nrext64() {
-            warnings.push(
-                "XFS_NREXT64_UNSUPPORTED inode 64-bit extent counts are not fully supported yet."
-                    .into(),
-            );
-        }
         if sb.needs_repair() {
             warnings.push("NEEDS_RECOVERY v5 superblock has NEEDSREPAIR flag set.".into());
         }
@@ -478,6 +467,10 @@ impl Superblock {
     }
 
     /// True when the essential geometry and identity of a backup superblock match `self`.
+    ///
+    /// Middle AG secondary superblocks written by `mkfs.xfs` may legitimately retain
+    /// `NULLFSINO` (`u64::MAX`, or `0` on legacy `mkfs.xfs`) for `sb_rootino` because
+    /// `mkfs.xfs` only rewrites AG 0, AG 1, and AG `agcount - 1` after root inode allocation.
     pub(crate) fn matches_geometry(&self, other: &Self) -> bool {
         self.version == other.version
             && self.blocksize == other.blocksize
@@ -486,7 +479,7 @@ impl Superblock {
             && self.dblocks == other.dblocks
             && self.agblocks == other.agblocks
             && self.agcount == other.agcount
-            && self.rootino == other.rootino
+            && (self.rootino == other.rootino || other.rootino == u64::MAX || other.rootino == 0)
             && self.logstart == other.logstart
             && self.logblocks == other.logblocks
             && self.uuid == other.uuid

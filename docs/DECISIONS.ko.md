@@ -328,3 +328,17 @@ D151. 마운트 없는 파일 쓰기(`fs put`, `fs mkdir`, `fs rm`, TUI `P`)를 
 D152. TUI 기능 통합(`src/tui/tools.rs`, `src/tui/{app,engine,form,help,lang,model,view}.rs`)은 TUI 안에서 표준 출력에 쓰지 않는 내부 `check_report`, `create_report`, `clone_report` 헬퍼를 재사용해 `h`(S.M.A.R.T.), `k`/`R`(검사·복구), `g`(이미징·복제 마법사), `i`(포렌식 열·SHA-1/MD5), `F4` 플래그/MACB 필터를 영문·한국어 대등하게 제공한다(한국어 번역 135건 추가).
 
 D153. 파서 견고성 시험(`src/fuzzing.rs`, `tests/fuzz_all.rs`)은 외부 `cargo-fuzz` 대신 외부 크레이트 없는 결정적 변형 퍼징 하니스(CLI/에이전트 훅용 스레드 로컬 표준 출력 캡처 포함)로 43개 대상을 덮고 기본 실행 시간을 약 10초로 유지한다. 발견한 결함 7건(AFF4 Turtle UTF-8 이스케이프 패닉, HFS+/FAT 과대 사전 할당, LZFSE `n_matches` 정지, XFS/NTFS/F2FS/Btrfs/APFS 비현실적 파일 크기 정지/오버플로)을 운영 코드에서 고치고 결정적 회귀 시험을 추가했다.
+
+## v1.0.0: 실제 OS 도구 상호운용, ZFS/ISO/UDF/SquashFS, 파티션 포맷, 보고서·카빙·YARA-lite, 서버·TUI, 8개 언어 현지화
+
+D154. 실제 OS 사용자 공간 도구 상호운용 시험(`tests/os_interop.rs`, `.github/workflows/portable.yml`의 `interop` 작업)은 마운트·`/dev`·`sudo` 없이 일회용 임시 이미지로 `e2fsprogs`, `dosfstools`, `exfatprogs`, `ntfs-3g`, `xfsprogs`, `btrfs-progs`, `f2fs-tools`, `qemu-utils`(Linux) 및 `hdiutil`(macOS)과 교차 검증한다. 실도구 검증으로 발견한 VHDX `Page 83 Data` 메타데이터 인식 결함(`src/disk/container/vhdx.rs`)과 `mkntfs` `$MFT` 확장 결함(`src/fs_write/ntfs.rs`)을 고쳤다.
+
+D155. 순수 Rust 읽기 전용 파일시스템 4종(`src/fs_zfs/`, `src/fs_iso/`, `src/fs_squashfs/`)으로 지원 범위를 12개 파일시스템 계열로 확장했다(CDDL/GPL 소스 없음, 외부 크레이트 추가 없음; `flate2`·`zstd`·`sha2`·순수 Rust LZ4 재사용). OpenZFS는 단일 vdev/단일 멤버 미러, 스냅샷·체크포인트, Fletcher-4/SHA-256, LZ4/gzip/zstd를 다루며, ISO 9660은 Joliet·Rock Ridge, UDF 2.60은 FE/EFE·OSTA CS0, SquashFS v4.0은 gzip/LZ4/zstd를 지원한다. 원격 HTTP 탐색 최적화(`only_partition`, `is_ext_primary`, 파티션 테이블 디스크에서 ZFS L0 깊은 탐색 건너뛰기)로 속도와 오탐 방지를 함께 유지한다. 네 파일시스템 모두 읽기 전용이며 복구 시 `ZFS_REPAIR_UNSUPPORTED` / `READONLY_FS_REPAIR_UNSUPPORTED`로 솔직하게 거부한다.
+
+D156. 순수 Rust 파티션 포맷(`src/part_format/`, `necrofs part format --fs fat16|fat32|exfat|ext4|ntfs`, TUI `f`)은 기존 드라이런/`--allow-write`/`--i-understand-this-erases <EXACT_SOURCE>` 안전 관문 아래 동작하고 `--agent` 모드에서는 거부하며, 실제 `fsck.vfat`, `fsck.exfat`, `e2fsck`, `ntfsfix`로 검증한다.
+
+D157. 오프라인 포렌식 보고서(`src/report.rs`, `necrofs report`), 범용 비할당 영역 파일 카빙(`src/forensics/carve_uni.rs`, `necrofs carve`, 14개 이상 포맷), 외부 크레이트 없는 YARA-lite 규칙 매칭(`src/forensics/yara.rs`, `--rules`)은 모두 철저히 읽기 전용이며 `--agent` 모드에서 허용한다. 보고서는 외부 CDN/JS/폰트 없는 단일 HTML(인라인 CSS, 엄격한 이스케이프) 또는 Markdown을 출력한다. 카빙은 정상 할당 비트맵이 있으면 할당 영역을 건너뛰고(`--include-allocated`로 전체 검사) `CARVED`/`UNVERIFIED`로 보고한다. YARA-lite는 ZFS·ISO 9660·UDF·SquashFS를 포함한 12개 파일시스템 계열 전체에서 `apply_content_selectors`와 `api::scan_for_report`를 통해 일관되게 스트리밍 평가된다.
+
+D158. 읽기 전용 HTTP/1.1 증거 서버(`src/serve.rs`, `necrofs serve`)는 `HEAD`/`GET` 바이트 범위 요청(`200`/`206`/`416`)만 허용하고 변경 메서드는 `405`로 거부하며, 상수 시간 Bearer 인증(`--token`, `--token-file`, `NECROFS_SERVE_TOKEN`)과 비루프백 무인증 바인드 거부(`--allow-unauthenticated` 없을 때)를 강제한다. 원격 클라이언트는 `--http-header`, `--http-token-file`, `NECROFS_HTTP_TOKEN`을 지원한다(디버그 출력 마스킹, `Selection::args()` 제외, 해제 시 제로화). TUI는 마스킹된 `Field::Secret` 기반 `U`(LUKS/BitLocker 잠금 해제), `D`(이미지 비교), `A`(OS 아티팩트) 화면을 제공한다.
+
+D159. TUI와 README 현지화를 2개 언어에서 8개 언어(`en`, `ko`, `zh`, `ja`, `fr`, `de`, `pt`, `es`)로 확장하고 기존 스냅샷 보존을 위해 `en`·`ko` 순서를 유지한다. 루트 `--lang` 옵션으로 시작 언어를 고르고(`auto`는 시스템 로캘을 따르며 미지원 언어는 영어 폴백), `L` 키는 8개 언어를 순환하며 현재 언어 이름을 표시한다. 자동 테스트가 8개 언어 모두에서 누락·미사용·중복·너비 초과(배지·F키·배너·74컬럼 도움말)가 0건임을 강제한다.

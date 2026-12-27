@@ -201,6 +201,17 @@ impl Inode {
         } else {
             (buf[core..].to_vec(), Vec::new())
         };
+        let nrext64 = version >= 3 && (flags2 & L::DI_FLAGS2_NREXT64 != 0);
+        let nextents = if nrext64 {
+            u32::try_from(be64(buf, L::DI_BIG_NEXTENTS).unwrap_or(0)).unwrap_or(u32::MAX)
+        } else {
+            be32(buf, L::DI_NEXTENTS).unwrap_or(0)
+        };
+        let anextents = if nrext64 {
+            u16::try_from(be32(buf, L::DI_NEXTENTS).unwrap_or(0)).unwrap_or(u16::MAX)
+        } else {
+            be16(buf, L::DI_ANEXTENTS).unwrap_or(0)
+        };
         let resolved_ino = if ino != 0 { ino } else { self_ino.unwrap_or(0) };
         Ok(Self {
             ino: resolved_ino,
@@ -215,8 +226,8 @@ impl Inode {
             ctime,
             crtime,
             size: be64(buf, L::DI_SIZE).unwrap_or(0),
-            nextents: be32(buf, L::DI_NEXTENTS).unwrap_or(0),
-            anextents: be16(buf, L::DI_ANEXTENTS).unwrap_or(0),
+            nextents,
+            anextents,
             forkoff,
             generation: be32(buf, L::DI_GEN).unwrap_or(0),
             next_unlinked: be32(buf, L::DI_NEXT_UNLINKED).unwrap_or(L::NULL_AGINO),

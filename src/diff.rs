@@ -678,14 +678,13 @@ pub(crate) fn format_text(report: &DiffReport) -> String {
 /// Execute `necrofs diff` (strictly read-only; permitted in `--agent` mode).
 #[cfg(feature = "cli")]
 pub(crate) fn run(args: DiffArgs, output: Output) -> Result<()> {
-    let opts = DiffOptions {
-        partition: args.region.partition,
-        offset: args.region.offset,
-        length: args.region.length,
-        blocks: args.blocks,
-        block_size: args.block_size,
-    };
-    let report = diff_images(&args.before, &args.after, &opts)?;
+    let report = crate::api::diff::diff_images_with_selection(
+        &args.before,
+        &args.after,
+        &args.region,
+        args.blocks,
+        args.block_size,
+    )?;
     if args.json || output.agent {
         return output.report(&report);
     }

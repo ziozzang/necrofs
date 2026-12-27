@@ -636,14 +636,25 @@ pub(crate) fn targeted_scan(opts: Scan, output: crate::agent::Output, list: bool
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::targeted_scan(&opts, output, list, (source, reader));
     }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::targeted_scan(&opts, output, list, (source, reader));
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::targeted_scan(k, &opts, output, list, (source, reader));
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::targeted_scan(&opts, output, list, (source, reader));
+        }
+    }
     let progress = Progress::new(output.agent);
     let quick = targeted_evidence(source, reader, &opts.only, &progress)?;
     let (mut input, mut history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(&opts) || crate::forensics::needs_yara_filter(&opts) {
         let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
-        crate::forensics::filter_by_grep(&opts, &mut rows, &mut recovery)?;
+        crate::forensics::apply_content_selectors(&opts, &selectors, &mut rows, &mut recovery)?;
     }
     push_no_match(&rows, &mut history.journal.warnings);
     report_targeted(
@@ -811,13 +822,24 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::quick_scan(&opts, output, (source, reader));
     }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::quick_scan(&opts, output, (source, reader));
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::quick_scan(k, &opts, output, (source, reader));
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::quick_scan(&opts, output, (source, reader));
+        }
+    }
     let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
     let (mut input, history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(&opts) || crate::forensics::needs_yara_filter(&opts) {
         let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
-        crate::forensics::filter_by_grep(&opts, &mut rows, &mut recovery)?;
+        crate::forensics::apply_content_selectors(&opts, &selectors, &mut rows, &mut recovery)?;
     }
     rows.sort_by(|a, b| {
         b.event
@@ -1001,14 +1023,30 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::scan(&opts, output, list, (source, reader));
     }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::scan(&opts, output, list, (source, reader));
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::scan(k, &opts, output, list, (source, reader));
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::scan(&opts, output, list, (source, reader));
+        }
+    }
     drop((source, reader));
     let progress = Progress::new(output.agent);
     let found = full_inventory(&opts, list, &progress, |_| ())?;
     let (mut input, digest, mut view) = (found.input, found.digest, found.view);
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut view.rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(&opts) || crate::forensics::needs_yara_filter(&opts) {
         let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, &progress)?;
-        crate::forensics::filter_by_grep(&opts, &mut view.rows, &mut recovery)?;
+        crate::forensics::apply_content_selectors(
+            &opts,
+            &selectors,
+            &mut view.rows,
+            &mut recovery,
+        )?;
     }
     let limits_reached = found.limits_reached;
     let metadata_view = metadata_view(view.dirty);
@@ -1060,6 +1098,7 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
             "inferred_from_free_space":view.rows.iter().filter(|c| !matches!(c.event.evidence.engine, history::Engine::Journal | history::Engine::Live)).count(),
             "needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings});
         merge(&mut report, coverage);
+        crate::forensics::attach_yara_summary(&opts, &mut report, &view.rows);
         output.report(&report)
     } else {
         for w in &view.warnings {
@@ -1249,6 +1288,39 @@ pub(crate) fn export_files(
             destination,
         );
     }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::export(
+                opts,
+                picked,
+                progress,
+                planned,
+                (source, reader),
+                destination,
+            );
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::export(
+                k,
+                opts,
+                picked,
+                progress,
+                planned,
+                (source, reader),
+                destination,
+            );
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::export(
+                opts,
+                picked,
+                progress,
+                planned,
+                (source, reader),
+                destination,
+            );
+        }
+    }
     if opts.scan.is_targeted() {
         let mut input = Evidence::open(source, reader)?;
         let sentinel = Sentinel::new(&input.source, &mut input.reader)?;
@@ -1262,9 +1334,16 @@ pub(crate) fn export_files(
         mark_read_errors(&input.reader, &mut history, &mut rows);
         rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
         crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut rows);
-        if opts.scan.grep.is_some() {
+        if crate::forensics::needs_content_scan(&opts.scan)
+            || crate::forensics::needs_yara_filter(&opts.scan)
+        {
             let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
-            crate::forensics::filter_by_grep(&opts.scan, &mut rows, &mut recovery)?;
+            crate::forensics::apply_content_selectors(
+                &opts.scan,
+                &selectors,
+                &mut rows,
+                &mut recovery,
+            )?;
         }
         push_no_match(&rows, &mut history.journal.warnings);
         let plan = destination.plan(opts, &mut rows.iter(), &history.journal.warnings, 0)?;
@@ -1335,15 +1414,18 @@ pub(crate) fn export_files(
     })?;
     let (digest, mut view, mut plan) = (found.digest, found.view, found.plan);
     crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut view.rows);
-    let mut recovery = if opts.scan.grep.is_some() || !opts.dry_run {
+    let mut recovery = if crate::forensics::needs_content_scan(&opts.scan) || !opts.dry_run {
         Some(Recovery::for_dump(&mut input.reader, &input.fs, progress)?)
     } else {
         None
     };
     if let Some(ref mut rec) = recovery {
-        crate::forensics::filter_by_grep(&opts.scan, &mut view.rows, rec)?;
+        crate::forensics::apply_content_selectors(&opts.scan, &selectors, &mut view.rows, rec)?;
     }
-    if crate::forensics::needs_hash_filter(&opts.scan) || opts.scan.grep.is_some() {
+    if crate::forensics::needs_hash_filter(&opts.scan)
+        || crate::forensics::needs_content_scan(&opts.scan)
+        || crate::forensics::needs_yara_filter(&opts.scan)
+    {
         plan = destination.plan(
             opts,
             &mut view.rows.iter().filter(|c| wanted(c)),

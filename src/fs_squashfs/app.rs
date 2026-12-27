@@ -1,0 +1,684 @@
+//! Single dispatch door from CLI commands, `--agent`, API, and TUI into SquashFS v4.
+
+use super::{SQUASHFS_SB_SIZE, probe_head, volume::SquashVolume};
+use crate::{
+    agent::Output,
+    catalog::{self, Coverage, Region, Snapshot},
+    cli::{Dump, Inspect, Scan, TargetKind},
+    error::{Error, Result},
+    export::{self, Destination},
+    fs_ext::{
+        history::{Event, History},
+        jbd2::Journal,
+        recovery::Candidate,
+    },
+    progress::Progress,
+    recover::{self, Exported, Files, Pick, Sentinel, Written},
+    safety::{guard::Source, reader::BlockReader},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+};
+
+pub(crate) fn is_squashfs(reader: &BlockReader) -> bool {
+    let take = (reader.length.min(SQUASHFS_SB_SIZE as u64)) as usize;
+    let mut head = vec![0u8; take];
+    reader.read_shared(0, &mut head).is_ok() && probe_head(&head).is_some()
+}
+
+fn watch<'a>(source: &'a Source, reader: &mut BlockReader) -> Result<Sentinel<'a>> {
+    let len = usize::try_from((SQUASHFS_SB_SIZE as u64).min(reader.length)).unwrap_or(0);
+    Sentinel::watch(source, reader, 0, len)
+}
+
+fn region(reader: &BlockReader) -> Region {
+    Region {
+        start: reader.base(),
+        len: reader.length,
+    }
+}
+
+fn mark_read_errors(reader: &BlockReader, rows: &mut [Candidate], warnings: &mut Vec<String>) {
+    if reader.impaired() {
+        for row in rows {
+            row.event.mark_read_error();
+        }
+        if !reader.bad_ranges.is_empty() && !warnings.iter().any(|w| w.starts_with("BAD_RANGES")) {
+            warnings.push(
+                "BAD_RANGES some sectors could not be read and were replaced by zeros.".into(),
+            );
+        }
+    }
+}
+
+fn empty_history(warnings: &[String]) -> History {
+    let mut journal = Journal::default();
+    journal.warnings = warnings.to_vec();
+    History {
+        replayed_blocks: 0,
+        journal,
+        versions: Vec::new(),
+        names: Vec::new(),
+        events: Vec::new(),
+        clues: Default::default(),
+    }
+}
+
+fn full_command(opts: &Scan) -> String {
+    format!(
+        "necrofs scan --full --source {}{} --catalog {}",
+        crate::agent::quoted(&opts.source.to_string_lossy()),
+        opts.region
+            .args()
+            .iter()
+            .map(|a| format!(" {a}"))
+            .collect::<String>(),
+        crate::agent::quoted(&opts.catalog.to_string_lossy())
+    )
+}
+
+struct SquashFiles<'a> {
+    vol: &'a SquashVolume,
+    reader: &'a mut BlockReader,
+}
+
+impl Files for SquashFiles<'_> {
+    fn stream(&mut self, event: Event, out: &mut dyn Write) -> Result<Candidate> {
+        self.vol.stream(self.reader, event, out)
+    }
+}
+
+pub(crate) fn quick_rows(
+    source: &Source,
+    reader: &mut BlockReader,
+    progress: &Progress,
+) -> Result<(Vec<Candidate>, Vec<String>)> {
+    source.access()?;
+    let sentinel = watch(source, reader)?;
+    let vol = SquashVolume::open(reader, progress)?;
+    sentinel.check(reader)?;
+    let mut rows = vol.candidates_filtered(reader, progress, &[])?;
+    sentinel.check(reader)?;
+    let mut warnings = vol.warnings.clone();
+    warnings.extend(source.warnings());
+    mark_read_errors(reader, &mut rows, &mut warnings);
+    Ok((rows, warnings))
+}
+
+pub(crate) fn targeted_rows(
+    source: &Source,
+    reader: &mut BlockReader,
+    only: &[String],
+    progress: &Progress,
+) -> Result<(Vec<Candidate>, Vec<String>)> {
+    source.access()?;
+    let sentinel = watch(source, reader)?;
+    let vol = SquashVolume::open(reader, progress)?;
+    sentinel.check(reader)?;
+    let mut rows = vol.candidates_filtered(reader, progress, only)?;
+    sentinel.check(reader)?;
+    let mut warnings = vol.warnings.clone();
+    warnings.extend(source.warnings());
+    mark_read_errors(reader, &mut rows, &mut warnings);
+    recover::push_no_match(&rows, &mut warnings);
+    Ok((rows, warnings))
+}
+
+pub(crate) fn quick_scan(
+    opts: &Scan,
+    output: Output,
+    (source, mut reader): (Source, BlockReader),
+) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(opts)?;
+    let access = source.access()?;
+    let progress = Progress::new(output.agent);
+    let (mut rows, warnings) = quick_rows(&source, &mut reader, &progress)?;
+    rows.retain(|c| catalog::selected(opts, c));
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
+    if crate::forensics::needs_content_scan(opts) || crate::forensics::needs_yara_filter(opts) {
+        let vol = SquashVolume::open(&mut reader, &progress)?;
+        crate::forensics::apply_content_selectors(
+            opts,
+            &selectors,
+            &mut rows,
+            &mut SquashFiles {
+                vol: &vol,
+                reader: &mut reader,
+            },
+        )?;
+    }
+    let total_bytes: u64 = rows.iter().map(|c| c.event.size).sum();
+    let full = full_command(opts);
+    let conclusion = if rows.is_empty() {
+        "NO_DELETED_ENTRIES"
+    } else {
+        "LIVE_FILES_ONLY"
+    };
+    let advice = "SquashFS v4 is a read-only compressed filesystem containing live files only.";
+    if opts.json || output.agent {
+        return output.report(&json!({
+            "scan_kind": "quick",
+            "estimate": true,
+            "filesystem": "squashfs",
+            "journal": false,
+            "examined": ["superblock", "inode_table", "directory_table", "fragment_table"],
+            "not_examined": ["source_hash"],
+            "skipped": ["source_hash"],
+            "conclusion": conclusion,
+            "advice": advice,
+            "next_actions": [{"why": "Hash the source and build the catalog.", "command": full}],
+            "metadata_view": "clean",
+            "source_access": access.as_str(),
+            "source_state": source.state(),
+            "needs_recovery": false,
+            "replayed_blocks": 0,
+            "candidates": rows.len(),
+            "named": rows.len(),
+            "total_bytes": total_bytes,
+            "live_files": {"count": rows.len(), "named": rows.len(), "total_bytes": total_bytes},
+            "deleted_files": {"count": 0, "named": 0, "total_bytes": 0},
+            "previous_versions": {"count": 0, "named": 0, "total_bytes": 0},
+            "latest_deleted_at": null,
+            "largest_files": [],
+            "warnings": warnings,
+        }));
+    }
+    for w in &warnings {
+        output.warning(w)?;
+    }
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Quick scan of a squashfs volume: {} live file(s).",
+        rows.len()
+    )?;
+    Ok(())
+}
+
+pub(crate) struct Full {
+    pub source: Source,
+    pub reader: BlockReader,
+    pub access: &'static str,
+    pub digest: String,
+    pub view: Snapshot,
+}
+
+pub(crate) fn inventory(
+    opts: &Scan,
+    list: bool,
+    progress: &Progress,
+    (source, mut reader): (Source, BlockReader),
+) -> Result<Full> {
+    source.guard_catalog(&opts.catalog)?;
+    let access = source.access()?.as_str();
+    let reg = region(&reader);
+    let sentinel = watch(&source, &mut reader)?;
+    let vol = SquashVolume::open(&mut reader, progress)?;
+    let digest_before = recover::digest(&mut reader, progress, None)?;
+    sentinel.check(&mut reader)?;
+
+    let existing = opts.catalog.try_exists()?;
+    if existing
+        && !reader.impaired()
+        && let Some(mut view) = catalog::load(opts, &digest_before, reg)?
+    {
+        drop(sentinel);
+        view.warnings.extend(source.warnings());
+        return Ok(Full {
+            source,
+            reader,
+            access,
+            digest: digest_before,
+            view,
+        });
+    }
+
+    let mut rows = vol.candidates_filtered(&mut reader, progress, &[])?;
+    let mut warnings = vol.warnings.clone();
+    if recover::digest(&mut reader, progress, None)? != digest_before {
+        return Err(Error::Invalid("source changed during scan".into()));
+    }
+    sentinel.check(&mut reader)?;
+    mark_read_errors(&reader, &mut rows, &mut warnings);
+    let limits = opts.limits(None);
+    let mut view = None;
+    if !existing && !list {
+        source.guard_catalog(&opts.catalog)?;
+        let published = catalog::save(
+            &opts.catalog,
+            &digest_before,
+            false,
+            &empty_history(&warnings),
+            &rows,
+            reg,
+            Coverage {
+                groups_total: 1,
+                groups_done: 1,
+                resumed: false,
+                limits,
+            },
+        )?;
+        if !published && !reader.impaired() {
+            view = catalog::load(opts, &digest_before, reg)?;
+        }
+    }
+    let mut view = match view {
+        Some(v) => v,
+        None => {
+            rows.retain(|c| catalog::selected(opts, c));
+            Snapshot {
+                rows,
+                replayed: 0,
+                dirty: false,
+                warnings,
+                limits,
+            }
+        }
+    };
+    drop(sentinel);
+    view.warnings.extend(source.warnings());
+    Ok(Full {
+        source,
+        reader,
+        access,
+        digest: digest_before,
+        view,
+    })
+}
+
+pub(crate) fn targeted_scan(
+    opts: &Scan,
+    output: Output,
+    list: bool,
+    (source, mut reader): (Source, BlockReader),
+) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(opts)?;
+    let access = source.access()?;
+    let progress = Progress::new(output.agent);
+    let sentinel = watch(&source, &mut reader)?;
+    let vol = SquashVolume::open(&mut reader, &progress)?;
+    sentinel.check(&mut reader)?;
+    let mut rows = vol.candidates_filtered(&mut reader, &progress, &opts.only)?;
+    sentinel.check(&mut reader)?;
+    let mut warnings = vol.warnings.clone();
+    warnings.extend(source.warnings());
+    mark_read_errors(&reader, &mut rows, &mut warnings);
+    rows.retain(|c| catalog::selected(opts, c));
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
+    crate::forensics::apply_content_selectors(
+        opts,
+        &selectors,
+        &mut rows,
+        &mut SquashFiles {
+            vol: &vol,
+            reader: &mut reader,
+        },
+    )?;
+    recover::push_no_match(&rows, &mut warnings);
+    recover::report_targeted(
+        opts,
+        output,
+        list,
+        "squashfs",
+        false,
+        0,
+        access.as_str(),
+        source.state(),
+        "superblock",
+        &[
+            "superblock",
+            "inode_table",
+            "directory_table",
+            "fragment_table",
+        ],
+        rows,
+        warnings,
+    )
+}
+
+pub(crate) fn scan(
+    opts: &Scan,
+    output: Output,
+    list: bool,
+    opened: (Source, BlockReader),
+) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(opts)?;
+    let progress = Progress::new(output.agent);
+    let mut found = inventory(opts, list, &progress, opened)?;
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut found.view.rows);
+    if crate::forensics::needs_content_scan(opts) || crate::forensics::needs_yara_filter(opts) {
+        let vol = SquashVolume::open(&mut found.reader, &progress)?;
+        crate::forensics::apply_content_selectors(
+            opts,
+            &selectors,
+            &mut found.view.rows,
+            &mut SquashFiles {
+                vol: &vol,
+                reader: &mut found.reader,
+            },
+        )?;
+    }
+    let (live_count, deleted, prev) = recover::split_kinds(&found.view.rows);
+    let cover = json!({
+        "scan_kind": "full",
+        "filesystem": "squashfs",
+        "journal": false,
+        "examined": ["source_hash", "superblock", "inode_table", "directory_table", "fragment_table"],
+        "not_examined": [],
+        "complete": true,
+        "resumed": false,
+        "limits": found.view.limits,
+        "limits_reached": [],
+        "source_access": found.access,
+        "source_state": found.source.state(),
+        "superblock_source": "superblock",
+    });
+    let merge = |report: &mut Value| {
+        if let (Some(r), Value::Object(extra)) = (report.as_object_mut(), cover.clone()) {
+            r.extend(extra);
+        }
+    };
+    if list {
+        found.view.rows.sort_by(|a, b| {
+            (&a.event.path, &a.content_sha256).cmp(&(&b.event.path, &b.content_sha256))
+        });
+        let mut report = json!({
+            "metadata_view": "clean",
+            "live_files": live_count,
+            "deleted_files": deleted,
+            "previous_versions": prev,
+            "files": found.view.rows,
+            "warnings": found.view.warnings,
+            "source_sha256": found.digest,
+        });
+        merge(&mut report);
+        crate::forensics::attach_yara_summary(opts, &mut report, &found.view.rows);
+        return output.report(&report);
+    }
+    if opts.json || output.agent {
+        let mut report = json!({
+            "metadata_view": "clean",
+            "source_sha256": found.digest,
+            "candidates": found.view.rows.len(),
+            "verified": 0,
+            "partial": found.view.rows.iter().filter(|c| c.event.status == "PARTIAL").count(),
+            "live_files": live_count,
+            "deleted_files": deleted,
+            "previous_versions": prev,
+            "inferred_from_free_space": 0,
+            "needs_recovery": false,
+            "replayed_blocks": 0,
+            "warnings": found.view.warnings,
+        });
+        merge(&mut report);
+        crate::forensics::attach_yara_summary(opts, &mut report, &found.view.rows);
+        return output.report(&report);
+    }
+    for w in &found.view.warnings {
+        eprintln!("Warning: {w}");
+    }
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Full scan of a squashfs volume: {} live file(s), in {}",
+        live_count,
+        opts.catalog.display()
+    )?;
+    Ok(())
+}
+
+pub(crate) fn export(
+    opts: &Dump,
+    picked: Option<&BTreeSet<Pick>>,
+    progress: &Progress,
+    planned: impl FnOnce(&export::Plan<'_>) -> Result<()>,
+    opened: (Source, BlockReader),
+    destination: Destination,
+) -> Result<Option<Exported>> {
+    let wanted = |c: &Candidate| picked.is_none_or(|p| p.contains(&Pick::of(c)));
+    let selectors = crate::forensics::validate_scan_options(&opts.scan)?;
+    if opts.scan.is_targeted() {
+        let (source, mut reader) = opened;
+        source.access()?;
+        let sentinel = watch(&source, &mut reader)?;
+        let vol = SquashVolume::open(&mut reader, progress)?;
+        sentinel.check(&mut reader)?;
+        let mut rows = vol.candidates_filtered(&mut reader, progress, &opts.scan.only)?;
+        let mut warnings = vol.warnings.clone();
+        warnings.extend(source.warnings());
+        mark_read_errors(&reader, &mut rows, &mut warnings);
+        rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
+        crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut rows);
+        crate::forensics::apply_content_selectors(
+            &opts.scan,
+            &selectors,
+            &mut rows,
+            &mut SquashFiles {
+                vol: &vol,
+                reader: &mut reader,
+            },
+        )?;
+        recover::push_no_match(&rows, &mut warnings);
+        let plan = destination.plan(opts, &mut rows.iter(), &warnings, 0)?;
+        if opts.dry_run {
+            return planned(&plan).map(|()| None);
+        }
+        if let Some(picked) = picked {
+            let present: BTreeSet<_> = rows.iter().map(Pick::of).collect();
+            if present != *picked {
+                return Err(Error::Invalid(
+                    "a marked file is missing from the targeted scan. Scan the source again".into(),
+                ));
+            }
+        }
+        let size_bytes = plan.size_bytes;
+        let view = Snapshot {
+            rows,
+            replayed: 0,
+            dirty: false,
+            warnings,
+            limits: opts.scan.limits(None),
+        };
+        let staged = recover::stage(
+            opts,
+            &destination,
+            &source,
+            Written {
+                digest: None,
+                view,
+                size_bytes,
+                limits_reached: Vec::new(),
+            },
+            progress,
+            &mut SquashFiles {
+                vol: &vol,
+                reader: &mut reader,
+            },
+        )?;
+        return recover::publish_with_check(
+            staged,
+            &destination,
+            &source,
+            &mut reader,
+            Some(&sentinel),
+            progress,
+        );
+    }
+    let catalog_existed = opts.scan.catalog.try_exists()?;
+    let found = inventory(&opts.scan, opts.dry_run, progress, opened)?;
+    let Full {
+        source,
+        mut reader,
+        digest,
+        mut view,
+        ..
+    } = found;
+    crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut view.rows);
+    let vol = if crate::forensics::needs_content_scan(&opts.scan) || !opts.dry_run {
+        Some(SquashVolume::open(&mut reader, progress)?)
+    } else {
+        None
+    };
+    if let Some(ref opened_vol) = vol {
+        crate::forensics::apply_content_selectors(
+            &opts.scan,
+            &selectors,
+            &mut view.rows,
+            &mut SquashFiles {
+                vol: opened_vol,
+                reader: &mut reader,
+            },
+        )?;
+    }
+    let catalog_bytes = if opts.dry_run && !catalog_existed {
+        catalog::estimated_bytes(&empty_history(&view.warnings), &view.rows)?
+    } else {
+        0
+    };
+    let plan = destination.plan(
+        opts,
+        &mut view.rows.iter().filter(|c| wanted(c)),
+        &view.warnings,
+        catalog_bytes,
+    )?;
+    let limits_reached = view.announce_limits();
+    if opts.dry_run {
+        return planned(&plan).map(|()| None);
+    }
+    let size_bytes = plan.size_bytes;
+    let files = plan.files;
+    if let Some(picked) = picked {
+        view.rows.retain(wanted);
+        let present: BTreeSet<_> = view.rows.iter().map(Pick::of).collect();
+        if present != *picked {
+            return Err(Error::Invalid(
+                "a marked file is missing from the catalog. Scan the source again".into(),
+            ));
+        }
+    }
+    if opts.target_kind != TargetKind::Directory && opts.archive.is_none() {
+        eprintln!(
+            "Writing {files} files to {} in a {size_bytes}-byte filesystem",
+            destination.path.display()
+        );
+    }
+    let vol = vol.expect("opened when not dry_run");
+    let staged = recover::stage(
+        opts,
+        &destination,
+        &source,
+        Written {
+            digest: Some(digest),
+            view,
+            size_bytes,
+            limits_reached,
+        },
+        progress,
+        &mut SquashFiles {
+            vol: &vol,
+            reader: &mut reader,
+        },
+    )?;
+    recover::publish(staged, &destination, &source, &mut reader, progress)
+}
+
+pub(crate) fn inspect(
+    opts: &Inspect,
+    output: Output,
+    (src, mut reader): (Source, BlockReader),
+) -> Result<()> {
+    let access = src.access()?;
+    let progress = Progress::new(output.agent);
+    let vol = SquashVolume::open(&mut reader, &progress)?;
+    let mut warnings = vol.warnings.clone();
+    warnings.extend(reader.container_warnings().iter().cloned());
+    warnings.extend(src.warnings());
+    if !reader.bad_ranges.is_empty() {
+        warnings.push("BAD_RANGES".into());
+    }
+    let mut report = json!({
+        "source_kind": src.kind,
+        "mounted": src.mounted(),
+        "mounted_rw": src.mounted_rw,
+        "source_access": access.as_str(),
+        "source_state": src.state(),
+        "discard_supported": src.discard,
+        "region": src.region().map(|(start, length)| json!({"start": start, "length": length})),
+        "warnings": warnings,
+        "bad_ranges": reader.bad_ranges,
+    });
+    if let (Some(r), Value::Object(map)) = (report.as_object_mut(), vol.report()) {
+        r.extend(map);
+    }
+    if opts.live_tree {
+        report["live_tree"] = json!(vol.live_tree(&mut reader)?);
+    }
+    if let Some(fmt) = reader.container_format() {
+        report["container"] = json!(fmt);
+    }
+    if let Some(info) = reader.container_info() {
+        report["container_info"] = json!(info);
+    }
+    if opts.json || output.agent {
+        return output.report(&report);
+    }
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "{}: squashfs 4.0 ({}, block {} B, {} inodes)",
+        src.kind, vol.sb.compression_name, vol.sb.block_size, vol.sb.inodes
+    )?;
+    if let Some(entries) = report.get("live_tree").and_then(Value::as_array) {
+        for e in entries {
+            writeln!(
+                out,
+                "{}  {}  {}  {}",
+                e["kind"].as_str().unwrap_or("-"),
+                e["size"].as_u64().unwrap_or(0),
+                e["sha256"]
+                    .as_str()
+                    .or_else(|| e["problem"].as_str())
+                    .unwrap_or("-"),
+                e["path"].as_str().unwrap_or("-")
+            )?;
+        }
+    }
+    for w in &warnings {
+        writeln!(out, "Warning: {w}")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn no_journal(output: Output, is_timeline: bool) -> Result<()> {
+    let msg = "NO_JOURNAL SquashFS v4 is a read-only compressed filesystem with no journal or deletion history.";
+    if output.agent {
+        return output.report(&json!({
+            "filesystem": "squashfs",
+            "journal": false,
+            "transactions": [],
+            "events": if is_timeline { json!([]) } else { Value::Null },
+            "warnings": [msg],
+        }));
+    }
+    output.warning(msg)?;
+    Ok(())
+}
+
+pub(crate) fn opened(source: &Source, reader: &mut BlockReader) -> Result<(u32, Vec<String>)> {
+    source.access()?;
+    let silent = Progress::monitored(std::sync::Arc::default());
+    let vol = SquashVolume::open(reader, &silent)?;
+    Ok((vol.sb.block_size, vol.warnings))
+}
+
+pub(crate) fn stream(
+    reader: &mut BlockReader,
+    event: Event,
+    out: &mut dyn Write,
+    progress: &Progress,
+) -> Result<String> {
+    let vol = SquashVolume::open(reader, progress)?;
+    Ok(vol.stream(reader, event, out)?.content_sha256)
+}

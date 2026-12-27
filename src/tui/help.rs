@@ -20,6 +20,7 @@ Keys
   F10 q quit         c choose target   l tree/list
   o sort             w scan warnings   L Korean/English
   i forensic cols    g image or clone  k check / R repair
+  U unlock encrypted   D diff images     A OS artifacts
   h disk health (on a disk in the list)
   Tab other panel    Enter open        Backspace parent folder
   Space, Insert mark    + - mark, unmark by pattern    * invert

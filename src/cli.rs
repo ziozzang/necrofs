@@ -45,6 +45,17 @@ pub(crate) struct Cli {
         )
     )]
     pub agent: bool,
+    /// Language of the screen. auto follows the system language and falls back to English. Reports and files do not change.
+    #[cfg(feature = "tui")]
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long,
+            default_value = "auto",
+            value_parser = clap::builder::PossibleValuesParser::new(crate::tui::languages())
+        )
+    )]
+    pub lang: String,
     #[cfg_attr(feature = "cli", command(subcommand))]
     pub command: Cmd,
 }
@@ -88,6 +99,28 @@ pub(crate) enum Cmd {
             arg(long = "member", value_name = "PATH", requires = "source")
         )]
         members: Vec<PathBuf>,
+        /// Extra HTTP header for remote evidence URLs (repeatable, "Name: Value"). Never echoed.
+        #[cfg_attr(
+            feature = "cli",
+            arg(
+                long = "http-header",
+                value_name = "NAME:VALUE",
+                requires = "source",
+                hide_short_help = true
+            )
+        )]
+        http_headers: Vec<crate::disk::remote::SecretHeader>,
+        /// Read a Bearer token for remote HTTP/HTTPS evidence URLs from this file (with --source).
+        #[cfg_attr(
+            feature = "cli",
+            arg(
+                long = "http-token-file",
+                value_name = "FILE",
+                requires = "source",
+                hide_short_help = true
+            )
+        )]
+        http_token_file: Option<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -170,6 +203,12 @@ pub(crate) enum Cmd {
     Diff(crate::diff::DiffArgs),
     /// Extract forensic OS artifacts (SQLite deleted rows, .lnk, .pf, .evtx, Registry, Zone.Identifier, com.apple.quarantine) strictly read-only.
     Artifacts(crate::artifacts::ArtifactsArgs),
+    /// Carve deleted files from unallocated free space across supported filesystems and raw images (strictly read-only).
+    Carve(crate::forensics::carve_uni::CarveArgs),
+    /// Generate a self-contained offline HTML or Markdown forensic case report (strictly read-only).
+    Report(crate::report::ReportArgs),
+    /// Serve a disk, partition, raw image, or container strictly read-only over HTTP/1.1 byte ranges.
+    Serve(crate::serve::ServeArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -335,6 +374,9 @@ pub(crate) struct Scan {
     /// Perform case-insensitive matching for --grep.
     #[cfg_attr(feature = "cli", arg(long, requires = "grep"))]
     pub grep_ignore_case: bool,
+    /// Apply YARA-lite rule file(s) (repeatable); flags matching files with YARA_MATCH and records matched rule names.
+    #[cfg_attr(feature = "cli", arg(long = "rules", value_name = "PATH"))]
+    pub rules: Vec<PathBuf>,
     /// Require a predicate (repeat for AND). See agent-guide filters for grammar.
     #[cfg_attr(
         feature = "cli",
@@ -750,10 +792,11 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "part",
-        "Inspects or safely edits GPT/MBR partition tables and resizes supported filesystems offline (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused with APFS_RESIZE_UNSUPPORTED) on raw disks or raw .img files (refuses virtual disk containers with READONLY_CONTAINER). Mutating subcommands including `part resize` default to --dry-run (0 bytes written), save an automatic .nfpart backup before writing, write strictly to disk sectors only without notifying the OS kernel, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE for read-only copy resize), refuse mounted/system disks (exit 22), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED).",
+        "Inspects or safely edits GPT/MBR partition tables, formats partitions cleanly (FAT16, FAT32, exFAT, Ext4, NTFS) in pure Rust, and resizes supported filesystems offline (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused with APFS_RESIZE_UNSUPPORTED) on raw disks or raw .img files (refuses virtual disk containers with READONLY_CONTAINER). Mutating subcommands including `part resize` and `part format` default to --dry-run (0 bytes written), save an automatic .nfpart backup before writing, write strictly to disk sectors only without notifying the OS kernel, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE for read-only copy operations), refuse mounted/system disks (exit 22), refuse undersized partitions (PARTITION_TOO_SMALL, exit 20), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED).",
         "safety",
         "list --source disk.img",
         "init --source disk.img --scheme gpt --dry-run",
+        "format --source disk.img --partition 1 --fs ext4 --label DATA --dry-run",
         "resize --source disk.img --partition 1 --size 16MiB --dry-run"
     ),
     entry!(
@@ -789,7 +832,7 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "diff",
-        "Compares two disk, partition, raw image, or supported container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01/EWF v1, AFF4 v1.0) strictly read-only across all 8 supported filesystem families (Ext2/3/4, FAT/exFAT, HFS+/APFS, NTFS, XFS, Btrfs, F2FS). Reports created, deleted, modified, renamed (1-to-1 exact non-empty SHA-256 pairing), and ransomware_suspect entries (entropy jump >= 1.5 reaching >= 7.8, or matching-prefix high-entropy replacement such as report.txt deleted and report.txt.locked created). Pass --blocks (with optional --block-size BYTES, default 4096) to also compare byte streams and report merged changed_ranges. Permitted in --agent mode.",
+        "Compares two disk, partition, raw image, or supported container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01/EWF v1, AFF4 v1.0) strictly read-only across all 12 supported filesystem families (Ext2/3/4, FAT/exFAT, HFS+/APFS, NTFS, XFS, Btrfs, F2FS, ZFS, ISO 9660/UDF, SquashFS v4). Reports created, deleted, modified, renamed (1-to-1 exact non-empty SHA-256 pairing), and ransomware_suspect entries (entropy jump >= 1.5 reaching >= 7.8, or matching-prefix high-entropy replacement such as report.txt deleted and report.txt.locked created). Pass --blocks (with optional --block-size BYTES, default 4096) to also compare byte streams and report merged changed_ranges. Permitted in --agent mode.",
         "status",
         "--before before.img --after after.img --json",
         "--before before.img --after after.qcow2 --blocks --block-size 4096 --json",
@@ -802,6 +845,30 @@ const HELP: &[ManualEntry] = &[
         "--source disk.img --json",
         "--source disk.img --partition 1 --kind sqlite --json",
         "--source http://127.0.0.1:8080/disk.img --partition 1 --kind all"
+    ),
+    entry!(
+        "carve",
+        "Carves deleted files across FAT/exFAT, NTFS, HFS+/HFSX, XFS, Ext, and raw unformatted or corrupted images strictly read-only (0 bytes written; permitted in --agent mode). Automatically skips live allocated ranges via allocation bitmaps when available (pass --include-allocated to scan all bytes). Emits honest CARVED / UNVERIFIED status with exact offset, validated size, SHA-256/SHA-1/MD5, and optional --out extraction with manifest.json and SHA256SUMS.",
+        "outputs",
+        "--source disk.img --json",
+        "--source disk.img --partition 1 --types pdf,png,jpg,zip,sqlite --out carved",
+        "--source raw.img --include-allocated --max-files 100 --json"
+    ),
+    entry!(
+        "report",
+        "Generates a single self-contained offline HTML or Markdown forensic case report strictly read-only (0 bytes written; permitted in --agent mode). Inline CSS only, zero external CDN/JS/fonts, print-friendly, and strictly HTML-escapes all filenames, paths, artifact strings, and rule metadata. Optionally includes --before diff & ransomware suspects, --rules YARA-lite matches, --include-artifacts, --include-check, and --include-smart.",
+        "outputs",
+        "--source disk.img --out case.html",
+        "--source after.img --before before.img --out case.html --rules ioc.yar --include-artifacts --include-check",
+        "--source disk.img --out case.md --format markdown --json"
+    ),
+    entry!(
+        "serve",
+        "Serves a disk, partition, raw image, or supported container strictly read-only over HTTP/1.1 HEAD and GET byte-range requests. Rejects PUT/POST/DELETE with 405 Method Not Allowed. Optional Bearer auth (--token, --token-file, or NECROFS_SERVE_TOKEN) is checked in constant time and never echoed. Refuses binding non-loopback addresses without authentication unless --allow-unauthenticated is explicitly passed.",
+        "safety",
+        "--source disk.img --bind 127.0.0.1:8787 --read-only",
+        "--source disk.img --bind 127.0.0.1:0 --token-file token.txt --json",
+        "--source disk.img --bind 0.0.0.0:8787 --token-file token.txt"
     ),
 ];
 

@@ -105,9 +105,10 @@ pub(crate) fn crc32c(bytes: &[u8], csum_off: usize) -> Option<u32> {
     Some(!c)
 }
 
-/// Verify a big-endian XFS CRC32C field at `csum_off` over the entire slice `bytes`.
+/// Verify an XFS v5 CRC32C field (`__le32` on disk per `xfs_end_cksum`) at `csum_off`
+/// over the entire slice `bytes`.
 pub(crate) fn verify_crc32c(bytes: &[u8], csum_off: usize) -> bool {
-    let Some(stored) = be32(bytes, csum_off) else {
+    let Some(stored) = le32(bytes, csum_off) else {
         return false;
     };
     crc32c(bytes, csum_off) == Some(stored)

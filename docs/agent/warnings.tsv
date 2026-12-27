@@ -136,3 +136,9 @@ LVM2_TEXT_CHECKSUM_BAD	The LVM2 metadata text CRC-32 failed verification.
 RAID_SUPERBLOCK_CHECKSUM_BAD	An mdadm v1.x member superblock failed sb_csum verification.
 RAID_MEMBER_SKIPPED	A supplied mdadm member was marked spare or faulty and was ignored during assembly.
 LUKS2_HEADER_CHECKSUM_BAD	A LUKS2 binary+JSON header failed its checksum; check whether the backup header was intact.
+ZFS_REPAIR_UNSUPPORTED	ZFS uses copy-on-write Merkle block trees, uberblock rings, and end-to-end checksums; offline repair is honestly refused. Run necrofs dump read-only first, then use OpenZFS zpool scrub.
+ZFS_ENCRYPTED	One or more ZFS datasets, snapshots, or block pointers use native ZFS encryption; payloads cannot be decrypted without the key.
+ZFS_MISSING_VDEV	The ZFS pool uses RAID-Z or multiple top-level vdevs absent from this single-disk image; only single-vdev or single-member mirror pools can be read here.
+ZFS_BLK_CHECKSUM_BAD	A ZFS block pointer failed Fletcher-4 or SHA-256 checksum verification.
+READONLY_FS_REPAIR_UNSUPPORTED	ISO 9660, UDF, and SquashFS v4 are read-only optical or compressed filesystems; offline repair is not supported.
+PARTITION_TOO_SMALL	The partition is too small to hold a valid filesystem of the requested type.

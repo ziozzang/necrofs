@@ -70,6 +70,15 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::inspect(&opts, output, (src, reader));
     }
+    if crate::disk::probe::is_ext_primary(&reader) {
+        // Skip optical and ZFS deep-offset probes on Ext2/3/4 volumes.
+    } else if crate::fs_squashfs::app::is_squashfs(&reader) {
+        return crate::fs_squashfs::app::inspect(&opts, output, (src, reader));
+    } else if let Some(k) = crate::fs_iso::app::kind(&reader) {
+        return crate::fs_iso::app::inspect(k, &opts, output, (src, reader));
+    } else if crate::fs_zfs::app::is_zfs(&reader) {
+        return crate::fs_zfs::app::inspect(&opts, output, (src, reader));
+    }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -252,6 +261,33 @@ fn f2fs_source(
     src.access()?;
     Ok(crate::fs_f2fs::app::is_f2fs(&reader).then_some((src, reader)))
 }
+fn squashfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok((!crate::disk::probe::is_ext_primary(&reader)
+        && crate::fs_squashfs::app::is_squashfs(&reader))
+    .then_some((src, reader)))
+}
+fn optical_kind(input: &cli::JournalArgs) -> Result<Option<crate::fs_iso::app::OpticalKind>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    if crate::disk::probe::is_ext_primary(&reader) {
+        return Ok(None);
+    }
+    Ok(crate::fs_iso::app::kind(&reader))
+}
+fn zfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(
+        (!crate::disk::probe::is_ext_primary(&reader) && crate::fs_zfs::app::is_zfs(&reader))
+            .then_some((src, reader)),
+    )
+}
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts)? {
         return crate::fs_fat::app::no_journal(output, kind, false);
@@ -270,6 +306,15 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     }
     if let Some(opened) = f2fs_source(&opts)? {
         return crate::fs_f2fs::app::journal(output, opts.json, opened);
+    }
+    if squashfs_source(&opts)?.is_some() {
+        return crate::fs_squashfs::app::no_journal(output, false);
+    }
+    if let Some(k) = optical_kind(&opts)? {
+        return crate::fs_iso::app::no_journal(k, output, false);
+    }
+    if let Some(opened) = zfs_source(&opts)? {
+        return crate::fs_zfs::app::journal(output, opts.json, opened);
     }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
@@ -334,6 +379,37 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     if let Some(opened) = f2fs_source(&opts.input)? {
         return crate::fs_f2fs::app::timeline(output, fmt, opened);
     }
+    if squashfs_source(&opts.input)?.is_some() {
+        if !output.agent && fmt != cli::TimelineFormat::Json {
+            let mut out = io::stdout().lock();
+            let _ = match fmt {
+                cli::TimelineFormat::Csv => crate::forensics::bodyfile::write_csv(&mut out, &[]),
+                cli::TimelineFormat::Bodyfile => {
+                    crate::forensics::bodyfile::write_bodyfile(&mut out, &[])
+                }
+                cli::TimelineFormat::Text => Ok(()),
+                cli::TimelineFormat::Json => unreachable!(),
+            };
+        }
+        return crate::fs_squashfs::app::no_journal(output, true);
+    }
+    if let Some(k) = optical_kind(&opts.input)? {
+        if !output.agent && fmt != cli::TimelineFormat::Json {
+            let mut out = io::stdout().lock();
+            let _ = match fmt {
+                cli::TimelineFormat::Csv => crate::forensics::bodyfile::write_csv(&mut out, &[]),
+                cli::TimelineFormat::Bodyfile => {
+                    crate::forensics::bodyfile::write_bodyfile(&mut out, &[])
+                }
+                cli::TimelineFormat::Text => Ok(()),
+                cli::TimelineFormat::Json => unreachable!(),
+            };
+        }
+        return crate::fs_iso::app::no_journal(k, output, true);
+    }
+    if let Some(opened) = zfs_source(&opts.input)? {
+        return crate::fs_zfs::app::timeline(output, fmt, opened);
+    }
     let (h, md5s) = history_with_md5(
         &opts.input,
         true,
@@ -388,7 +464,7 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     Ok(())
 }
 
-fn execute(cmd: Cmd, output: Output) -> Result<()> {
+fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Result<()> {
     match cmd {
         #[cfg(feature = "tui")]
         Cmd::Tui { .. } if output.agent => Err(Error::Usage(
@@ -396,18 +472,22 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
                 .into(),
         )),
         #[cfg(feature = "tui")]
-        Cmd::Tui { source, lang } => crate::tui::run(source, &lang),
+        Cmd::Tui { source, .. } => crate::tui::run(source, lang),
         Cmd::Devices {
             source: Some(source),
             deep_search,
             same_as,
             members,
+            http_headers,
+            http_token_file,
             ..
         } => output.report(&disk::report::regions(
             &source,
             deep_search,
             same_as.as_deref(),
             &members,
+            &http_headers,
+            http_token_file.as_deref(),
         )?),
         Cmd::Devices {
             usb, watch: true, ..
@@ -466,6 +546,28 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Clone(args) => crate::clone::run(args, output),
         Cmd::Diff(args) => crate::diff::run(args, output),
         Cmd::Artifacts(args) => crate::artifacts::run(args, output),
+        Cmd::Carve(args) => crate::forensics::carve_uni::run(args, output),
+        Cmd::Report(args) => crate::report::run(args, output),
+        Cmd::Serve(args) => crate::serve::run(args, output),
+    }
+}
+
+/// Language chosen when invoked as `necrofs` or `necrofs --lang <CODE>` without a subcommand.
+#[cfg(feature = "tui")]
+fn standalone_tui_lang(args: &[std::ffi::OsString]) -> Option<String> {
+    let valid = |code: &str| {
+        crate::tui::languages()
+            .contains(&code)
+            .then(|| code.to_owned())
+    };
+    match args {
+        [_] => Some("auto".to_owned()),
+        [_, flag] => flag
+            .to_str()
+            .and_then(|s| s.strip_prefix("--lang="))
+            .and_then(valid),
+        [_, flag, value] if flag == "--lang" => value.to_str().and_then(valid),
+        _ => None,
     }
 }
 
@@ -527,11 +629,33 @@ pub(crate) fn run_args(args: &[std::ffi::OsString], check_updates: bool) -> u8 {
             Ok(matches) => {
                 let cli =
                     Cli::from_arg_matches(&matches).map_err(|e| Error::Usage(e.to_string()))?;
-                execute(cli.command, output)
+                #[cfg(feature = "tui")]
+                let lang = {
+                    let sub = matches.subcommand_matches("tui");
+                    let from_sub = sub.is_some_and(|m| {
+                        m.value_source("lang") == Some(clap::parser::ValueSource::CommandLine)
+                    });
+                    if from_sub && let Cmd::Tui { lang, .. } = &cli.command {
+                        lang.clone()
+                    } else {
+                        cli.lang.clone()
+                    }
+                };
+                execute(
+                    cli.command,
+                    #[cfg(feature = "tui")]
+                    &lang,
+                    output,
+                )
             }
             Err(e) if e.exit_code() == 0 => output.text(&e.to_string()),
             #[cfg(feature = "tui")]
-            Err(_) if args.len() == 1 && crate::tui::available() => crate::tui::run(None, "auto"),
+            Err(_)
+                if crate::tui::available()
+                    && let Some(lang) = standalone_tui_lang(args) =>
+            {
+                crate::tui::run(None, &lang)
+            }
             Err(e) if args.len() == 1 => Err(Error::Usage(format!(
                 "{e}\nStart with necrofs agent-guide."
             ))),

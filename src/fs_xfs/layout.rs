@@ -56,6 +56,7 @@ pub(crate) const SB_FEAT_INCOMPAT_SPINODES: u32 = 1 << 1;
 pub(crate) const SB_FEAT_INCOMPAT_META_UUID: u32 = 1 << 2;
 pub(crate) const SB_FEAT_INCOMPAT_BIGTIME: u32 = 1 << 3;
 pub(crate) const SB_FEAT_INCOMPAT_NEEDSREPAIR: u32 = 1 << 4;
+#[allow(dead_code)]
 pub(crate) const SB_FEAT_INCOMPAT_NREXT64: u32 = 1 << 5;
 
 pub(crate) const MIN_BLOCK_SIZE: u32 = 512;
@@ -148,6 +149,7 @@ pub(crate) const DI_ONLINK: usize = 0x06;
 pub(crate) const DI_UID: usize = 0x08;
 pub(crate) const DI_GID: usize = 0x0C;
 pub(crate) const DI_NLINK: usize = 0x10;
+pub(crate) const DI_BIG_NEXTENTS: usize = 0x18;
 pub(crate) const DI_ATIME: usize = 0x20;
 pub(crate) const DI_MTIME: usize = 0x28;
 pub(crate) const DI_CTIME: usize = 0x30;
@@ -166,6 +168,7 @@ pub(crate) const DI_INO: usize = 0x98;
 pub(crate) const DI_UUID: usize = 0xA0;
 
 pub(crate) const DI_FLAGS2_BIGTIME: u64 = 1 << 3;
+pub(crate) const DI_FLAGS2_NREXT64: u64 = 1 << 4;
 
 /// Unix seconds offset for XFS `BIGTIME` epoch (1901-12-13 20:45:52 UTC = -(2^31)s).
 pub(crate) const BIGTIME_EPOCH_OFFSET_SECS: i64 = 1i64 << 31;

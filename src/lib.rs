@@ -46,10 +46,13 @@ mod fs_btrfs;
 mod fs_ext;
 mod fs_f2fs;
 mod fs_fat;
+mod fs_iso;
 mod fs_mac;
 mod fs_ntfs;
+mod fs_squashfs;
 mod fs_write;
 mod fs_xfs;
+mod fs_zfs;
 // Robustness-harness hooks for tests/fuzz_all.rs; not part of the supported API.
 #[doc(hidden)]
 pub mod fuzzing;
@@ -60,11 +63,14 @@ pub mod image;
 mod linux_app;
 mod match_path;
 pub mod part;
+pub(crate) mod part_format;
 pub mod part_resize;
 mod progress;
 mod recover;
+pub mod report;
 mod safety;
 mod schema;
+mod serve;
 pub mod smart;
 #[cfg(feature = "tui")]
 mod tui;
