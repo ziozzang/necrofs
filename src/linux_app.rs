@@ -355,6 +355,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Image(args) => crate::image::run(args, output),
         Cmd::Part(args) => crate::part::run(args, output),
         Cmd::Check(args) => crate::check::run(args, output),
+        Cmd::Fs(args) => crate::fs_write::run(args, output),
     }
 }
 

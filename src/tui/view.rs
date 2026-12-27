@@ -1063,6 +1063,11 @@ fn folder(app: &mut App, s: &mut Screen, r: Rect) {
             l.t("Refused: same storage as the source").to_owned(),
             t.damaged(),
         )
+    } else if app.writable_fs.is_some() {
+        (
+            l.t("F5 recover · P copy file to disk").to_owned(),
+            t.panel(),
+        )
     } else {
         (l.t("F5 creates a new folder here").to_owned(), t.panel())
     };

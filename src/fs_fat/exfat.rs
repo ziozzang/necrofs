@@ -50,7 +50,7 @@ impl Upcase {
 
     /// Expand a stored table (section 7.2.5): 0xFFFF followed by a count maps that many
     /// characters to themselves. At most 65,536 characters are mapped.
-    pub(super) fn decode(raw: &[u8]) -> Self {
+    pub(crate) fn decode(raw: &[u8]) -> Self {
         let mut map: Vec<u16> = Vec::new();
         let mut units = raw
             .as_chunks::<2>()
@@ -90,7 +90,7 @@ impl Upcase {
     }
 
     /// Section 7.6.4: NameHash over the up-cased name, low byte then high byte.
-    pub(super) fn name_hash(&self, name: &[u16]) -> u16 {
+    pub(crate) fn name_hash(&self, name: &[u16]) -> u16 {
         let mut hash = 0u16;
         for &u in name {
             let up = self.up(u);

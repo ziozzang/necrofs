@@ -133,14 +133,14 @@ pub(crate) fn apply_resize(
 }
 
 /// Bounds-checked positional I/O over a `[offset, offset + len)` slice of an image file.
-pub(super) struct SliceIo {
+pub(crate) struct SliceIo {
     file: File,
     base: u64,
     len: u64,
 }
 
 impl SliceIo {
-    pub(super) fn open_ro(path: &Path, offset: u64, len: u64) -> Result<Self> {
+    pub(crate) fn open_ro(path: &Path, offset: u64, len: u64) -> Result<Self> {
         let file = OpenOptions::new().read(true).open(path)?;
         let file_len = file.metadata()?.len();
         let end = offset
@@ -158,7 +158,7 @@ impl SliceIo {
         })
     }
 
-    pub(super) fn open_rw(path: &Path, offset: u64, len: u64) -> Result<Self> {
+    pub(crate) fn open_rw(path: &Path, offset: u64, len: u64) -> Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let file_len = file.metadata()?.len();
         let end = offset
@@ -180,7 +180,7 @@ impl SliceIo {
         Ok(std::fs::metadata(path)?.len())
     }
 
-    pub(super) fn read_at(&mut self, rel: u64, out: &mut [u8]) -> Result<()> {
+    pub(crate) fn read_at(&mut self, rel: u64, out: &mut [u8]) -> Result<()> {
         let end = rel
             .checked_add(out.len() as u64)
             .ok_or_else(|| Error::Invalid("read offset overflows".into()))?;
@@ -200,13 +200,13 @@ impl SliceIo {
         Ok(())
     }
 
-    pub(super) fn read_vec(&mut self, rel: u64, len: usize) -> Result<Vec<u8>> {
+    pub(crate) fn read_vec(&mut self, rel: u64, len: usize) -> Result<Vec<u8>> {
         let mut buf = vec![0u8; len];
         self.read_at(rel, &mut buf)?;
         Ok(buf)
     }
 
-    pub(super) fn write_at(&mut self, rel: u64, data: &[u8]) -> Result<()> {
+    pub(crate) fn write_at(&mut self, rel: u64, data: &[u8]) -> Result<()> {
         let end = rel
             .checked_add(data.len() as u64)
             .ok_or_else(|| Error::Invalid("write offset overflows".into()))?;
@@ -226,31 +226,31 @@ impl SliceIo {
         Ok(())
     }
 
-    pub(super) fn sync(&mut self) -> Result<()> {
+    pub(crate) fn sync(&mut self) -> Result<()> {
         self.file.sync_all()?;
         Ok(())
     }
 }
 
-pub(super) fn le16(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn le16(b: &[u8], at: usize) -> Option<u16> {
     b.get(at..at.checked_add(2)?)
         .and_then(|s| s.try_into().ok())
         .map(u16::from_le_bytes)
 }
 
-pub(super) fn le32(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn le32(b: &[u8], at: usize) -> Option<u32> {
     b.get(at..at.checked_add(4)?)
         .and_then(|s| s.try_into().ok())
         .map(u32::from_le_bytes)
 }
 
-pub(super) fn le64(b: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn le64(b: &[u8], at: usize) -> Option<u64> {
     b.get(at..at.checked_add(8)?)
         .and_then(|s| s.try_into().ok())
         .map(u64::from_le_bytes)
 }
 
-pub(super) fn put_le16(b: &mut [u8], at: usize, v: u16) -> Result<()> {
+pub(crate) fn put_le16(b: &mut [u8], at: usize, v: u16) -> Result<()> {
     let dst = b
         .get_mut(
             at..at
@@ -262,7 +262,7 @@ pub(super) fn put_le16(b: &mut [u8], at: usize, v: u16) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn put_le32(b: &mut [u8], at: usize, v: u32) -> Result<()> {
+pub(crate) fn put_le32(b: &mut [u8], at: usize, v: u32) -> Result<()> {
     let dst = b
         .get_mut(
             at..at
@@ -274,7 +274,7 @@ pub(super) fn put_le32(b: &mut [u8], at: usize, v: u32) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn put_le64(b: &mut [u8], at: usize, v: u64) -> Result<()> {
+pub(crate) fn put_le64(b: &mut [u8], at: usize, v: u64) -> Result<()> {
     let dst = b
         .get_mut(
             at..at
@@ -305,7 +305,7 @@ pub(super) fn format_utf16_name(units: &[u16]) -> String {
 }
 
 /// Read `len` bytes at `stream_off` from a cluster list (returns error if out of bounds).
-pub(super) fn read_stream_slice(
+pub(crate) fn read_stream_slice(
     io: &mut SliceIo,
     heap_offset: u64,
     cluster_bytes: u64,
@@ -346,7 +346,7 @@ pub(super) fn read_stream_slice(
 }
 
 /// Write `data` at `stream_off` inside a cluster list (handles entries straddling boundaries).
-pub(super) fn write_stream_slice(
+pub(crate) fn write_stream_slice(
     io: &mut SliceIo,
     heap_offset: u64,
     cluster_bytes: u64,

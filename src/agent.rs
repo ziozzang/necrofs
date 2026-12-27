@@ -106,6 +106,10 @@ impl Output {
                 "safety",
                 "Review detected issues, repairable vs refused repairs, and run necrofs dump read-only before attempting native OS fsck/chkdsk/diskutil on unsafe corruptions.",
             ),
+            "fs" => (
+                "safety",
+                "Review planned filesystem allocations, warnings, and note that writes go to disk only without notifying the OS kernel.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -697,6 +701,10 @@ mod tests {
             "part",
             "check",
             "APFS_REPAIR_UNSUPPORTED",
+            "fs",
+            "FS_WRITE_UNSUPPORTED",
+            "DIRTY_FILESYSTEM",
+            "INSUFFICIENT_SPACE",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

@@ -1363,3 +1363,93 @@ fn partition_editor_resizes_ext4_partition_with_confirmation() {
         }
     }
 }
+
+#[test]
+fn tui_copy_local_file_to_ext4_requires_typed_confirmation_and_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("f1_tui.img");
+    let zst = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/images/F1/before.img.zst");
+    let zst_bytes = std::fs::read(&zst).unwrap();
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(zst_bytes.as_slice()).unwrap();
+    let mut out = std::fs::File::create(&img).unwrap();
+    std::io::copy(&mut decoder, &mut out).unwrap();
+    out.sync_all().unwrap();
+    let img_len = std::fs::metadata(&img).unwrap().len();
+
+    let local_dir = dir.path().join("local");
+    std::fs::create_dir(&local_dir).unwrap();
+    let payload = b"tui-mount-free-copy-payload-123456";
+    std::fs::write(local_dir.join("note.txt"), payload).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.place = Place::Files;
+    a.side = Side::Right;
+    a.folder = super::files::Folder::open(&local_dir);
+    a.folder.select(std::ffi::OsStr::new("note.txt"));
+    a.catalog = dir.path().join("tui_copy.sqlite");
+    a.probe = Some(Probe {
+        target: Target {
+            path: img.clone(),
+            region: Region {
+                start: 0,
+                len: img_len,
+                origin: Origin::Whole,
+                label: None,
+                fs: FsKind::Ext4,
+            },
+        },
+        seen: Seen {
+            model: None,
+            serial: None,
+            size_bytes: img_len,
+            sector_size: 512,
+            content: None,
+        },
+        opened: Opened {
+            block_size: 4096,
+            warnings: Vec::new(),
+        },
+    });
+    a.writable_fs = crate::fs_write::probe_writable_fs(&img, 0, img_len);
+    assert_eq!(a.writable_fs, Some("ext4"));
+
+    // Press `P` to open mandatory typed confirmation modal.
+    let before_bytes = std::fs::read(&img).unwrap();
+    press(&mut a, KeyCode::Char('P'));
+    let shown = show(&mut a, 100, 30);
+    assert!(shown.contains("Copy local file to disk"), "{shown}");
+    assert!(shown.contains("note.txt"), "{shown}");
+    assert!(shown.contains("Disk-only write"), "{shown}");
+
+    // Wrong confirmation name must refuse and leave disk untouched.
+    for ch in "wrong.txt".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let shown_err = show(&mut a, 100, 30);
+    assert!(shown_err.contains("does not match"), "{shown_err}");
+    assert_eq!(std::fs::read(&img).unwrap(), before_bytes);
+
+    // Clear input and type exact filename `note.txt`.
+    a.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "note.txt".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+
+    // Verify file was written to disk and is readable via Ext4 live walk.
+    let meta = std::fs::metadata(&img).unwrap();
+    let mut reader = crate::safety::reader::BlockReader::open_raw(&img, &meta).unwrap();
+    let sb = crate::fs_ext::superblock::Superblock::read(&mut reader).unwrap();
+    let live = crate::fs_ext::live::walk(&mut reader, &sb).unwrap();
+    let entry = live
+        .iter()
+        .find(|e| e.path == "/note.txt")
+        .expect("/note.txt should exist after TUI copy");
+    assert_eq!(entry.size, payload.len() as u64);
+    let expected_hash = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(payload))
+    };
+    assert_eq!(entry.sha256.as_deref(), Some(expected_hash.as_str()));
+}

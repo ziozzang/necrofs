@@ -1,5 +1,6 @@
 ---
 source: tests/export.rs
+assertion_line: 50
 ---
 Inspect and recover Ext3/Ext4 files from read-only evidence
 
@@ -24,6 +25,7 @@ Commands:
   image        Create a raw backup image or write an image to an unmounted target
   part         Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes)
   check        Check filesystem and partition-table integrity, with selective safe offline repair (dry-run by default)
+  fs           Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, and Ext2/3/4 (dry-run by default)
   help         Print this message or the help of the given subcommand(s)
 
 Options:
