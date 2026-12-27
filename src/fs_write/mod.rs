@@ -86,6 +86,9 @@ pub(crate) struct CommonFsArgs {
     /// Copy --source strictly read-only to a brand-new image file and apply the change to the copy.
     #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
     pub out_image: Option<PathBuf>,
+    /// Keep --source strictly O_RDONLY and write all changes into a disposable NFOVL001 shadow overlay file.
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
+    pub shadow_overlay: Option<PathBuf>,
     /// Compute the exact allocation plan without writing any bytes (default).
     #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
@@ -132,6 +135,7 @@ pub(crate) struct PathArgs {
 pub(crate) enum Mode {
     DryRun,
     OutImage,
+    ShadowOverlay,
     InPlace,
 }
 
@@ -140,6 +144,7 @@ impl Mode {
         match self {
             Self::DryRun => "dry_run",
             Self::OutImage => "out_image",
+            Self::ShadowOverlay => "shadow_overlay",
             Self::InPlace => "in_place",
         }
     }
@@ -176,6 +181,14 @@ pub(crate) struct FsWritePlan {
     pub dir_expanded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_overlay: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_modified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_written_to_source: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_written_to_overlay: Option<u64>,
     pub kernel_notified: bool,
     pub notice: String,
     pub warnings: Vec<String>,
@@ -199,6 +212,10 @@ impl FsWritePlan {
             freed_inode: None,
             dir_expanded: false,
             out_image: None,
+            shadow_overlay: None,
+            source_modified: None,
+            bytes_written_to_source: None,
+            bytes_written_to_overlay: None,
             kernel_notified: false,
             notice: DISK_ONLY_NOTICE.into(),
             warnings: Vec::new(),
@@ -268,6 +285,25 @@ pub(crate) fn resolve_write_mode(common: &CommonFsArgs, agent: bool) -> Result<M
     if agent && common.out_image.is_some() && !common.dry_run {
         return Err(Error::AgentOverride);
     }
+    if common.region.overlay.is_some()
+        && (common.shadow_overlay.is_some()
+            || common.out_image.is_some()
+            || common.allow_write
+            || common.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --overlay with write flags (--shadow-overlay / --out-image / --allow-write / --i-understand-this-erases)".into(),
+        ));
+    }
+    if common.shadow_overlay.is_some()
+        && (common.out_image.is_some()
+            || common.allow_write
+            || common.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --shadow-overlay with --out-image or in-place write flags (--allow-write / --i-understand-this-erases)".into(),
+        ));
+    }
     if common.out_image.is_some()
         && (common.allow_write || common.i_understand_this_erases.is_some())
     {
@@ -277,6 +313,9 @@ pub(crate) fn resolve_write_mode(common: &CommonFsArgs, agent: bool) -> Result<M
     }
     if common.dry_run {
         return Ok(Mode::DryRun);
+    }
+    if common.shadow_overlay.is_some() {
+        return Ok(Mode::ShadowOverlay);
     }
     if common.out_image.is_some() {
         return Ok(Mode::OutImage);
@@ -430,6 +469,14 @@ fn check_source_gates(common: &CommonFsArgs, mode: Mode) -> Result<(Source, u64,
                 )));
             }
         }
+        Mode::ShadowOverlay => {
+            let _ = src.access()?;
+            let ov_path = common
+                .shadow_overlay
+                .as_deref()
+                .ok_or_else(|| Error::Usage("missing --shadow-overlay path".into()))?;
+            crate::overlay::guard_overlay_output(&src, ov_path)?;
+        }
         Mode::DryRun => {
             let _ = src.access()?;
         }
@@ -555,6 +602,32 @@ fn execute_on_slice(
         other => return Err(unsupported_fs(other)),
     };
     res.map_err(map_refusal)
+}
+
+/// Put raw bytes at `dest_path` inside `[offset, offset + len)` on a validated raw disk/image.
+///
+/// Reuses the exact same filesystem writer dispatch and refusal mapping as `necrofs fs put`.
+pub(crate) fn put_bytes_on_slice(
+    target_path: &Path,
+    offset: u64,
+    len: u64,
+    dest_path: &str,
+    data: &[u8],
+    overwrite: bool,
+    apply: bool,
+) -> Result<FsWritePlan> {
+    let parts = normalize_fs_path(dest_path)?;
+    execute_on_slice(
+        target_path,
+        SliceSpan { offset, len },
+        FsRequest {
+            op: FsOp::Put,
+            parts: &parts,
+            data: Some(data),
+            overwrite,
+        },
+        apply,
+    )
 }
 
 /// Read-only dry-run plan for injecting a local file into `[offset, offset + len)` (used by TUI).
@@ -719,10 +792,17 @@ fn emit_plan(plan: &FsWritePlan, json_flag: bool, output: Output) -> Result<()> 
     if let Some(ref dest) = plan.out_image {
         writeln!(out, "  copied image written to: {dest}")?;
     }
+    if let Some(ref ov) = plan.shadow_overlay {
+        writeln!(
+            out,
+            "  shadow overlay written to: {ov} (source_modified=false, bytes_written_to_source=0, bytes_written_to_overlay={}, kernel_notified=false)",
+            plan.bytes_written_to_overlay.unwrap_or(0)
+        )?;
+    }
     for w in &plan.warnings {
         writeln!(out, "Warning: {w}")?;
     }
-    if plan.applied {
+    if plan.applied || plan.shadow_overlay.is_some() {
         writeln!(out, "{}", plan.notice)?;
     } else {
         writeln!(
@@ -789,6 +869,34 @@ pub(crate) fn run(args: FsArgs, output: Output) -> Result<()> {
 
     match mode {
         Mode::DryRun => {}
+        Mode::ShadowOverlay => {
+            let ov_path = common
+                .shadow_overlay
+                .as_deref()
+                .ok_or_else(|| Error::Usage("missing --shadow-overlay path".into()))?;
+            let abs_ov = crate::overlay::guard_overlay_output(&src, ov_path)?;
+            let op_name = format!("fs_{op:?}").to_ascii_lowercase();
+            let writer = std::rc::Rc::new(std::cell::RefCell::new(
+                crate::overlay::OverlayWriter::open_source(&src.path, &op_name)?,
+            ));
+            let warnings = plan.warnings;
+            plan = crate::overlay::with_active_overlay(writer.clone(), || {
+                execute_on_slice(&src.path, span, req, true)
+            })?;
+            let stats = writer.borrow().finish(&abs_ov)?;
+            plan.local_file = local_file
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            plan.mode = "shadow_overlay";
+            plan.applied = false;
+            plan.shadow_overlay = Some(stats.path);
+            plan.source_modified = Some(false);
+            plan.bytes_written_to_source = Some(0);
+            plan.bytes_written_to_overlay = Some(stats.file_bytes);
+            plan.kernel_notified = false;
+            plan.notice = "Filesystem changes recorded in shadow overlay only; --source was not modified and the OS kernel was not notified.".into();
+            plan.warnings.extend(warnings);
+        }
         Mode::OutImage => {
             let out_path = common
                 .out_image

@@ -480,6 +480,7 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
             members,
             http_headers,
             http_token_file,
+            overlay,
             ..
         } => output.report(&disk::report::regions(
             &source,
@@ -488,6 +489,7 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
             &members,
             &http_headers,
             http_token_file.as_deref(),
+            overlay.as_deref(),
         )?),
         Cmd::Devices {
             usb, watch: true, ..
@@ -499,8 +501,13 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
         Cmd::Scan {
             options,
             quick: true,
+            stream,
             ..
-        } if !options.is_targeted() => recover::quick_scan(options, output),
+        } if !options.is_targeted() => {
+            let mut output = output;
+            output.stream = stream;
+            recover::quick_scan(options, output)
+        }
         Cmd::Scan {
             options,
             full: true,
@@ -509,7 +516,13 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
             "--only cannot be combined with --full; omit --full for targeted scan".into(),
         )),
         // --full names the default and is rejected together with --quick by the parser.
-        Cmd::Scan { options, .. } => recover::scan(options, output, false),
+        Cmd::Scan {
+            options, stream, ..
+        } => {
+            let mut output = output;
+            output.stream = stream;
+            recover::scan(options, output, false)
+        }
         Cmd::Filter(o) => recover::scan(o, output, true),
         Cmd::Dump(o) => recover::dump(o, output),
         Cmd::Plan {
@@ -549,6 +562,8 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
         Cmd::Carve(args) => crate::forensics::carve_uni::run(args, output),
         Cmd::Report(args) => crate::report::run(args, output),
         Cmd::Serve(args) => crate::serve::run(args, output),
+        Cmd::Boot(args) => crate::boot::run(args, output),
+        Cmd::Overlay(args) => crate::overlay::run(args, output),
     }
 }
 
@@ -592,6 +607,7 @@ pub(crate) fn run_args(args: &[std::ffi::OsString], check_updates: bool) -> u8 {
     let command = cli::with_help(Cli::command()).color(clap::ColorChoice::Never);
     let mut output = Output {
         agent,
+        stream: false,
         command: "necrofs",
     };
     // Identify the command even if clap refuses its options.

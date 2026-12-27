@@ -248,13 +248,22 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.1.0 Tiefenrettung, Bad-Sector-Imaging, Boot-Reparatur und Shadow-Overlay
+
+- **Copy-on-Write Shadow-Overlay (`NFOVL001`)**: `--shadow-overlay <PATH>` bei `check --repair`, `part`, `fs put|mkdir|rm` und `boot repair` hält `--source` strikt `O_RDONLY`; `--overlay <PATH>` bietet Vorschau in allen Lesebefehlen (inkl. `boot check`). `necrofs overlay inspect|apply|rollback` startet im Trockenlauf mit `.nfovlbak`-Rollback-Sicherung und Fingerabdruckprüfung (`OVERLAY_SOURCE_MISMATCH`).
+- **Dateisystembewusstes Bad-Sector-Rettungsimaging (`necrofs image rescue`)**: `ddrescue`-kompatibles Mapfile (`--resume`, 0 erneute Lesevorgänge), Metadaten-/Live-Dateien zuerst und 4-Phasen-Kopierer.
+- **Mountfreie Boot-Diagnose & -Reparatur (`necrofs boot check|repair`)**: UEFI-ESP-PE, Windows-BCD-`regf`-GUID/MBR, Linux-`systemd-boot`/GRUB/`/etc/fstab`-UUID/PARTUUID und MBR-Flags; standardmäßig Trockenlauf, `.nfpart`-Backup, `--out-image`/`--shadow-overlay`, nur Disk-Schreibzugriff (`kernel_notified: false`).
+- **Backup-Header-Fallback, Rollback & fragmentiertes Carving**: Backup-VBR (FAT32/exFAT/NTFS), alternativer HFS+/HFSX-Header, XFS-AG1-Superblock, Btrfs-`super_roots[4]`-Rollback, F2FS-Doppel-Checkpoint-Fallback sowie `necrofs carve --fragmented` (PNG, SQLite, JPEG).
+- **NTFS-Großverzeichnis-B-Tree-Schreiben**: `$INDEX_ALLOCATION`-Beförderung, Splits ab Höhe ≥ 2 und Rebalancing bei `fs rm` (85-Dateien-`mkntfs`-Stresstest).
+- **Live-Streaming-Scan & Geschwindigkeits-Sparkline**: Die TUI erlaubt Browsen, Vorschau und Export während des Scans (Auto-Pause beim Dump) mit unterer Leiste (`▁▂▃▄▅▆▇█`, MiB/s, Blockposition/-größe, Laufzeit/ETA, `z` Pause / `Z` Stopp, 8 Sprachen). CLI `scan --stream` liefert NDJSON mit inkrementellen SQLite-WAL-Commits.
+
 ## Als Rust-Bibliothek verwenden
 
 Deaktivieren Sie die Standard-Features (`cli`, `tui`, `update`), um die kompakte Kern-Engine ohne `clap`, `crossterm`, `unicode-width` oder `ureq` einzubetten:
 
 ```toml
 [dependencies]
-necrofs = { version = "1.0.0", default-features = false }
+necrofs = { version = "1.1.0", default-features = false }
 ```
 
 ```rust
@@ -374,11 +383,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | Vollständige Funktions-, Schema-, Container- und Sicherheitsspezifikation |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | On-Disk-Strukturverzeichnis (Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, VM- & E01/AFF4-Container, GPT/MBR/`.nfpart`) |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Chronologische Architekturentscheidungen (`D1`–`D159`) |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Chronologische Architekturentscheidungen (`D1`–`D165`) |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Teststrategie, Fixtures und Prüfreihen |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux-, macOS- und Windows-Interna und Geräteprüfmatrix |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Schrittweise Prüfnachweise und Testprotokolle |
-| [CHANGELOG.md](CHANGELOG.md) | Versionsverlauf (`0.2.0`–`1.0.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Versionsverlauf (`0.2.0`–`1.1.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Eingebettetes Handbuch (`necrofs agent-guide`): Ablauf, Sicherheit, Exit-Codes, Filter, Engines, Ausgaben, Grenzen, Fehlerbehebung |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Historisches v0.2-Designreview (zur Nachvollziehbarkeit erhalten) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Leitfaden für Mitwirkende |

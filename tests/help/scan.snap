@@ -21,6 +21,9 @@ Options:
       --length <BYTES>
           Number of bytes to read from --offset. Defaults to the end of the filesystem found there
 
+      --overlay <PATH>
+          Attach a verified NFOVL001 Copy-on-Write shadow overlay file read-only so this command previews repaired sectors without changing a single byte of --source.
+
       --lv <NAME>
           Open this LVM2 logical volume (`VG/LV` or `LV`) from an LVM2 physical volume
 
@@ -100,6 +103,9 @@ Options:
 
       --full
           Full scan (the default): hash the source, read the journal, then search orphan maps and all free space. Builds the catalog and resumes an interrupted scan of the same source
+
+      --stream
+          Stream NDJSON file, progress (rate, elapsed, ETA), and summary events as candidates are discovered. Allowed in --agent mode
 
   -h, --help
           Print help (see a summary with '-h')

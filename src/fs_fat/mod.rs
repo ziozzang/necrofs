@@ -107,6 +107,43 @@ pub(crate) fn probe_head(head: &[u8]) -> Option<(Kind, Option<String>)> {
     })
 }
 
+/// Probe backup boot locations for FAT32 (sector 6) and exFAT (sectors 12..23, checksum-verified)
+/// across standard sector sizes (512..=4096 bytes) using positional reads.
+pub(crate) fn probe_backup_at<F>(len: u64, mut read_at: F) -> Option<(Kind, Option<String>)>
+where
+    F: FnMut(u64, &mut [u8]) -> Option<()>,
+{
+    let mut sector_buf = [0u8; 512];
+    for shift in 9..=12u32 {
+        let sector = 1u64 << shift;
+        let fat32_at = 6 * sector;
+        if fat32_at.checked_add(512).is_some_and(|e| e <= len)
+            && read_at(fat32_at, &mut sector_buf).is_some()
+            && let Some(b) = boot::recognize(&sector_buf)
+            && b.kind == Kind::Fat32
+            && u64::from(b.geometry.bytes_per_sector) == sector
+        {
+            return Some((Kind::Fat32, b.label));
+        }
+        let exfat_at = 12 * sector;
+        let exfat_len = 12 * sector;
+        if exfat_at.checked_add(exfat_len).is_some_and(|e| e <= len)
+            && read_at(exfat_at, &mut sector_buf).is_some()
+            && let Some(b) = boot::recognize(&sector_buf)
+            && b.kind == Kind::Exfat
+            && u64::from(b.geometry.bytes_per_sector) == sector
+        {
+            let mut region = vec![0u8; exfat_len as usize];
+            if read_at(exfat_at, &mut region).is_some()
+                && boot::exfat_region_ok(&region, sector as usize)
+            {
+                return Some((Kind::Exfat, b.label));
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }

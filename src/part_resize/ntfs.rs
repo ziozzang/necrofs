@@ -26,11 +26,10 @@ use crate::{
         mft::{MftRecord, RecordParse, apply_fixups, parse_record, reseal_fixups},
         runs::{self, DataRun},
     },
+    overlay::TargetFile,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -63,7 +62,7 @@ fn le64(b: &[u8], at: usize) -> Option<u64> {
 }
 
 struct SliceReader<'a> {
-    file: &'a mut File,
+    file: &'a mut TargetFile,
     base: u64,
     len: u64,
 }
@@ -87,8 +86,7 @@ impl Media for SliceReader<'_> {
             .base
             .checked_add(at)
             .ok_or_else(|| invalid("NTFS partition offset overflow"))?;
-        self.file.seek(SeekFrom::Start(abs))?;
-        self.file.read_exact(out)?;
+        self.file.read_exact_at(out, abs)?;
         Ok(())
     }
 
@@ -97,17 +95,14 @@ impl Media for SliceReader<'_> {
     }
 }
 
-fn read_exact_at(file: &mut File, at: u64, len: usize) -> Result<Vec<u8>> {
+fn read_exact_at(file: &mut TargetFile, at: u64, len: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
-    file.seek(SeekFrom::Start(at))?;
-    file.read_exact(&mut buf)?;
+    file.read_exact_at(&mut buf, at)?;
     Ok(buf)
 }
 
-fn write_all_at(file: &mut File, at: u64, data: &[u8]) -> Result<()> {
-    file.seek(SeekFrom::Start(at))?;
-    file.write_all(data)?;
-    Ok(())
+fn write_all_at(file: &mut TargetFile, at: u64, data: &[u8]) -> Result<()> {
+    file.write_all_at(data, at)
 }
 
 /// Encode minimal little-endian unsigned bytes for an NTFS run length.
@@ -665,8 +660,8 @@ fn prepare_ntfs(
     current_len: u64,
     target_len: u64,
 ) -> Result<PreparedNtfs> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
+    let mut file = TargetFile::open_ro(path)?;
+    let file_len = file.file_len()?;
     let part_end = offset
         .checked_add(current_len)
         .ok_or_else(|| invalid("NTFS partition offset + current_len overflow"))?;
@@ -1331,7 +1326,7 @@ fn prepare_ntfs(
 }
 
 fn write_bitmap_payload(
-    file: &mut File,
+    file: &mut TargetFile,
     offset: u64,
     geom: &BootGeometry,
     runs: &[DataRun],
@@ -1379,14 +1374,14 @@ pub(crate) fn apply_ntfs(
         return Ok(prep.plan);
     }
 
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    let meta = file.metadata()?;
-    let file_len = meta.len();
+    let mut file = TargetFile::open_rw(path)?;
+    let is_regular = file.is_regular_file()?;
+    let file_len = file.file_len()?;
     let target_end = offset
         .checked_add(target_len)
         .ok_or_else(|| invalid("NTFS target end offset overflow"))?;
     if prep.plan.direction == "grow" && file_len < target_end {
-        if meta.is_file() && (offset == 0 || file_len == offset.saturating_add(current_len)) {
+        if is_regular && (offset == 0 || file_len == offset.saturating_add(current_len)) {
             file.set_len(target_end)?;
         } else {
             return Err(invalid(format!(
@@ -1414,10 +1409,8 @@ pub(crate) fn apply_ntfs(
                     .checked_add(dst_lcn.saturating_mul(cluster))
                     .and_then(|b| b.checked_add(done))
                     .ok_or_else(|| invalid("NTFS copy dst offset overflow"))?;
-                file.seek(SeekFrom::Start(src_off))?;
-                file.read_exact(&mut buf[..take])?;
-                file.seek(SeekFrom::Start(dst_off))?;
-                file.write_all(&buf[..take])?;
+                file.read_exact_at(&mut buf[..take], src_off)?;
+                file.write_all_at(&buf[..take], dst_off)?;
                 done += take as u64;
             }
         }

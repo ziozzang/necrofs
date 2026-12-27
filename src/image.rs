@@ -53,6 +53,8 @@ pub(crate) struct ImageArgs {
 pub(crate) enum ImageCmd {
     /// Copy a whole disk, partition, or container image read-only into raw, E01 (EWF v1), or AFF4 v1.0 format with SHA-256 metadata.
     Create(Box<CreateArgs>),
+    /// Multi-pass bad-sector imaging with filesystem-aware priority rescue and atomic mapfile resume (read-only on --source; allowed in --agent).
+    Rescue(Box<crate::rescue::RescueArgs>),
     /// Restore a raw or container image to an unmounted target device or file (defaults to --dry-run; refuses --agent).
     Write(WriteArgs),
 }
@@ -339,10 +341,11 @@ struct SidecarMeta {
     complete: bool,
 }
 
-/// Dispatch `necrofs image <create|write>`.
+/// Dispatch `necrofs image <create|rescue|write>`.
 pub(crate) fn run(args: ImageArgs, output: Output) -> Result<()> {
     match args.command {
         ImageCmd::Create(create_args) => create(*create_args, output),
+        ImageCmd::Rescue(rescue_args) => crate::rescue::run(*rescue_args, output),
         ImageCmd::Write(write_args) => write(write_args, output),
     }
 }
@@ -466,7 +469,7 @@ fn merge_ranges(
     *ranges = merged;
 }
 
-fn assert_separate_file(src: &Source, path: &Path) -> Result<()> {
+pub(crate) fn assert_separate_file(src: &Source, path: &Path) -> Result<()> {
     src.assert_not_on_source(path)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         src.guard_image_parent(parent)?;
@@ -501,7 +504,8 @@ fn step(phase: &mut Option<Phase<'_>>, done: u64) -> Result<()> {
 
 fn create(opts: CreateArgs, output: Output) -> Result<()> {
     let json = opts.json || output.agent;
-    if let Some(created) = create_inner(opts, None, json)? {
+    let progress = (!json).then(|| Progress::new(output.agent));
+    if let Some(created) = create_inner(opts, progress.as_ref(), json)? {
         created.emit(json, output)?;
     }
     Ok(())
@@ -562,6 +566,9 @@ fn create_inner(
         Selection::open_all(&opts.source)?
     };
     src.access()?;
+    if let Some(p) = progress {
+        p.attach_reader(&mut reader);
+    }
 
     let (out_path, meta_path_opt, map_path_opt, explicit_map) = if to_stdout {
         let meta_path = if let Some(ref mp) = opts.meta {
@@ -1822,7 +1829,7 @@ fn hash_reader_prefix(reader: &mut BlockReader, len: u64) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn open_create_new_nofollow(path: &Path) -> Result<File> {
+pub(crate) fn open_create_new_nofollow(path: &Path) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -1833,7 +1840,7 @@ fn open_create_new_nofollow(path: &Path) -> Result<File> {
     Ok(opts.open(path)?)
 }
 
-fn open_rw_nofollow(path: &Path) -> Result<File> {
+pub(crate) fn open_rw_nofollow(path: &Path) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true);
     #[cfg(unix)]

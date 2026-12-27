@@ -57,8 +57,10 @@ pub(crate) fn regions(
     members: &[std::path::PathBuf],
     http_headers: &[super::remote::SecretHeader],
     http_token_file: Option<&Path>,
+    overlay: Option<&Path>,
 ) -> Result<Value> {
-    let (source, reader) = Selection::open_all_remote(path, http_headers, http_token_file)?;
+    let (source, reader) =
+        Selection::open_all_remote_with_overlay(path, http_headers, http_token_file, overlay)?;
     let mut member_readers = Vec::with_capacity(members.len());
     for m in members {
         let (_, mr) = super::volmgr::open_member_reader(m)?;
@@ -129,7 +131,8 @@ pub(crate) fn regions(
         ) {
             continue;
         }
-        let Ok((_, mut sub)) = Selection::open_all_remote(path, http_headers, http_token_file)
+        let Ok((_, mut sub)) =
+            Selection::open_all_remote_with_overlay(path, http_headers, http_token_file, overlay)
         else {
             continue;
         };

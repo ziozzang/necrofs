@@ -39,6 +39,7 @@ const PROHIBITIONS: [&str; 2] = [
 #[derive(Clone, Copy)]
 pub(crate) struct Output {
     pub agent: bool,
+    pub stream: bool,
     pub command: &'static str,
 }
 
@@ -65,6 +66,30 @@ impl Output {
     }
 
     pub(crate) fn report(self, data: &impl Serialize) -> Result<()> {
+        if self.stream && self.command == "scan" {
+            let val = serde_json::to_value(data)?;
+            if self.agent
+                && let Some(warnings) = val["warnings"].as_array()
+            {
+                for message in warnings.iter().filter_map(Value::as_str) {
+                    self.warning(message)?;
+                }
+            }
+            let mut summary = val.clone();
+            if let Some(obj) = summary.as_object_mut() {
+                obj.insert("event".into(), json!("summary"));
+            }
+            crate::json(&summary)?;
+            if !self.agent {
+                return Ok(());
+            }
+            let mut actions = val["next_actions"].as_array().cloned().unwrap_or_default();
+            actions.push(json!({"why":"Interpret the evidence for each candidate.","command":"necrofs agent-guide status"}));
+            return crate::json(
+                &json!({"event":"result","schema":1,"ok":true,"exit_code":0,"summary":val,
+                "next_actions":actions,"do_not":PROHIBITIONS}),
+            );
+        }
         if !self.agent {
             return crate::json(data);
         }
@@ -130,6 +155,14 @@ impl Output {
             "serve" => (
                 "safety",
                 "The server is strictly read-only and rejects mutating HTTP methods with 405. Use Bearer auth when exposing beyond loopback.",
+            ),
+            "boot" => (
+                "safety",
+                "boot check is strictly read-only. boot repair defaults to --dry-run, saves a .nfpart backup before in-place writes, writes strictly to disk (kernel_notified: false), and refuses unsafe or ambiguous edits.",
+            ),
+            "overlay" => (
+                "safety",
+                "Preview repaired files through --overlay before committing with overlay apply --allow-write --i-understand-this-erases <EXACT_SOURCE>. Keep the .nfovlbak rollback backup until verified.",
             ),
             _ => ("workflow", "Review the recovery workflow."),
         };

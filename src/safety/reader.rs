@@ -2,7 +2,14 @@ use super::platform::{Fault, Identify, Input, ReadOnlyInput};
 use crate::disk::remote::RemoteReader;
 use crate::error::{Error, Result};
 use serde::Serialize;
-use std::{io, path::Path};
+use std::{
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 
 /// Underlying random-access read-only source: either a local OS handle or a remote HTTP/HTTPS range reader.
 pub(crate) enum Backing {
@@ -76,12 +83,19 @@ enum ReaderBacking {
 /// Reads one byte range of the source. Offsets are relative to the range and never leave it.
 pub struct BlockReader {
     backing: ReaderBacking,
+    overlay: Option<Arc<crate::overlay::OverlayReader>>,
     /// First byte of the selected region within the opened source. Zero for the whole source.
     base: u64,
     /// Size of the whole opened source (virtual size for containers/volumes), whatever part of it is selected.
     total: u64,
+    /// Underlying un-overlaid total length (used to zero-fill reads past the base when an overlay grows an image).
+    raw_total: u64,
     pub(crate) length: u64,
     pub(crate) bad_ranges: Vec<BadRange>,
+    /// Optional shared byte counter incremented on reads for live throughput telemetry.
+    read_counter: Option<Arc<AtomicU64>>,
+    /// Optional shared byte offset updated on reads for live block-position telemetry.
+    offset_counter: Option<Arc<AtomicU64>>,
 }
 
 impl BlockReader {
@@ -101,12 +115,33 @@ impl BlockReader {
             partition,
             offset,
             length,
+            overlay: None,
             unlock: Default::default(),
             http_headers: Vec::new(),
             http_token_file: None,
         }
         .open(path.as_ref())
         .map(|(_, reader)| reader)
+    }
+
+    /// Attach (or detach) an atomic byte counter updated as bytes are read from the source.
+    pub(crate) fn set_read_counter(&mut self, counter: Option<Arc<AtomicU64>>) {
+        self.read_counter = counter;
+    }
+
+    /// Attach (or detach) an atomic offset counter updated to the end of each read range.
+    pub(crate) fn set_offset_counter(&mut self, counter: Option<Arc<AtomicU64>>) {
+        self.offset_counter = counter;
+    }
+
+    #[inline]
+    fn note_read(&self, end_offset: u64, bytes: usize) {
+        if let Some(counter) = &self.read_counter {
+            counter.fetch_add(bytes as u64, Relaxed);
+        }
+        if let Some(offset) = &self.offset_counter {
+            offset.store(end_offset, Relaxed);
+        }
     }
 
     /// Readable length in bytes of the current view.
@@ -143,10 +178,14 @@ impl BlockReader {
         let total = container.as_ref().map_or(raw_length, |c| c.virtual_size());
         Ok(Self {
             backing: ReaderBacking::Raw { file, container },
+            overlay: None,
             base: 0,
             total,
+            raw_total: total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -164,10 +203,14 @@ impl BlockReader {
         let total = container.as_ref().map_or(raw_length, |c| c.virtual_size());
         Ok(Self {
             backing: ReaderBacking::Raw { file, container },
+            overlay: None,
             base: 0,
             total,
+            raw_total: total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -180,10 +223,14 @@ impl BlockReader {
                 file: Backing::Local(local),
                 container: None,
             },
+            overlay: None,
             base: 0,
             total: length,
+            raw_total: length,
             length,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -192,11 +239,32 @@ impl BlockReader {
         let total = layer.virtual_size();
         Self {
             backing: ReaderBacking::Volume(Box::new(layer)),
+            overlay: None,
             base: 0,
             total,
+            raw_total: total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         }
+    }
+
+    /// Attach a verified read-only `NFOVL001` overlay to this un-narrowed reader so all
+    /// subsequent reads transparently observe the overlaid bytes without mutating the source.
+    pub(crate) fn attach_overlay(&mut self, overlay_path: &Path) -> Result<()> {
+        if self.base != 0 || self.length != self.total {
+            return Err(Error::Invalid(
+                "overlay must be attached before narrowing the reader to a region".into(),
+            ));
+        }
+        let overlay = crate::overlay::OverlayReader::open(overlay_path)?;
+        overlay.verify_source(self)?;
+        let virt = overlay.virtual_size().max(self.raw_total);
+        self.total = virt;
+        self.length = virt;
+        self.overlay = Some(Arc::new(overlay));
+        Ok(())
     }
 
     /// True when this reader fetches byte ranges over HTTP/HTTPS.
@@ -303,39 +371,63 @@ impl BlockReader {
         let mut pos = offset;
         // `end` was checked against the region, and the region against the source.
         let base = self.base;
+        if let Some(overlay) = self.overlay.clone() {
+            let raw_total = self.raw_total;
+            for chunk in out.chunks_mut(CHUNK) {
+                let mut bad_ranges = std::mem::take(&mut self.bad_ranges);
+                let res = overlay.read_overlay_at(base + pos, raw_total, chunk, |at, buf| {
+                    self.read_backing_at(at, buf, &mut bad_ranges)
+                });
+                self.bad_ranges = bad_ranges;
+                res?;
+                pos += chunk.len() as u64;
+                self.note_read(pos, chunk.len());
+            }
+            return Ok(());
+        }
+        let mut bad_ranges = std::mem::take(&mut self.bad_ranges);
+        let res = (|| -> Result<()> {
+            for chunk in out.chunks_mut(CHUNK) {
+                self.read_backing_at(base + pos, chunk, &mut bad_ranges)?;
+                pos += chunk.len() as u64; // Bounded by the checked end above.
+                self.note_read(pos, chunk.len());
+            }
+            Ok(())
+        })();
+        self.bad_ranges = bad_ranges;
+        res
+    }
+
+    fn read_backing_at(
+        &self,
+        abs_offset: u64,
+        out: &mut [u8],
+        bad_ranges: &mut Vec<BadRange>,
+    ) -> Result<()> {
         match &self.backing {
             ReaderBacking::Raw { file, container } => {
                 let container = container.as_deref();
-                for chunk in out.chunks_mut(CHUNK) {
-                    if let Some(container) = container {
-                        container.read_at(file, base + pos, chunk).map_err(|e| {
-                            if file.fault(&e) == Fault::Gone || !file.present() {
-                                gone(pos, &e)
-                            } else {
-                                e.into()
-                            }
-                        })?;
-                    } else {
-                        read_with_fallback(
-                            &mut |buf, at| file.read_exact_at(buf, base + at),
-                            &|e| file.fault(e),
-                            &|| file.present(),
-                            pos,
-                            chunk,
-                            &mut self.bad_ranges,
-                        )?;
-                    }
-                    pos += chunk.len() as u64; // Bounded by the checked end above.
+                if let Some(container) = container {
+                    container.read_at(file, abs_offset, out).map_err(|e| {
+                        if file.fault(&e) == Fault::Gone || !file.present() {
+                            gone(abs_offset, &e)
+                        } else {
+                            e.into()
+                        }
+                    })
+                } else {
+                    read_with_fallback(
+                        &mut |buf, at| file.read_exact_at(buf, at),
+                        &|e| file.fault(e),
+                        &|| file.present(),
+                        abs_offset,
+                        out,
+                        bad_ranges,
+                    )
                 }
             }
-            ReaderBacking::Volume(layer) => {
-                for chunk in out.chunks_mut(CHUNK) {
-                    layer.read_at(base + pos, chunk)?;
-                    pos += chunk.len() as u64;
-                }
-            }
+            ReaderBacking::Volume(layer) => layer.read_at(abs_offset, out),
         }
-        Ok(())
     }
 
     /// Read through a shared reference without the bad-sector fallback of `read`.
@@ -351,22 +443,44 @@ impl BlockReader {
         if end > self.length {
             return Err(Error::Invalid("read beyond source length".into()));
         }
+        let abs = self.base + offset;
+        let result = if let Some(overlay) = &self.overlay {
+            overlay.read_overlay_at(abs, self.raw_total, out, |at, buf| {
+                self.read_shared_raw(at, buf)
+            })
+        } else {
+            self.read_shared_raw(abs, out)
+        };
+        if result.is_ok() {
+            self.note_read(end, out.len());
+        }
+        result
+    }
+
+    /// Read directly from the un-overlaid backing source at whole-source byte `abs_offset`.
+    pub(crate) fn read_shared_raw(&self, abs_offset: u64, out: &mut [u8]) -> Result<()> {
+        let end = abs_offset
+            .checked_add(out.len() as u64)
+            .ok_or_else(|| Error::Invalid("read offset overflow".into()))?;
+        if end > self.raw_total {
+            return Err(Error::Invalid("read beyond source length".into()));
+        }
         match &self.backing {
             ReaderBacking::Raw { file, container } => {
                 let container = container.as_deref();
                 settled(&|e: &io::Error| file.fault(e), || match container {
-                    Some(c) => c.read_at(file, self.base + offset, out),
-                    None => file.read_exact_at(out, self.base + offset),
+                    Some(c) => c.read_at(file, abs_offset, out),
+                    None => file.read_exact_at(out, abs_offset),
                 })
                 .map_err(|e| {
                     if file.fault(&e) == Fault::Gone || !file.present() {
-                        gone(offset, &e)
+                        gone(abs_offset, &e)
                     } else {
                         e.into()
                     }
                 })
             }
-            ReaderBacking::Volume(layer) => layer.read_at(self.base + offset, out),
+            ReaderBacking::Volume(layer) => layer.read_at(abs_offset, out),
         }
     }
 }

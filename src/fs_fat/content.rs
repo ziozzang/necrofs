@@ -429,6 +429,7 @@ impl Volume {
         for node in live_nodes {
             let event = self.live_event(node);
             let c = self.stream(media, event, &mut progress.watch(std::io::sink()))?;
+            progress.emit_candidate(&c);
             rows.push(c);
             phase.advance()?;
         }
@@ -436,9 +437,11 @@ impl Volume {
             let event = self.event(plan);
             let mut c = self.stream(media, event, &mut progress.watch(std::io::sink()))?;
             self.explain_damage(&mut c);
+            progress.emit_candidate(&c);
             rows.push(c);
             phase.advance()?;
         }
+        progress.flush_candidates();
         Ok(rows)
     }
 

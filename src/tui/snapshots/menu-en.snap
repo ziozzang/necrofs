@@ -1,7 +1,7 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 1.0.0
+   File    Mark    View    Help                                   necrofs 1.1.0
  T╔═══════════════════════════════╗an image file.
 ╔═║ Choose target               c ║════╗╔═══════ Recover to: /recovery ════════╗
 ║ ║ Partition editor            p ║ate ║║ ..                                 up║

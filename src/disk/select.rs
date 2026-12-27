@@ -51,6 +51,16 @@ pub struct Selection {
     /// Number of bytes to read from --offset. Defaults to the end of the filesystem found there.
     #[cfg_attr(feature = "cli", arg(long, value_name = "BYTES", value_parser = bytes, requires = "offset"))]
     pub length: Option<u64>,
+    /// Read through an NFOVL001 shadow repair overlay without modifying --source.
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long,
+            value_name = "PATH",
+            long_help = "Attach a verified NFOVL001 Copy-on-Write shadow overlay file read-only so this command previews repaired sectors without changing a single byte of --source."
+        )
+    )]
+    pub overlay: Option<std::path::PathBuf>,
     /// Optional volume-manager (LVM2/mdadm) and user-key decryption (LUKS1/2, BitLocker) options.
     #[cfg_attr(feature = "cli", command(flatten))]
     pub unlock: super::volmgr::UnlockOptions,
@@ -98,10 +108,16 @@ fn not_readable(what: &str, fs: FsKind) -> Error {
 }
 
 impl Selection {
-    /// True when the caller asked for a part of the source, unlock, or remote HTTP auth options.
+    /// True when the caller explicitly selected a partition or byte range inside the source.
+    pub fn has_region(&self) -> bool {
+        self.partition.is_some() || self.offset.is_some()
+    }
+
+    /// True when the caller asked for a part of the source, overlay, unlock, or remote HTTP auth options.
     pub fn is_set(&self) -> bool {
         self.partition.is_some()
             || self.offset.is_some()
+            || self.overlay.is_some()
             || self.unlock.is_set()
             || !self.http_headers.is_empty()
             || self.http_token_file.is_some()
@@ -119,6 +135,9 @@ impl Selection {
             if let Some(value) = value {
                 out.extend([flag.to_owned(), value.to_string()]);
             }
+        }
+        if let Some(p) = &self.overlay {
+            out.extend(["--overlay".to_owned(), p.to_string_lossy().into_owned()]);
         }
         out.extend(self.unlock.safe_args());
         if let Some(p) = &self.http_token_file {
@@ -266,6 +285,20 @@ impl Selection {
         Ok((source, reader))
     }
 
+    /// Same as [`Selection::open_all_remote`], optionally attaching a verified `NFOVL001` overlay.
+    pub fn open_all_remote_with_overlay(
+        path: &Path,
+        http_headers: &[super::remote::SecretHeader],
+        http_token_file: Option<&Path>,
+        overlay: Option<&Path>,
+    ) -> Result<(Source, BlockReader)> {
+        let (source, mut reader) = Self::open_all_remote(path, http_headers, http_token_file)?;
+        if let Some(ov_path) = overlay {
+            reader.attach_overlay(ov_path)?;
+        }
+        Ok((source, reader))
+    }
+
     /// Resolve the source, open it for reading only and narrow both the reader and the
     /// safety checks to the chosen region. Fails as `Source::resolve`,
     /// `BlockReader::open` and [`Selection::locate`] do.
@@ -273,6 +306,9 @@ impl Selection {
         if super::remote::is_remote_url(path) {
             let (mut source, mut reader) =
                 Self::open_all_remote(path, &self.http_headers, self.http_token_file.as_deref())?;
+            if let Some(ov_path) = self.overlay.as_deref() {
+                reader.attach_overlay(ov_path)?;
+            }
             if let Some((start, len)) = self.locate(&reader)? {
                 source.select(start, len)?;
                 reader.narrow(start, len)?;
@@ -285,12 +321,19 @@ impl Selection {
         let (mut source, mut reader) = if raw_window {
             let source = Source::resolve(path)?;
             let mut reader = BlockReader::open_raw(&source.path, source.local_metadata()?)?;
+            if let Some(ov_path) = self.overlay.as_deref() {
+                reader.attach_overlay(ov_path)?;
+            }
             if let Some((start, len)) = source.implied_region() {
                 reader.narrow(start, len)?;
             }
             (source, reader)
         } else {
-            Self::open_all(path)?
+            let (source, mut reader) = Self::open_all(path)?;
+            if let Some(ov_path) = self.overlay.as_deref() {
+                reader.attach_overlay(ov_path)?;
+            }
+            (source, reader)
         };
         if let Some((start, len)) = self.locate(&reader)? {
             source.select(start, len)?;

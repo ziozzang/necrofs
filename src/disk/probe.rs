@@ -242,7 +242,13 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     if let Some(found) = inner {
         return (found.kind, found.label, None);
     }
-    if let Some((fat, label)) = crate::fs_fat::probe_head(&head) {
+    if let Some((fat, label)) = crate::fs_fat::probe(&head) {
+        return (FsKind::Fat(fat), label, None);
+    }
+    if let Some((fat, label)) = crate::fs_fat::probe_backup_at(len, |at, buf| {
+        ctx.read(start.saturating_add(at), buf.len())
+            .map(|bytes| buf.copy_from_slice(&bytes))
+    }) {
         return (FsKind::Fat(fat), label, None);
     }
     if let Some(label) = crate::fs_f2fs::probe_head(&head) {
@@ -250,6 +256,12 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     }
     if let Some((mac, label)) = crate::fs_mac::probe_head(&head) {
         return (FsKind::Mac(mac), label, None);
+    }
+    if let Some(mac) = crate::fs_mac::hfs::probe_alternate_at(len, |at, buf| {
+        ctx.read(start.saturating_add(at), buf.len())
+            .map(|bytes| buf.copy_from_slice(&bytes))
+    }) {
+        return (FsKind::Mac(mac), None, None);
     }
     if crate::fs_ntfs::probe(&head).is_some()
         || crate::fs_ntfs::probe_backup_at(len, |at, buf| {
@@ -263,6 +275,14 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     }
     if let Some(info) = crate::fs_xfs::probe(&head) {
         return (FsKind::Xfs, info.label, None);
+    }
+    if !ctx.is_remote()
+        && let Some(sb) = crate::fs_xfs::Superblock::find_backup_at(len, |at, buf| {
+            ctx.read(start.saturating_add(at), buf.len())
+                .map(|bytes| buf.copy_from_slice(&bytes))
+        })
+    {
+        return (FsKind::Xfs, sb.label, None);
     }
     if crate::fs_squashfs::probe_head(&head).is_some() {
         return (FsKind::Squashfs, None, None);

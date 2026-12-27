@@ -52,12 +52,21 @@ pub(super) fn draw(app: &mut App, s: &mut Screen) {
     } else {
         menu_bar(app, s);
         target_bar(app, s);
-        let body = Rect::new(0, 2, s.w, s.h - 4);
+        let streaming = app.scan_running();
+        let body = Rect::new(0, 2, s.w, s.h - if streaming { 5 } else { 4 });
         panels(app, s, body);
-        status(app, s);
+        status(app, s, if streaming { s.h - 3 } else { s.h - 2 });
+        if streaming {
+            scan_bar(app, s, s.h - 2);
+        }
         key_bar(app, s);
     }
-    if app.task().is_some_and(|t| t != Task::Read) {
+    if app
+        .engine
+        .job
+        .as_ref()
+        .is_some_and(|j| j.task != Task::Read)
+    {
         progress(app, s);
     }
     let count = app.dialogs.len();
@@ -907,6 +916,9 @@ fn empty(app: &App, s: &mut Screen, r: Rect) {
     let l = app.lang;
     let note = match &app.list {
         None => l.t("Not scanned yet. Press F2 to scan."),
+        Some(_) if app.scan_running() => {
+            l.t("Scanning... found files will appear here as they are discovered.")
+        }
         Some(list) if list.filter.active() => l.t("No file matches the filter. Change it with F4."),
         Some(_) => l.t("No deleted files were found."),
     };
@@ -1174,10 +1186,83 @@ fn folder(app: &mut App, s: &mut Screen, r: Rect) {
 
 // ---- bottom rows ----
 
-fn status(app: &App, s: &mut Screen) {
+fn scan_bar(app: &App, s: &mut Screen, y: usize) {
+    let Some(job) = &app.engine.scan_job else {
+        return;
+    };
     let l = app.lang;
     let t = app.theme;
-    let y = s.h - 2;
+    s.fill(Rect::new(0, y, s.w, 1), " ", t.status());
+    let reading = job.monitor.read();
+    let snap = app.telemetry.snapshot();
+    let pct = if snap.total_bytes > 0 {
+        snap.percent
+    } else if let Some(phase) = reading.phases.last() {
+        if phase.total > 0 {
+            ((reading.done as f64 * 100.0) / phase.total as f64).min(100.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let (bar_w, spark_w) = if s.w >= 120 {
+        (16, 14)
+    } else if s.w >= 76 {
+        (6, 8)
+    } else {
+        (6, 6)
+    };
+    let bar = crate::progress::render_bar(pct, bar_w);
+    let spark = snap.sparkline(spark_w);
+    let rate = crate::progress::format_rate(snap.rate_bps);
+    let elapsed = crate::progress::format_duration(snap.elapsed_secs);
+    let eta = crate::progress::format_eta(snap.eta_secs);
+    let bs = crate::progress::format_block_size(snap.block_size);
+    let found = reading.found;
+    let badge = if reading.paused {
+        format!(" {}", l.t("PAUSED"))
+    } else if snap.stalled {
+        format!(" {}", l.t("STALLED"))
+    } else {
+        String::new()
+    };
+    let line = if s.w >= 120 {
+        format!(
+            " [{bar}] {pct:5.1}%  {rate}  {spark}  blk {}/{} ({bs})  {elapsed} / {} {eta}  {} {found}{badge}",
+            crate::progress::format_block_grouped(snap.current_block),
+            crate::progress::format_block_grouped(snap.total_blocks),
+            l.t("ETA"),
+            l.t("Found"),
+        )
+    } else if s.w >= 76 {
+        format!(
+            " [{bar}] {pct:3.0}% {rate} {spark} {}/{}({bs}) {elapsed}/{} {eta} {found}{badge}",
+            crate::progress::format_block_count(snap.current_block),
+            crate::progress::format_block_count(snap.total_blocks),
+            l.t("ETA"),
+        )
+    } else {
+        format!(
+            " [{bar}] {pct:3.0}% {rate} {spark} {}/{}({bs}) {elapsed}{badge}",
+            crate::progress::format_block_count(snap.current_block),
+            crate::progress::format_block_count(snap.total_blocks),
+        )
+    };
+    let style = if reading.paused {
+        t.marked()
+    } else if snap.stalled {
+        t.damaged()
+    } else {
+        t.key()
+    };
+    let room = s.w.saturating_sub(1);
+    s.put(0, y, room, &text::head(&line, room), style);
+}
+
+fn status(app: &App, s: &mut Screen, y: usize) {
+    let l = app.lang;
+    let t = app.theme;
     s.fill(Rect::new(0, y, s.w, 1), " ", t.status());
     if app.escape {
         s.put(1, y, s.w, l.t("Esc: press 1-9 or 0 for F1-F10"), t.alert());
@@ -1551,6 +1636,11 @@ mod tests {
             }],
             done,
             bytes: 0,
+            bytes_read: 0,
+            current_offset: 0,
+            block_size: 512,
+            total_bytes: 0,
+            paused: false,
             found: 0,
             unreadable: 0,
         };

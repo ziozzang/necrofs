@@ -463,6 +463,7 @@ struct WalkedTree {
     data_blocks: BTreeSet<u32>,
     encrypt_seen: bool,
     warnings: Vec<String>,
+    root_ok: bool,
 }
 
 fn walk_tree(
@@ -481,6 +482,7 @@ fn walk_tree(
     let mut data_blocks = BTreeSet::new();
     let mut encrypt_seen = false;
     let mut warnings = Vec::new();
+    let mut root_ok = false;
 
     let flex_xattr = (sb.feature & F2FS_FEATURE_FLEXIBLE_INLINE_XATTR) != 0;
     let mut visited_dirs = BTreeSet::new();
@@ -509,6 +511,9 @@ fn walk_tree(
         };
         if dir_inode.footer.nid != dir_ino || !dir_inode.is_dir() {
             continue;
+        }
+        if dir_ino == sb.root_ino {
+            root_ok = true;
         }
         seen_inodes.insert(dir_ino);
         node_blocks.insert(nat.block_addr);
@@ -775,6 +780,7 @@ fn walk_tree(
         data_blocks,
         encrypt_seen,
         warnings,
+        root_ok,
     }
 }
 
@@ -792,13 +798,55 @@ impl Volume {
         scan_orphans: bool,
     ) -> Result<Self> {
         let sb = Superblock::read(media)?;
-        let cps = checkpoint::read_dual(media, &sb)?;
+        let mut cps = checkpoint::read_dual(media, &sb)?;
         let mut warnings = Vec::new();
         if sb.superblock_source != "primary" {
             warnings.push(
                 "BACKUP_SUPERBLOCK the primary F2FS superblock is damaged; geometry was read from SB1 (+5120 B)."
                     .into(),
             );
+        }
+        if let Some(reason) = &cps.fallback_reason {
+            warnings.push(format!("F2FS_CHECKPOINT_FALLBACK {reason}"));
+        }
+        let mut cur_tables = SnapshotTables::from_checkpoint(&cps.current);
+        let mut live_walk = walk_tree(
+            media,
+            &sb,
+            &mut cur_tables,
+            cps.current.checkpoint_ver,
+            Engine::Live,
+            "LIVE",
+            "LIVE",
+        );
+        if !live_walk.root_ok
+            && let Some(prev_cp) = cps.previous.clone()
+        {
+            let mut prev_tables = SnapshotTables::from_checkpoint(&prev_cp);
+            let prev_walk = walk_tree(
+                media,
+                &sb,
+                &mut prev_tables,
+                prev_cp.checkpoint_ver,
+                Engine::Live,
+                "LIVE",
+                "LIVE",
+            );
+            if prev_walk.root_ok {
+                let failed_pack = cps.current.pack;
+                let failed_ver = cps.current.checkpoint_ver;
+                let reason = format!(
+                    "checkpoint pack {failed_pack} (version {failed_ver}) has corrupt or unreadable NAT/root inode pointers; recovered using intact checkpoint pack {} (version {}).",
+                    prev_cp.pack, prev_cp.checkpoint_ver
+                );
+                warnings.push(format!("F2FS_CHECKPOINT_FALLBACK {reason}"));
+                cps.fallback_from_pack = Some(failed_pack);
+                cps.fallback_reason = Some(reason);
+                cps.current = prev_cp;
+                cps.previous = None;
+                cur_tables = prev_tables;
+                live_walk = prev_walk;
+            }
         }
         if !cps.current.clean_unmount() {
             warnings.push(
@@ -813,17 +861,6 @@ impl Volume {
             warnings.push("F2FS_CP_FSCK_NEEDED the latest checkpoint requests fsck.f2fs.".into());
         }
         let mut encrypt_seen = sb.encrypt_enabled();
-
-        let mut cur_tables = SnapshotTables::from_checkpoint(&cps.current);
-        let live_walk = walk_tree(
-            media,
-            &sb,
-            &mut cur_tables,
-            cps.current.checkpoint_ver,
-            Engine::Live,
-            "LIVE",
-            "LIVE",
-        );
         encrypt_seen |= live_walk.encrypt_seen;
         warnings.extend(live_walk.warnings);
 
@@ -1543,6 +1580,7 @@ impl Volume {
             "fscrypt_files_present": self.encrypt_seen,
             "checkpoint": self.cps.current.summary(),
             "previous_checkpoint": self.cps.previous.as_ref().map(|c| c.summary()),
+            "checkpoint_fallback_from": self.cps.fallback_from_pack,
             "live_entries": self.live_items.len(),
             "deleted_candidates": self.plans.iter().filter(|p| p.engine != Engine::Live).count(),
             "journal": true,

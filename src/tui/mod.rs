@@ -118,7 +118,7 @@ pub(crate) fn run(source: Option<PathBuf>, lang: &str) -> Result<()> {
     app.begin(source);
     let result = event_loop(&mut app, &stop);
     drop(guard);
-    if app.engine.job.is_some() {
+    if app.task().is_some() {
         eprintln!("necrofs: {}", app.lang.t("stopping the current job"));
     }
     // Joins the worker, which removes an unfinished output folder.

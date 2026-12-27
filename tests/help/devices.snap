@@ -36,6 +36,9 @@ Options:
       --http-token-file <FILE>
           Read a Bearer token for remote HTTP/HTTPS evidence URLs from this file (with --source)
 
+      --overlay <PATH>
+          Read through an NFOVL001 shadow repair overlay without modifying --source
+
   -h, --help
           Print help (see a summary with '-h')
 

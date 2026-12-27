@@ -33,6 +33,7 @@
 mod agent;
 pub mod api;
 pub mod artifacts;
+pub mod boot;
 mod catalog;
 pub mod check;
 mod cli;
@@ -62,12 +63,14 @@ pub mod image;
 #[cfg(feature = "cli")]
 mod linux_app;
 mod match_path;
+pub(crate) mod overlay;
 pub mod part;
 pub(crate) mod part_format;
 pub mod part_resize;
 mod progress;
 mod recover;
 pub mod report;
+pub(crate) mod rescue;
 mod safety;
 mod schema;
 mod serve;

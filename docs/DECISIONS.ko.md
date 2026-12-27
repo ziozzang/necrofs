@@ -342,3 +342,17 @@ D157. 오프라인 포렌식 보고서(`src/report.rs`, `necrofs report`), 범�
 D158. 읽기 전용 HTTP/1.1 증거 서버(`src/serve.rs`, `necrofs serve`)는 `HEAD`/`GET` 바이트 범위 요청(`200`/`206`/`416`)만 허용하고 변경 메서드는 `405`로 거부하며, 상수 시간 Bearer 인증(`--token`, `--token-file`, `NECROFS_SERVE_TOKEN`)과 비루프백 무인증 바인드 거부(`--allow-unauthenticated` 없을 때)를 강제한다. 원격 클라이언트는 `--http-header`, `--http-token-file`, `NECROFS_HTTP_TOKEN`을 지원한다(디버그 출력 마스킹, `Selection::args()` 제외, 해제 시 제로화). TUI는 마스킹된 `Field::Secret` 기반 `U`(LUKS/BitLocker 잠금 해제), `D`(이미지 비교), `A`(OS 아티팩트) 화면을 제공한다.
 
 D159. TUI와 README 현지화를 2개 언어에서 8개 언어(`en`, `ko`, `zh`, `ja`, `fr`, `de`, `pt`, `es`)로 확장하고 기존 스냅샷 보존을 위해 `en`·`ko` 순서를 유지한다. 루트 `--lang` 옵션으로 시작 언어를 고르고(`auto`는 시스템 로캘을 따르며 미지원 언어는 영어 폴백), `L` 키는 8개 언어를 순환하며 현재 언어 이름을 표시한다. 자동 테스트가 8개 언어 모두에서 누락·미사용·중복·너비 초과(배지·F키·배너·74컬럼 도움말)가 0건임을 강제한다.
+
+## v1.1.0: 섀도우 오버레이, 배드 섹터 구조 이미징, 부팅 진단·복구, 심층 복구, NTFS B-트리 분할, 실시간 스트리밍 스캔
+
+D160. Copy-on-Write 섀도우 복구 오버레이(`src/overlay/mod.rs`, `NFOVL001`)는 오프라인 수정과 원본 디스크 바이트를 분리한다. `check --repair`, `part` 변경 하위 명령, `fs put|mkdir|rm`, `boot repair`는 범위 지정 `TargetFile`(`with_active_overlay`)을 통해 체크섬된 일회용 오버레이 파일에 쓰기를 기록하며 `--source`는 `O_RDONLY`로 유지한다. 읽기 명령은 `BlockReader::attach_overlay`(`--overlay`)로 수정 결과를 투명하게 미리 본다. `necrofs overlay inspect|apply|rollback`은 원본 크기·지문 불일치(`OVERLAY_SOURCE_MISMATCH`, 종료 코드 20)를 거부하고, 기본 드라이런과 `.nfovlbak` 롤백 백업, 이중 플래그 인간 승인 관문을 유지한다(`kernel_notified: false`).
+
+D161. 파일시스템 인지 배드 섹터 구조 이미징(`src/rescue/`, `necrofs image rescue`)은 `ddrescue` 호환 맵파일(`--resume`, 완료·불량 구간 재읽기 0회)에 메타데이터/생존 파일 우선 읽기와 4단계 복사기(빠른 복사, 스크랩, 분할, 재시도)를 결합해 고장 직전 디스크에서 핵심 파일부터 확보한다.
+
+D162. 마운트 없는 부팅 진단 및 안전 오프라인 복구(`src/boot/`, `necrofs boot check|repair`)는 UEFI ESP PE 바이너리, Windows BCD `regf` 하이브, Linux `systemd-boot`/GRUB/`/etc/fstab` UUID/PARTUUID, MBR 활성/보호 플래그를 점검한다. `boot check`는 읽기 전용이며 `--overlay`를 지원하고, `boot repair`는 기본 드라이런, `--shadow-overlay`/`--out-image`, 덮어쓰기 전 `.nfpart` 백업, 모호한 수정 거부(`BOOT_REPAIR_REFUSED`), 디스크 직접 쓰기(`kernel_notified: false`)를 강제한다.
+
+D163. 심층 복구 및 단편화 카빙(`src/disk/probe.rs`, `src/fs_*/`, `src/forensics/carve_uni.rs`)은 FAT32/exFAT/NTFS 백업 부트 섹터, HFS+/HFSX 보조 볼륨 헤더, XFS AG1 백업 슈퍼블록으로 자동 폴백하고, Btrfs `super_roots[4]` 세대 롤백, F2FS 이중 체크포인트 폴백, PNG/SQLite/JPEG 단편화 카빙(`carve --fragmented`)을 지원하며 모든 폴백·단편화 결과를 명시적 경고 코드(`FALLBACK_*`, `BTRFS_BACKUP_ROOT_ROLLBACK`, `F2FS_CHECKPOINT_FALLBACK`, `FRAGMENTED_CARVE`)로 보고한다.
+
+D164. NTFS 마운트 없는 디렉터리 쓰기(`src/fs_write/ntfs.rs`)는 `$INDEX_ROOT`를 `$INDEX_ALLOCATION`으로 승격하고 높이 2 이상 B-트리 노드를 분할하며 `fs rm` 시 재균형/축소하도록 확장했고, 실제 `mkntfs` 85개 파일 스트레스 테스트(`tests/ntfs_large_dir.rs`)로 검증했다.
+
+D165. 실시간 스트리밍 스캔(`src/progress.rs`, `src/catalog.rs`, `src/tui/`)은 전용 백그라운드 `scan_job` 슬롯에서 실행되며 `BlockReader`는 `overlay` 및 `is_remote()`와 함께 원자적 바이트·오프셋 카운터를 유지한다. TUI 하단 진행 바는 `hftools` 스타일 `▁▂▃▄▅▆▇█` 스파크라인 속도 그래프, MiB/s, 블록 위치·크기, 경과/ETA, `z` 일시정지/`Z` 중지를 8개 언어로 표시하고 중간 덤프 시 자동 일시정지한다. CLI `scan --stream`은 SQLite WAL 증분 커밋 기반 NDJSON 이벤트를 출력한다(`SCAN_IN_PROGRESS`).

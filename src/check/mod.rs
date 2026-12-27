@@ -72,6 +72,9 @@ pub(crate) struct CheckArgs {
     /// Keep --source strictly O_RDONLY and write a repaired copy to this new image file.
     #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
     pub out_image: Option<PathBuf>,
+    /// Keep --source strictly O_RDONLY and write repair patches into a disposable NFOVL001 shadow overlay file.
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
+    pub shadow_overlay: Option<PathBuf>,
     /// Human mode only: allow in-place safe repairs on --source. Requires --i-understand-this-erases <EXACT_SOURCE>.
     #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub allow_write: bool,
@@ -92,6 +95,7 @@ pub(crate) enum Mode {
     Check,
     DryRun,
     OutImage,
+    ShadowOverlay,
     InPlace,
 }
 
@@ -101,6 +105,7 @@ impl Mode {
             Self::Check => "check",
             Self::DryRun => "dry_run",
             Self::OutImage => "out_image",
+            Self::ShadowOverlay => "shadow_overlay",
             Self::InPlace => "in_place",
         }
     }
@@ -111,14 +116,30 @@ pub(crate) fn resolve_mode(opts: &CheckArgs, agent: bool) -> Result<Mode> {
     if agent && (opts.allow_write || opts.i_understand_this_erases.is_some()) {
         return Err(Error::AgentOverride);
     }
+    if opts.repair && opts.region.overlay.is_some() {
+        return Err(Error::Usage(
+            "cannot combine --overlay with --repair; inspect with --overlay read-only or write a fresh --shadow-overlay".into(),
+        ));
+    }
     if !opts.repair {
-        if opts.allow_write || opts.i_understand_this_erases.is_some() || opts.out_image.is_some() {
+        if opts.allow_write
+            || opts.i_understand_this_erases.is_some()
+            || opts.out_image.is_some()
+            || opts.shadow_overlay.is_some()
+        {
             return Err(Error::Usage(
-                "--allow-write, --i-understand-this-erases, and --out-image require --repair"
+                "--allow-write, --i-understand-this-erases, --out-image, and --shadow-overlay require --repair"
                     .into(),
             ));
         }
         return Ok(Mode::Check);
+    }
+    if opts.shadow_overlay.is_some()
+        && (opts.allow_write || opts.i_understand_this_erases.is_some() || opts.out_image.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --shadow-overlay with --out-image or in-place write flags (--allow-write / --i-understand-this-erases)".into(),
+        ));
     }
     if opts.out_image.is_some() && (opts.allow_write || opts.i_understand_this_erases.is_some()) {
         return Err(Error::Usage(
@@ -127,6 +148,9 @@ pub(crate) fn resolve_mode(opts: &CheckArgs, agent: bool) -> Result<Mode> {
     }
     if opts.dry_run {
         return Ok(Mode::DryRun);
+    }
+    if opts.shadow_overlay.is_some() {
+        return Ok(Mode::ShadowOverlay);
     }
     if opts.out_image.is_some() {
         return Ok(Mode::OutImage);
@@ -287,6 +311,15 @@ pub(crate) struct InternalCheckReport {
     pub bytes_written: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_overlay: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_modified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_written_to_source: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_written_to_overlay: Option<u64>,
+    pub kernel_notified: bool,
     pub source_access: String,
     pub issues: Vec<CheckIssue>,
     pub planned_repairs: Vec<RepairAction>,
@@ -614,6 +647,29 @@ fn apply_out_image(
     Ok(written)
 }
 
+fn apply_shadow_overlay(
+    src: &Source,
+    overlay_path: &Path,
+    region_base: u64,
+    region_len: u64,
+    total_len: u64,
+    patches: &[RepairPatch],
+) -> Result<crate::overlay::OverlayWriteStats> {
+    validate_patches(patches, region_base, region_len, total_len)?;
+    let abs_out = crate::overlay::guard_overlay_output(src, overlay_path)?;
+    let mut writer = crate::overlay::OverlayWriter::open_source(&src.path, "check_repair")?;
+    for p in patches {
+        if p.bytes.is_empty() {
+            continue;
+        }
+        let abs = region_base
+            .checked_add(p.offset)
+            .ok_or_else(|| Error::Invalid("repair patch seek overflow".into()))?;
+        writer.write_at(abs, &p.bytes)?;
+    }
+    writer.finish(&abs_out)
+}
+
 fn apply_in_place(
     src: &Source,
     region_base: u64,
@@ -677,6 +733,9 @@ fn build_recommendation(
     {
         return "Read-only optical/compressed filesystems cannot be repaired offline.".into();
     }
+    if post_ok == Some(true) && mode == Mode::ShadowOverlay {
+        return "Shadow repair overlay created and verified clean (0 bytes written to source; OS kernel was not notified). Inspect with `necrofs overlay inspect` or preview with `--overlay`, then commit via `necrofs overlay apply`.".into();
+    }
     if post_ok == Some(true) {
         return "Repairs applied and verified clean on disk only (OS kernel was not notified)."
             .into();
@@ -700,12 +759,12 @@ fn build_recommendation(
         }
         Mode::DryRun => {
             if !outcome.patches.is_empty() {
-                "Dry-run completed (0 bytes written). Re-run with `--out-image NEW_FILE` or both `--allow-write` and `--i-understand-this-erases <EXACT_SOURCE>` to apply safe repairs.".into()
+                "Dry-run completed (0 bytes written). Re-run with `--shadow-overlay PATH`, `--out-image NEW_FILE`, or both `--allow-write` and `--i-understand-this-erases <EXACT_SOURCE>` to apply safe repairs.".into()
             } else {
                 UNSAFE_GUIDANCE.into()
             }
         }
-        Mode::OutImage | Mode::InPlace => UNSAFE_GUIDANCE.into(),
+        Mode::OutImage | Mode::ShadowOverlay | Mode::InPlace => UNSAFE_GUIDANCE.into(),
     }
 }
 
@@ -759,7 +818,13 @@ pub(crate) fn check_report(opts: CheckArgs, agent: bool) -> Result<InternalCheck
         }
     }
 
-    let whole_disk = !opts.region.is_set();
+    if mode == Mode::ShadowOverlay
+        && let Some(ref ov_path) = opts.shadow_overlay
+    {
+        crate::overlay::guard_overlay_output(&src, ov_path)?;
+    }
+
+    let whole_disk = !opts.region.has_region();
     let region_base = reader.base();
     let region_len = reader.length;
     let total_len = reader.source_length();
@@ -796,41 +861,109 @@ pub(crate) fn check_report(opts: CheckArgs, agent: bool) -> Result<InternalCheck
     let planned = outcome.actions();
     let refused = outcome.refused();
 
-    let (applied, bytes_written, applied_repairs, post_check_ok, final_ok, final_issues) =
-        match mode {
-            Mode::Check => (
+    let (
+        applied,
+        bytes_written,
+        applied_repairs,
+        post_check_ok,
+        final_ok,
+        final_issues,
+        shadow_stats,
+    ) = match mode {
+        Mode::Check => (
+            false,
+            0,
+            Vec::new(),
+            None,
+            outcome.is_ok(),
+            outcome.issues.clone(),
+            None,
+        ),
+        Mode::DryRun => (
+            false,
+            0,
+            Vec::new(),
+            None,
+            outcome.is_ok(),
+            outcome.issues.clone(),
+            None,
+        ),
+        Mode::ShadowOverlay => {
+            let ov_path = opts
+                .shadow_overlay
+                .as_deref()
+                .ok_or_else(|| Error::Usage("missing --shadow-overlay path".into()))?;
+            let stats = apply_shadow_overlay(
+                &src,
+                ov_path,
+                region_base,
+                region_len,
+                total_len,
+                &outcome.patches,
+            )?;
+            let mut preview_region = opts.region.clone();
+            preview_region.overlay = Some(ov_path.to_path_buf());
+            let mut re_reader = preview_region.open(&src.path)?.1;
+            let post = run_check(&mut re_reader, whole_disk);
+            let ok = post.is_ok();
+            (
                 false,
                 0,
-                Vec::new(),
+                planned.clone(),
+                Some(ok),
+                ok,
+                post.issues,
+                Some(stats),
+            )
+        }
+        Mode::OutImage => {
+            let out_path = opts
+                .out_image
+                .as_deref()
+                .ok_or_else(|| Error::Usage("missing --out-image path".into()))?;
+            let written = apply_out_image(
+                &src,
+                out_path,
+                region_base,
+                region_len,
+                total_len,
+                &outcome.patches,
+            )?;
+            let mut re_reader = if opts.region.is_set() {
+                opts.region.open(out_path)?.1
+            } else {
+                Selection::open_all(out_path)?.1
+            };
+            let post = run_check(&mut re_reader, whole_disk);
+            let ok = post.is_ok();
+            (
+                written > 0,
+                written,
+                planned.clone(),
+                Some(ok),
+                ok,
+                post.issues,
                 None,
-                outcome.is_ok(),
-                outcome.issues.clone(),
-            ),
-            Mode::DryRun => (
-                false,
-                0,
-                Vec::new(),
-                None,
-                outcome.is_ok(),
-                outcome.issues.clone(),
-            ),
-            Mode::OutImage => {
-                let out_path = opts
-                    .out_image
-                    .as_deref()
-                    .ok_or_else(|| Error::Usage("missing --out-image path".into()))?;
-                let written = apply_out_image(
-                    &src,
-                    out_path,
-                    region_base,
-                    region_len,
-                    total_len,
-                    &outcome.patches,
-                )?;
+            )
+        }
+        Mode::InPlace => {
+            if outcome.patches.is_empty() {
+                (
+                    false,
+                    0,
+                    Vec::new(),
+                    None,
+                    outcome.is_ok(),
+                    outcome.issues.clone(),
+                    None,
+                )
+            } else {
+                let written =
+                    apply_in_place(&src, region_base, region_len, total_len, &outcome.patches)?;
                 let mut re_reader = if opts.region.is_set() {
-                    opts.region.open(out_path)?.1
+                    opts.region.open(&src.path)?.1
                 } else {
-                    Selection::open_all(out_path)?.1
+                    Selection::open_all(&src.path)?.1
                 };
                 let post = run_check(&mut re_reader, whole_disk);
                 let ok = post.is_ok();
@@ -841,39 +974,11 @@ pub(crate) fn check_report(opts: CheckArgs, agent: bool) -> Result<InternalCheck
                     Some(ok),
                     ok,
                     post.issues,
+                    None,
                 )
             }
-            Mode::InPlace => {
-                if outcome.patches.is_empty() {
-                    (
-                        false,
-                        0,
-                        Vec::new(),
-                        None,
-                        outcome.is_ok(),
-                        outcome.issues.clone(),
-                    )
-                } else {
-                    let written =
-                        apply_in_place(&src, region_base, region_len, total_len, &outcome.patches)?;
-                    let mut re_reader = if opts.region.is_set() {
-                        opts.region.open(&src.path)?.1
-                    } else {
-                        Selection::open_all(&src.path)?.1
-                    };
-                    let post = run_check(&mut re_reader, whole_disk);
-                    let ok = post.is_ok();
-                    (
-                        written > 0,
-                        written,
-                        planned.clone(),
-                        Some(ok),
-                        ok,
-                        post.issues,
-                    )
-                }
-            }
-        };
+        }
+    };
 
     let recommendation = build_recommendation(&outcome, mode, applied, post_check_ok);
     let report = InternalCheckReport {
@@ -889,6 +994,11 @@ pub(crate) fn check_report(opts: CheckArgs, agent: bool) -> Result<InternalCheck
             .as_ref()
             .filter(|_| mode == Mode::OutImage)
             .map(|p| p.to_string_lossy().into_owned()),
+        shadow_overlay: shadow_stats.as_ref().map(|s| s.path.clone()),
+        source_modified: shadow_stats.as_ref().map(|_| false),
+        bytes_written_to_source: shadow_stats.as_ref().map(|_| 0),
+        bytes_written_to_overlay: shadow_stats.as_ref().map(|s| s.file_bytes),
+        kernel_notified: false,
         source_access: access.as_str().into(),
         issues: final_issues,
         planned_repairs: if mode == Mode::Check {
@@ -945,6 +1055,13 @@ pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
     if let Some(ref dest) = report.out_image {
         writeln!(out, "Repaired copy written to: {dest}")?;
     }
+    if let Some(ref ov) = report.shadow_overlay {
+        writeln!(
+            out,
+            "Shadow overlay written to: {ov} (source_modified=false, bytes_written_to_source=0, bytes_written_to_overlay={}, kernel_notified=false)",
+            report.bytes_written_to_overlay.unwrap_or(0)
+        )?;
+    }
     for w in &report.warnings {
         writeln!(out, "Warning: {w}")?;
     }
@@ -1000,6 +1117,7 @@ mod tests {
             repair: false,
             dry_run: false,
             out_image: None,
+            shadow_overlay: None,
             allow_write: false,
             i_understand_this_erases: None,
             json: false,

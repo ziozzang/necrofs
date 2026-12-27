@@ -41,6 +41,10 @@ const PROBE_WINDOW_BYTES: usize = 8 * 1024 * 1024;
 const STREAM_BUF_BYTES: usize = 64 * 1024;
 /// Minimum unallocated interval length worth scanning.
 const MIN_RANGE_BYTES: u64 = 16;
+/// Maximum forward gap distance scanned when bridging fragmented files (4 MiB).
+const FRAG_SEARCH_WINDOW: usize = 4 * 1024 * 1024;
+/// Maximum number of fragments stitched into a single carved file.
+const MAX_FRAGMENTS: usize = 64;
 
 /// All supported carved format tokens accepted by `--types`.
 pub const SUPPORTED_TYPES: &[&str] = &[
@@ -76,6 +80,9 @@ pub(crate) struct CarveArgs {
     /// Scan all bytes including live allocated blocks/clusters instead of skipping allocated space.
     #[cfg_attr(feature = "cli", arg(long))]
     pub include_allocated: bool,
+    /// Enable structured gap-bridging recovery for fragmented PNG, JPEG, and SQLite files.
+    #[cfg_attr(feature = "cli", arg(long))]
+    pub fragmented: bool,
     /// Optional directory (on separate storage from --source) to extract carved files, manifest.json, and SHA256SUMS.
     #[cfg_attr(feature = "cli", arg(long, value_name = "DIR"))]
     pub out: Option<PathBuf>,
@@ -95,6 +102,8 @@ pub struct CarveOptions {
     pub max_files: usize,
     pub max_file_size: u64,
     pub include_allocated: bool,
+    /// Enable structured gap-bridging carving for fragmented PNG, JPEG, and SQLite files.
+    pub fragmented: bool,
     pub out_dir: Option<PathBuf>,
 }
 
@@ -108,6 +117,7 @@ impl Default for CarveOptions {
             max_files: DEFAULT_MAX_FILES,
             max_file_size: DEFAULT_MAX_FILE_BYTES,
             include_allocated: false,
+            fragmented: false,
             out_dir: None,
         }
     }
@@ -135,6 +145,15 @@ pub struct CarvedFile {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// True when the file was reassembled across two or more non-contiguous fragments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fragmented: bool,
+    /// Region-relative `(offset, length)` spans for stitched fragmented recoveries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fragments: Vec<(u64, u64)>,
+    /// Additional carving flags (e.g. `"FRAGMENTED_CARVE"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
 }
 
 /// Full summary returned by [`carve_image`] and `necrofs carve`.
@@ -275,6 +294,25 @@ struct CarvedHit {
     extension: &'static str,
     mime: &'static str,
     size: u64,
+    /// Non-empty (2+ entries) when reassembled across non-contiguous gaps: region-relative `(off, len)`.
+    fragments: Vec<(u64, u64)>,
+}
+
+impl CarvedHit {
+    fn contiguous(
+        file_type: &'static str,
+        extension: &'static str,
+        mime: &'static str,
+        size: u64,
+    ) -> Self {
+        Self {
+            file_type,
+            extension,
+            mime,
+            size,
+            fragments: Vec::new(),
+        }
+    }
 }
 
 fn invert_ranges(allocated: &[ByteRange], total_len: u64) -> Vec<ByteRange> {
@@ -454,6 +492,7 @@ struct CarveParams<'a> {
     max_files: usize,
     max_file_size: u64,
     include_allocated: bool,
+    fragmented: bool,
     out_dir: Option<&'a Path>,
 }
 
@@ -466,6 +505,7 @@ fn carve_reader(reader: &mut BlockReader, params: &CarveParams<'_>) -> Result<Ca
         max_files,
         max_file_size,
         include_allocated,
+        fragmented,
         out_dir,
     } = *params;
     let region_start = reader.base();
@@ -528,16 +568,48 @@ fn carve_reader(reader: &mut BlockReader, params: &CarveParams<'_>) -> Result<Ca
                     continue;
                 }
                 let max_avail = range_end.saturating_sub(abs_off).min(max_file_size);
+                // When `--fragmented` is active, inspect SQLite pages and JPEG entropy streams
+                // first so contiguous scanners do not blindly swallow junk sitting in gaps.
+                let frag_first = fragmented
+                    && ((chunk_buf[i..].starts_with(b"SQLite format 3\0")
+                        && types.wants_family("sqlite"))
+                        || (chunk_buf[i..].starts_with(&[0xFF, 0xD8, 0xFF])
+                            && types.wants_family("jpg")));
                 // Fast path: if the rest of the current chunk already holds enough or we need a window.
                 let hit = if (chunk_buf.len() - i) as u64 >= max_avail {
-                    try_carve_at(&chunk_buf[i..], max_avail, types)
+                    if frag_first {
+                        try_carve_fragmented(&chunk_buf[i..], abs_off, max_avail, types)
+                            .or_else(|| try_carve_at(&chunk_buf[i..], max_avail, types))
+                    } else {
+                        try_carve_at(&chunk_buf[i..], max_avail, types).or_else(|| {
+                            if fragmented && might_be_fragmented_header(&chunk_buf[i..], types) {
+                                try_carve_fragmented(&chunk_buf[i..], abs_off, max_avail, types)
+                            } else {
+                                None
+                            }
+                        })
+                    }
                 } else {
                     let win = load_window(reader, abs_off, range_end, max_file_size)?;
-                    try_carve_at(&win, max_avail, types).or_else(|| {
-                        // Some formats (large SQLite/7z/BMP/ELF/PE/OLE2) may exceed PROBE_WINDOW_BYTES
-                        // while still being fully validated by header length alone.
-                        try_carve_header_sized(&win, max_avail, types)
-                    })
+                    if frag_first {
+                        try_carve_fragmented(&win, abs_off, max_avail, types)
+                            .or_else(|| try_carve_at(&win, max_avail, types))
+                            .or_else(|| try_carve_header_sized(&win, max_avail, types))
+                    } else {
+                        try_carve_at(&win, max_avail, types)
+                            .or_else(|| {
+                                // Some formats (large SQLite/7z/BMP/ELF/PE/OLE2) may exceed PROBE_WINDOW_BYTES
+                                // while still being fully validated by header length alone.
+                                try_carve_header_sized(&win, max_avail, types)
+                            })
+                            .or_else(|| {
+                                if fragmented && might_be_fragmented_header(&win, types) {
+                                    try_carve_fragmented(&win, abs_off, max_avail, types)
+                                } else {
+                                    None
+                                }
+                            })
+                    }
                 };
 
                 if let Some(hit) = hit
@@ -562,12 +634,21 @@ fn carve_reader(reader: &mut BlockReader, params: &CarveParams<'_>) -> Result<Ca
                         (Some(dir), Some(name)) => Some(dir.join(name)),
                         _ => None,
                     };
-                    let digests = stream_hash_and_maybe_write(
-                        reader,
-                        abs_off,
-                        hit.size,
-                        out_path.as_deref(),
-                    )?;
+                    let is_fragmented = hit.fragments.len() >= 2;
+                    let digests = if is_fragmented {
+                        stream_fragments_hash_and_maybe_write(
+                            reader,
+                            &hit.fragments,
+                            out_path.as_deref(),
+                        )?
+                    } else {
+                        stream_hash_and_maybe_write(reader, abs_off, hit.size, out_path.as_deref())?
+                    };
+                    let flags = if is_fragmented {
+                        vec!["FRAGMENTED_CARVE".to_owned()]
+                    } else {
+                        Vec::new()
+                    };
                     bytes_carved = bytes_carved.saturating_add(hit.size);
                     files.push(CarvedFile {
                         index,
@@ -584,9 +665,21 @@ fn carve_reader(reader: &mut BlockReader, params: &CarveParams<'_>) -> Result<Ca
                         confidence: "CARVED".to_owned(),
                         status: "UNVERIFIED".to_owned(),
                         output: output_name,
+                        fragmented: is_fragmented,
+                        fragments: if is_fragmented {
+                            hit.fragments.clone()
+                        } else {
+                            Vec::new()
+                        },
+                        flags,
                     });
 
-                    let end_off = abs_off.saturating_add(hit.size);
+                    // Advance past fragment 0 when fragmented so files residing in gaps stay discoverable.
+                    let end_off = if is_fragmented {
+                        hit.fragments[0].0.saturating_add(hit.fragments[0].1)
+                    } else {
+                        abs_off.saturating_add(hit.size)
+                    };
                     if end_off >= base_offset + chunk_buf.len() as u64 {
                         pos = end_off;
                         overlap_len = 0;
@@ -710,6 +803,43 @@ fn stream_hash_and_maybe_write(
     Ok(hasher.finalize())
 }
 
+fn stream_fragments_hash_and_maybe_write(
+    reader: &mut BlockReader,
+    fragments: &[(u64, u64)],
+    out_path: Option<&Path>,
+) -> Result<crate::forensics::hashes::HashDigests> {
+    let mut out_file: Option<File> = match out_path {
+        Some(p) => Some(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(p)
+                .map_err(|e| Error::Output(format!("cannot create {}: {e}", p.display())))?,
+        ),
+        None => None,
+    };
+    let mut hasher = MultiHasher::new();
+    let mut buf = vec![0u8; STREAM_BUF_BYTES];
+    for &(offset, size) in fragments {
+        let mut rem = size;
+        let mut pos = offset;
+        while rem > 0 {
+            let take = rem.min(buf.len() as u64) as usize;
+            reader.read(pos, &mut buf[..take])?;
+            hasher.update(&buf[..take]);
+            if let Some(f) = out_file.as_mut() {
+                f.write_all(&buf[..take])?;
+            }
+            pos = pos.saturating_add(take as u64);
+            rem -= take as u64;
+        }
+    }
+    if let Some(mut f) = out_file {
+        f.flush()?;
+    }
+    Ok(hasher.finalize())
+}
+
 /// Public library entry point for universal unallocated file carving.
 pub fn carve_image(path: impl AsRef<Path>, opts: &CarveOptions) -> Result<CarveReport> {
     let types = TypeFilter::parse(&opts.types)?;
@@ -719,6 +849,7 @@ pub fn carve_image(path: impl AsRef<Path>, opts: &CarveOptions) -> Result<CarveR
         partition: opts.partition,
         offset: opts.offset,
         length: opts.length,
+        overlay: None,
         unlock: Default::default(),
         http_headers: Vec::new(),
         http_token_file: None,
@@ -738,6 +869,7 @@ pub fn carve_image(path: impl AsRef<Path>, opts: &CarveOptions) -> Result<CarveR
             max_files: opts.max_files,
             max_file_size: opts.max_file_size,
             include_allocated: opts.include_allocated,
+            fragmented: opts.fragmented,
             out_dir: opts.out_dir.as_deref(),
         },
     )?;
@@ -769,6 +901,7 @@ pub(crate) fn run(args: CarveArgs, output: crate::agent::Output) -> Result<()> {
             max_files: args.max_files,
             max_file_size: args.max_file_size,
             include_allocated: args.include_allocated,
+            fragmented: args.fragmented,
             out_dir: args.out.as_deref(),
         },
     )?;
@@ -797,16 +930,22 @@ pub(crate) fn run(args: CarveArgs, output: crate::agent::Output) -> Result<()> {
         report.allocated_bytes_skipped
     )?;
     for f in &report.files {
+        let frag_note = if f.fragmented {
+            format!("  [FRAGMENTED: {} frags]", f.fragments.len())
+        } else {
+            String::new()
+        };
         writeln!(
             out,
-            "  #{:04}  {:<6}  offset={:<10}  size={:<10}  {}  {}  {}",
+            "  #{:04}  {:<6}  offset={:<10}  size={:<10}  {}  {}  {}{}",
             f.index,
             f.file_type,
             f.source_offset,
             f.size,
             f.status,
             f.confidence,
-            &f.sha256[..16]
+            &f.sha256[..16],
+            frag_note
         )?;
     }
     Ok(())
@@ -930,12 +1069,12 @@ fn validate_pdf(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
             } else if matches!(slice.get(end), Some(b'\n' | b'\r')) {
                 end += 1;
             }
-            return Some(CarvedHit {
-                file_type: "pdf",
-                extension: "pdf",
-                mime: "application/pdf",
-                size: end as u64,
-            });
+            return Some(CarvedHit::contiguous(
+                "pdf",
+                "pdf",
+                "application/pdf",
+                end as u64,
+            ));
         }
         pos += 1;
     }
@@ -969,12 +1108,7 @@ fn validate_png(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
             if len != 0 {
                 return None;
             }
-            return Some(CarvedHit {
-                file_type: "png",
-                extension: "png",
-                mime: "image/png",
-                size: end as u64,
-            });
+            return Some(CarvedHit::contiguous("png", "png", "image/png", end as u64));
         }
         pos = end;
     }
@@ -1006,12 +1140,12 @@ fn validate_jpeg(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
         pos += 1;
         if marker == 0xD9 {
             if saw_sos || pos >= 4 {
-                return Some(CarvedHit {
-                    file_type: "jpg",
-                    extension: "jpg",
-                    mime: "image/jpeg",
-                    size: pos as u64,
-                });
+                return Some(CarvedHit::contiguous(
+                    "jpg",
+                    "jpg",
+                    "image/jpeg",
+                    pos as u64,
+                ));
             }
             return None;
         }
@@ -1048,12 +1182,12 @@ fn validate_jpeg(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
                     continue;
                 }
                 if m == 0xD9 {
-                    return Some(CarvedHit {
-                        file_type: "jpg",
-                        extension: "jpg",
-                        mime: "image/jpeg",
-                        size: (next + 1) as u64,
-                    });
+                    return Some(CarvedHit::contiguous(
+                        "jpg",
+                        "jpg",
+                        "image/jpeg",
+                        (next + 1) as u64,
+                    ));
                 }
                 // Another marker (e.g. progressive JPEG next SOS/DHT).
                 pos = next - 1;
@@ -1090,12 +1224,12 @@ fn validate_gif(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
                 if !saw_block {
                     return None;
                 }
-                return Some(CarvedHit {
-                    file_type: "gif",
-                    extension: "gif",
-                    mime: "image/gif",
-                    size: (pos + 1) as u64,
-                });
+                return Some(CarvedHit::contiguous(
+                    "gif",
+                    "gif",
+                    "image/gif",
+                    (pos + 1) as u64,
+                ));
             }
             0x21 => {
                 // Extension block: introducer + label + sub-blocks.
@@ -1165,12 +1299,7 @@ fn validate_bmp(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if file_size > max_avail {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "bmp",
-        extension: "bmp",
-        mime: "image/bmp",
-        size: file_size,
-    })
+    Some(CarvedHit::contiguous("bmp", "bmp", "image/bmp", file_size))
 }
 
 fn validate_mp4(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1243,16 +1372,16 @@ fn validate_mp4(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if !saw_payload || box_count < 2 {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "mp4",
-        extension: if is_qt { "mov" } else { "mp4" },
-        mime: if is_qt {
+    Some(CarvedHit::contiguous(
+        "mp4",
+        if is_qt { "mov" } else { "mp4" },
+        if is_qt {
             "video/quicktime"
         } else {
             "video/mp4"
         },
-        size: pos,
-    })
+        pos,
+    ))
 }
 
 fn validate_zip(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1376,12 +1505,9 @@ fn validate_zip(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     } else {
         ("zip", "zip", "application/zip")
     };
-    Some(CarvedHit {
-        file_type,
-        extension,
-        mime,
-        size: end as u64,
-    })
+    Some(CarvedHit::contiguous(
+        file_type, extension, mime, end as u64,
+    ))
 }
 
 fn validate_7z(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1404,12 +1530,12 @@ fn validate_7z(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if total > max_avail {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "7z",
-        extension: "7z",
-        mime: "application/x-7z-compressed",
-        size: total,
-    })
+    Some(CarvedHit::contiguous(
+        "7z",
+        "7z",
+        "application/x-7z-compressed",
+        total,
+    ))
 }
 
 fn validate_gzip(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1473,12 +1599,12 @@ fn validate_gzip(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if crc.finalize() != stored_crc || (isize_total as u32) != stored_isize {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "gz",
-        extension: "gz",
-        mime: "application/gzip",
-        size: end as u64,
-    })
+    Some(CarvedHit::contiguous(
+        "gz",
+        "gz",
+        "application/gzip",
+        end as u64,
+    ))
 }
 
 fn validate_zstd(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1556,12 +1682,12 @@ fn validate_zstd(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if frames == 0 {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "zst",
-        extension: "zst",
-        mime: "application/zstd",
-        size: pos as u64,
-    })
+    Some(CarvedHit::contiguous(
+        "zst",
+        "zst",
+        "application/zstd",
+        pos as u64,
+    ))
 }
 
 fn validate_sqlite(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1592,12 +1718,12 @@ fn validate_sqlite(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if total > max_avail {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "sqlite",
-        extension: "sqlite",
-        mime: "application/x-sqlite3",
-        size: total,
-    })
+    Some(CarvedHit::contiguous(
+        "sqlite",
+        "sqlite",
+        "application/x-sqlite3",
+        total,
+    ))
 }
 
 fn validate_elf(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1693,12 +1819,12 @@ fn validate_elf(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if max_end <= hdr_len || max_end > max_avail {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "elf",
-        extension: "elf",
-        mime: "application/x-elf",
-        size: max_end,
-    })
+    Some(CarvedHit::contiguous(
+        "elf",
+        "elf",
+        "application/x-elf",
+        max_end,
+    ))
 }
 
 fn validate_pe(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1744,12 +1870,12 @@ fn validate_pe(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
     if max_end > max_avail {
         return None;
     }
-    Some(CarvedHit {
-        file_type: "pe",
-        extension: "exe",
-        mime: "application/x-dosexec",
-        size: max_end,
-    })
+    Some(CarvedHit::contiguous(
+        "pe",
+        "exe",
+        "application/x-dosexec",
+        max_end,
+    ))
 }
 
 fn validate_ole2(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
@@ -1845,16 +1971,16 @@ fn validate_ole2(data: &[u8], max_avail: u64) -> Option<CarvedHit> {
             .collect::<Vec<_>>();
         is_hwp = find_subslice(dir_bytes, &hwp_marker).is_some();
     }
-    Some(CarvedHit {
-        file_type: if is_hwp { "hwp" } else { "ole2" },
-        extension: if is_hwp { "hwp" } else { "ole2" },
-        mime: if is_hwp {
+    Some(CarvedHit::contiguous(
+        if is_hwp { "hwp" } else { "ole2" },
+        if is_hwp { "hwp" } else { "ole2" },
+        if is_hwp {
             "application/x-hwp"
         } else {
             "application/x-ole-storage"
         },
-        size: total,
-    })
+        total,
+    ))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1916,4 +2042,952 @@ fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut c = Crc32::new();
     c.update(bytes);
     c.finalize()
+}
+
+// ---- Fragmented file carving (`--fragmented`) ----
+
+fn might_be_fragmented_header(buf: &[u8], types: &TypeFilter) -> bool {
+    (buf.starts_with(b"\x89PNG\r\n\x1a\n") && types.wants_family("png"))
+        || (buf.starts_with(&[0xFF, 0xD8, 0xFF]) && types.wants_family("jpg"))
+        || (buf.starts_with(b"SQLite format 3\0") && types.wants_family("sqlite"))
+}
+
+fn try_carve_fragmented(
+    data: &[u8],
+    abs_off: u64,
+    max_avail: u64,
+    types: &TypeFilter,
+) -> Option<CarvedHit> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") && types.wants_family("png") {
+        return carve_png_fragmented(data, abs_off, max_avail);
+    }
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) && types.wants_family("jpg") {
+        return carve_jpeg_fragmented(data, abs_off, max_avail);
+    }
+    if data.starts_with(b"SQLite format 3\0") && types.wants_family("sqlite") {
+        return carve_sqlite_fragmented(data, abs_off, max_avail);
+    }
+    None
+}
+
+fn coalesce_fragments(raw: &[(usize, usize)], abs_off: u64) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for &(rel, len) in raw {
+        if len == 0 {
+            continue;
+        }
+        let off = abs_off.saturating_add(rel as u64);
+        let l = len as u64;
+        if let Some(last) = out.last_mut()
+            && last.0.saturating_add(last.1) == off
+        {
+            last.1 = last.1.saturating_add(l);
+        } else {
+            out.push((off, l));
+        }
+    }
+    out
+}
+
+/// Produce sorted unique candidate offsets aligned to `align` relative to `0` and `abs_off`.
+fn aligned_offsets_in(
+    start: usize,
+    end: usize,
+    abs_off: u64,
+    align: usize,
+    max_candidates: usize,
+) -> Vec<usize> {
+    let mut out = Vec::new();
+    if start >= end || align == 0 {
+        return out;
+    }
+    let a = align as u64;
+    let first_rel = start.div_ceil(align) * align;
+    let first_abs = {
+        let g_start = abs_off.saturating_add(start as u64);
+        let g_aligned = g_start.div_ceil(a).saturating_mul(a);
+        g_aligned.saturating_sub(abs_off) as usize
+    };
+    let mut push_aligned = |base: usize| {
+        let mut p = base;
+        while p < end && out.len() < max_candidates {
+            out.push(p);
+            match p.checked_add(align) {
+                Some(next) => p = next,
+                None => break,
+            }
+        }
+    };
+    push_aligned(first_rel);
+    if first_abs != first_rel {
+        push_aligned(first_abs);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn is_known_png_chunk(t: &[u8]) -> bool {
+    matches!(
+        t,
+        b"IHDR"
+            | b"PLTE"
+            | b"IDAT"
+            | b"IEND"
+            | b"tRNS"
+            | b"cHRM"
+            | b"gAMA"
+            | b"iCCP"
+            | b"sBIT"
+            | b"sRGB"
+            | b"tEXt"
+            | b"zTXt"
+            | b"iTXt"
+            | b"bKGD"
+            | b"hIST"
+            | b"pHYs"
+            | b"sPLT"
+            | b"tIME"
+            | b"eXIf"
+            | b"acTL"
+            | b"fcTL"
+            | b"fdAT"
+            | b"pCAL"
+            | b"sCAL"
+            | b"oFFs"
+            | b"sTER"
+            | b"vpAg"
+    )
+}
+
+fn png_chunk_valid_at(data: &[u8], pos: usize, limit: usize) -> Option<(&[u8], usize, usize)> {
+    if pos.checked_add(12)? > limit {
+        return None;
+    }
+    let len = be32(data, pos)? as usize;
+    let ctype = data.get(pos + 4..pos + 8)?;
+    if !is_known_png_chunk(ctype) {
+        return None;
+    }
+    if ctype == b"IEND" && len != 0 {
+        return None;
+    }
+    let end = pos.checked_add(12)?.checked_add(len)?;
+    if end > limit {
+        return None;
+    }
+    let payload = data.get(pos + 8..pos + 8 + len)?;
+    let stored = be32(data, pos + 8 + len)?;
+    let mut crc = Crc32::new();
+    crc.update(ctype);
+    crc.update(payload);
+    if crc.finalize() != stored {
+        return None;
+    }
+    Some((ctype, len, end))
+}
+
+fn is_valid_png_chunk_or_iend(data: &[u8], pos: usize, limit: usize) -> bool {
+    png_chunk_valid_at(data, pos, limit).is_some()
+}
+
+fn find_next_png_chunk(
+    data: &[u8],
+    search_start: usize,
+    limit: usize,
+    abs_off: u64,
+) -> Option<usize> {
+    let search_end = limit.min(search_start.saturating_add(FRAG_SEARCH_WINDOW));
+    for align in [4096usize, 512] {
+        for cand in aligned_offsets_in(search_start, search_end, abs_off, align, 8192) {
+            if let Some((ctype, _len, _end)) = png_chunk_valid_at(data, cand, limit)
+                && ctype != b"IHDR"
+            {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn bridge_mid_png_chunk(
+    data: &[u8],
+    chunk_pos: usize,
+    limit: usize,
+    abs_off: u64,
+) -> Option<Vec<(usize, usize)>> {
+    if chunk_pos.checked_add(12)? > limit {
+        return None;
+    }
+    let chunk_len = be32(data, chunk_pos)? as usize;
+    let ctype = data.get(chunk_pos + 4..chunk_pos + 8)?;
+    if chunk_len == 0 || chunk_len > FRAG_SEARCH_WINDOW || !is_known_png_chunk(ctype) {
+        return None;
+    }
+    let data_start = chunk_pos + 8;
+    let chunk_total_end = chunk_pos.checked_add(12)?.checked_add(chunk_len)?;
+    let max_cut = chunk_total_end.min(limit);
+
+    // 2-fragment mid-chunk bridge: try aligned cut boundaries (4096 then 512).
+    for align in [4096usize, 512] {
+        let cuts = aligned_offsets_in(data_start + 1, max_cut, abs_off, align, 256);
+        for cut in cuts {
+            let have_data_end = cut.min(data_start + chunk_len);
+            let mut base_crc = Crc32::new();
+            base_crc.update(ctype);
+            base_crc.update(&data[data_start..have_data_end]);
+            let rem_total = chunk_total_end - cut;
+            let rem_data = (data_start + chunk_len).saturating_sub(cut);
+            let search_end = limit
+                .saturating_sub(rem_total)
+                .saturating_add(1)
+                .min(cut.saturating_add(FRAG_SEARCH_WINDOW));
+            let cands = aligned_offsets_in(cut + 1, search_end, abs_off, align, 4096);
+            for cand in cands {
+                if cand + rem_total > limit {
+                    break;
+                }
+                let stored = be32(data, cand + rem_data)?;
+                let mut c = Crc32(base_crc.0);
+                c.update(&data[cand..cand + rem_data]);
+                if c.finalize() != stored {
+                    continue;
+                }
+                let after = cand + rem_total;
+                let next_ok = after == limit
+                    || is_valid_png_chunk_or_iend(data, after, limit)
+                    || (after.saturating_add(12) <= limit
+                        && data
+                            .get(after + 4..after + 8)
+                            .is_some_and(is_known_png_chunk)
+                        && be32(data, after).is_some_and(|l| l as usize <= FRAG_SEARCH_WINDOW));
+                if next_ok {
+                    return Some(vec![(cut, cand)]);
+                }
+            }
+        }
+    }
+
+    // 3-fragment single-chunk bridge: anchor on the next CRC32-verified IEND chunk.
+    const IEND_SIG: &[u8] = b"\x00\x00\x00\x00IEND\xAE\x42\x60\x82";
+    let search_end = limit.min(chunk_pos.saturating_add(FRAG_SEARCH_WINDOW));
+    let iend_rel = find_subslice(&data[data_start..search_end], IEND_SIG)?;
+    let iend_off = data_start + iend_rel;
+    for align in [4096usize, 512] {
+        let cut1_list = aligned_offsets_in(data_start + 1, max_cut, abs_off, align, 64);
+        let Some(&cut1) = cut1_list.first() else {
+            continue;
+        };
+        if iend_off <= cut1 {
+            continue;
+        }
+        let rem_total = chunk_total_end.checked_sub(cut1)?;
+        if rem_total <= align {
+            continue;
+        }
+        // Tail segment begins at an aligned boundary before IEND.
+        let tail_starts = aligned_offsets_in(cut1 + 1, iend_off, abs_off, align, 64);
+        let Some(&frag2_start) = tail_starts.last() else {
+            continue;
+        };
+        let tail_len = iend_off - frag2_start;
+        if tail_len == 0 || tail_len >= rem_total {
+            continue;
+        }
+        let mid_len = rem_total - tail_len;
+        if mid_len > 4 * 4096 || !mid_len.is_multiple_of(align) {
+            continue;
+        }
+        let mut base_crc = Crc32::new();
+        base_crc.update(ctype);
+        base_crc.update(&data[data_start..cut1]);
+        let tail_data_len = tail_len.saturating_sub(4);
+        let stored = be32(data, frag2_start + tail_data_len)?;
+        let mids = aligned_offsets_in(
+            cut1 + 1,
+            frag2_start.saturating_sub(mid_len).saturating_add(1),
+            abs_off,
+            align,
+            2048,
+        );
+        for mid in mids {
+            if mid + mid_len > frag2_start {
+                break;
+            }
+            let mut c = Crc32(base_crc.0);
+            c.update(&data[mid..mid + mid_len]);
+            c.update(&data[frag2_start..frag2_start + tail_data_len]);
+            if c.finalize() == stored {
+                return Some(vec![(cut1, mid), (mid + mid_len, frag2_start)]);
+            }
+        }
+    }
+    None
+}
+
+fn carve_png_fragmented(data: &[u8], abs_off: u64, max_avail: u64) -> Option<CarvedHit> {
+    let limit = (data.len() as u64).min(max_avail) as usize;
+    if limit < 8 + 12 + 13 + 12 {
+        return None;
+    }
+    // Require CRC32-verified IHDR first to suppress false positives.
+    let (first_type, first_len, ihdr_end) = png_chunk_valid_at(data, 8, limit)?;
+    if first_type != b"IHDR" || first_len != 13 {
+        return None;
+    }
+    let mut raw_frags: Vec<(usize, usize)> = Vec::new();
+    let mut frag_start = 0usize;
+    let mut pos = ihdr_end;
+    let mut last_valid_end = ihdr_end;
+
+    loop {
+        if raw_frags.len() >= MAX_FRAGMENTS {
+            return None;
+        }
+        if let Some((ctype, len, end)) = png_chunk_valid_at(data, pos, limit) {
+            last_valid_end = end;
+            pos = end;
+            if ctype == b"IEND" && len == 0 {
+                raw_frags.push((frag_start, end - frag_start));
+                break;
+            }
+            continue;
+        }
+        // Strategy A: mid-chunk cluster bridge first when current header looks like a known chunk
+        // whose length exceeds the current contiguous fragment.
+        if let Some(bridges) = bridge_mid_png_chunk(data, pos, limit, abs_off) {
+            let chunk_len = be32(data, pos)? as usize;
+            let chunk_total_end = pos.checked_add(12)?.checked_add(chunk_len)?;
+            let mut cur_start = frag_start;
+            let mut consumed = 0usize;
+            let mut next_pos = pos;
+            for (cut, cand) in bridges {
+                raw_frags.push((cur_start, cut - cur_start));
+                consumed += cut - pos.max(cur_start);
+                cur_start = cand;
+                next_pos = cand;
+            }
+            let remaining = chunk_total_end.saturating_sub(pos + consumed);
+            let chunk_tail_end = next_pos.checked_add(remaining)?;
+            if chunk_tail_end > limit {
+                return None;
+            }
+            frag_start = cur_start;
+            last_valid_end = chunk_tail_end;
+            pos = chunk_tail_end;
+            continue;
+        }
+        // Strategy B: chunk-boundary gap bridge scanning for next CRC32-verified chunk.
+        if let Some(cand) = find_next_png_chunk(data, last_valid_end + 1, limit, abs_off) {
+            if last_valid_end > frag_start {
+                raw_frags.push((frag_start, last_valid_end - frag_start));
+            }
+            frag_start = cand;
+            pos = cand;
+            last_valid_end = cand;
+            continue;
+        }
+        return None;
+    }
+
+    let frags = coalesce_fragments(&raw_frags, abs_off);
+    if frags.len() < 2 {
+        return None;
+    }
+    let total: u64 = frags.iter().map(|&(_, l)| l).sum();
+    if total == 0 || total > max_avail {
+        return None;
+    }
+    Some(CarvedHit {
+        file_type: "png",
+        extension: "png",
+        mime: "image/png",
+        size: total,
+        fragments: frags,
+    })
+}
+
+fn is_valid_sqlite_btree_header(
+    page: &[u8],
+    hdr_off: usize,
+    page_size: usize,
+    page_count: u32,
+) -> bool {
+    let Some(&ptype) = page.get(hdr_off) else {
+        return false;
+    };
+    let hdr_len = match ptype {
+        0x02 | 0x05 => 12usize,
+        0x0A | 0x0D => 8usize,
+        _ => return false,
+    };
+    if hdr_off + hdr_len > page_size || page.len() < page_size {
+        return false;
+    }
+    let Some(first_freeblock) = be16(page, hdr_off + 1).map(usize::from) else {
+        return false;
+    };
+    let Some(cell_count) = be16(page, hdr_off + 3).map(usize::from) else {
+        return false;
+    };
+    let Some(raw_content_start) = be16(page, hdr_off + 5).map(usize::from) else {
+        return false;
+    };
+    let content_start = if raw_content_start == 0 {
+        65536
+    } else {
+        raw_content_start
+    };
+    let frag_bytes = page[hdr_off + 7];
+    if frag_bytes > 60 {
+        return false;
+    }
+    let ptrs_end = hdr_off + hdr_len + cell_count.saturating_mul(2);
+    if content_start > page_size || ptrs_end > content_start {
+        return false;
+    }
+    if first_freeblock != 0
+        && (first_freeblock < hdr_off + hdr_len || first_freeblock + 4 > page_size)
+    {
+        return false;
+    }
+    if hdr_len == 12 {
+        let Some(right_ptr) = be32(page, hdr_off + 8) else {
+            return false;
+        };
+        if right_ptr == 0 || right_ptr > page_count {
+            return false;
+        }
+    }
+    for c in 0..cell_count {
+        let Some(cell_off) = be16(page, hdr_off + hdr_len + c * 2).map(usize::from) else {
+            return false;
+        };
+        if cell_off < content_start || cell_off >= page_size {
+            return false;
+        }
+    }
+    // Reject degenerate filler pages with zero cells and non-zero garbage in header gap.
+    !(cell_count == 0
+        && content_start == page_size
+        && !page[hdr_off + hdr_len..page_size.min(hdr_off + hdr_len + 64)]
+            .iter()
+            .all(|&b| b == 0))
+}
+
+fn is_valid_sqlite_freelist_trunk(
+    page: &[u8],
+    page_size: usize,
+    page_count: u32,
+) -> Option<Vec<u32>> {
+    if page.len() < page_size || page_size < 8 {
+        return None;
+    }
+    let next_trunk = be32(page, 0)?;
+    let leaf_count = be32(page, 4)? as usize;
+    let max_leaves = (page_size - 8) / 4;
+    if next_trunk > page_count || leaf_count > max_leaves {
+        return None;
+    }
+    let mut leaves = Vec::with_capacity(leaf_count);
+    for i in 0..leaf_count {
+        let pno = be32(page, 8 + i * 4)?;
+        if pno == 0 || pno > page_count {
+            return None;
+        }
+        leaves.push(pno);
+    }
+    Some(leaves)
+}
+
+fn is_valid_sqlite_cont_page(
+    page: &[u8],
+    page_size: usize,
+    page_count: u32,
+    is_freelist_trunk: bool,
+    is_freelist_leaf: bool,
+    strict_gap_scan: bool,
+) -> bool {
+    if page.len() < page_size {
+        return false;
+    }
+    if is_valid_sqlite_btree_header(page, 0, page_size, page_count) {
+        if strict_gap_scan {
+            let cell_count = be16(page, 3).unwrap_or(0);
+            if cell_count == 0 {
+                // Only accept empty B-tree page across a gap when unused body is strictly zero.
+                let hdr_len = if matches!(page[0], 0x02 | 0x05) {
+                    12
+                } else {
+                    8
+                };
+                return page[hdr_len..page_size].iter().all(|&b| b == 0);
+            }
+        }
+        return true;
+    }
+    if is_freelist_trunk && is_valid_sqlite_freelist_trunk(page, page_size, page_count).is_some() {
+        return true;
+    }
+    if is_freelist_leaf && !is_uniform_filler(page) {
+        return true;
+    }
+    false
+}
+
+fn is_uniform_filler(bytes: &[u8]) -> bool {
+    let Some(&first) = bytes.first() else {
+        return true;
+    };
+    let sample = &bytes[..bytes.len().min(64)];
+    sample.iter().all(|&b| b == first)
+}
+
+fn carve_sqlite_fragmented(data: &[u8], abs_off: u64, max_avail: u64) -> Option<CarvedHit> {
+    if data.len() < 100 {
+        return None;
+    }
+    let raw_page_size = be16(data, 16)?;
+    let page_size: usize = if raw_page_size == 1 {
+        65536
+    } else if (512..=32768).contains(&raw_page_size) && raw_page_size.is_power_of_two() {
+        usize::from(raw_page_size)
+    } else {
+        return None;
+    };
+    if !matches!(data[18], 1 | 2) || !matches!(data[19], 1 | 2) {
+        return None;
+    }
+    if !data[72..92].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let page_count = be32(data, 28)?;
+    if page_count < 2 {
+        return None;
+    }
+    let total = (page_size as u64).checked_mul(u64::from(page_count))?;
+    if total > max_avail {
+        return None;
+    }
+    let limit = data.len();
+    if page_size > limit
+        || !is_valid_sqlite_btree_header(&data[..page_size], 100, page_size, page_count)
+    {
+        return None;
+    }
+
+    let mut freelist_trunks = BTreeSet::new();
+    let mut freelist_leaves = BTreeSet::new();
+    let first_trunk = be32(data, 32).unwrap_or(0);
+    if first_trunk != 0 && first_trunk <= page_count {
+        freelist_trunks.insert(first_trunk);
+    }
+
+    let mut raw_frags: Vec<(usize, usize)> = vec![(0, page_size)];
+    let mut used = BTreeSet::new();
+    used.insert(0usize);
+    let mut cur_pos = page_size;
+    let mut bridged_any = false;
+
+    for pno in 2..=page_count {
+        let is_trunk = freelist_trunks.contains(&pno);
+        let is_leaf = freelist_leaves.contains(&pno);
+        // 1. Check contiguous next page.
+        if cur_pos + page_size <= limit
+            && !used.contains(&cur_pos)
+            && is_valid_sqlite_cont_page(
+                &data[cur_pos..cur_pos + page_size],
+                page_size,
+                page_count,
+                is_trunk,
+                is_leaf,
+                false,
+            )
+        {
+            if is_trunk
+                && let Some(leaves) = is_valid_sqlite_freelist_trunk(
+                    &data[cur_pos..cur_pos + page_size],
+                    page_size,
+                    page_count,
+                )
+            {
+                let next_trunk = be32(&data[cur_pos..], 0).unwrap_or(0);
+                if next_trunk != 0 && next_trunk <= page_count {
+                    freelist_trunks.insert(next_trunk);
+                }
+                freelist_leaves.extend(leaves);
+            }
+            used.insert(cur_pos);
+            raw_frags.push((cur_pos, page_size));
+            cur_pos += page_size;
+            continue;
+        }
+        // 2. Scan forward across gap for matching valid SQLite page.
+        let search_end = limit
+            .saturating_sub(page_size)
+            .saturating_add(1)
+            .min(cur_pos.saturating_add(FRAG_SEARCH_WINDOW));
+        let mut found = None;
+        for align in [page_size, 512] {
+            for cand in aligned_offsets_in(cur_pos + 1, search_end, abs_off, align, 8192) {
+                if used.contains(&cand) || cand + page_size > limit {
+                    continue;
+                }
+                if is_valid_sqlite_cont_page(
+                    &data[cand..cand + page_size],
+                    page_size,
+                    page_count,
+                    is_trunk,
+                    is_leaf,
+                    true,
+                ) {
+                    found = Some(cand);
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let cand = found?;
+        if is_trunk
+            && let Some(leaves) =
+                is_valid_sqlite_freelist_trunk(&data[cand..cand + page_size], page_size, page_count)
+        {
+            let next_trunk = be32(&data[cand..], 0).unwrap_or(0);
+            if next_trunk != 0 && next_trunk <= page_count {
+                freelist_trunks.insert(next_trunk);
+            }
+            freelist_leaves.extend(leaves);
+        }
+        used.insert(cand);
+        raw_frags.push((cand, page_size));
+        cur_pos = cand + page_size;
+        bridged_any = true;
+    }
+
+    if !bridged_any {
+        return None;
+    }
+    let frags = coalesce_fragments(&raw_frags, abs_off);
+    if frags.len() < 2 || frags.len() > MAX_FRAGMENTS {
+        return None;
+    }
+    Some(CarvedHit {
+        file_type: "sqlite",
+        extension: "sqlite",
+        mime: "application/x-sqlite3",
+        size: total,
+        fragments: frags,
+    })
+}
+
+fn has_foreign_magic(slice: &[u8]) -> bool {
+    slice.starts_with(b"%PDF-")
+        || slice.starts_with(b"\x89PNG\r\n\x1a\n")
+        || slice.starts_with(b"SQLite format 3\0")
+        || slice.starts_with(b"\x7FELF")
+        || slice.starts_with(b"PK\x03\x04")
+        || slice.starts_with(b"GIF87a")
+        || slice.starts_with(b"GIF89a")
+        || slice.starts_with(b"JUNK")
+}
+
+fn is_valid_jpeg_marker_byte(m: u8) -> bool {
+    matches!(m, 0xC0..=0xC4 | 0xDA..=0xDF | 0xE0..=0xEF | 0xFE | 0xD0..=0xD9 | 0x01)
+}
+
+/// Scan JPEG SOS entropy bytes from `start`, stopping at EOI or returning the offset of an interruption.
+enum ScanOutcome {
+    Eoi(usize),
+    Marker(usize),
+    Interrupt(usize),
+}
+
+fn scan_jpeg_entropy(data: &[u8], start: usize, limit: usize) -> ScanOutcome {
+    let mut pos = start;
+    let mut ascii_run = 0usize;
+    let mut same_run = 1usize;
+    let mut prev = data.get(start).copied();
+    while pos < limit {
+        let b = data[pos];
+        if pos > start && has_foreign_magic(&data[pos..limit]) {
+            return ScanOutcome::Interrupt(pos);
+        }
+        if b.is_ascii_graphic() || b == b' ' {
+            ascii_run += 1;
+            if ascii_run >= 64 {
+                return ScanOutcome::Interrupt(pos + 1 - ascii_run);
+            }
+        } else {
+            ascii_run = 0;
+        }
+        if pos > start && Some(b) == prev {
+            same_run += 1;
+            if same_run >= 64 {
+                return ScanOutcome::Interrupt(pos + 1 - same_run);
+            }
+        } else {
+            same_run = 1;
+            prev = Some(b);
+        }
+        if b != 0xFF {
+            pos += 1;
+            continue;
+        }
+        let mut next = pos + 1;
+        while next < limit && data[next] == 0xFF {
+            next += 1;
+        }
+        if next >= limit {
+            return ScanOutcome::Interrupt(pos);
+        }
+        let m = data[next];
+        if m == 0x00 || (0xD0..=0xD7).contains(&m) {
+            ascii_run = 0;
+            same_run = 1;
+            prev = Some(m);
+            pos = next + 1;
+            continue;
+        }
+        if m == 0xD9 {
+            return ScanOutcome::Eoi(next + 1);
+        }
+        if is_valid_jpeg_marker_byte(m) {
+            return ScanOutcome::Marker(next - 1);
+        }
+        return ScanOutcome::Interrupt(pos);
+    }
+    ScanOutcome::Interrupt(limit)
+}
+
+fn carve_jpeg_fragmented(data: &[u8], abs_off: u64, max_avail: u64) -> Option<CarvedHit> {
+    let limit = (data.len() as u64).min(max_avail) as usize;
+    if limit < 6 || !matches!(data[3], 0xE0..=0xEF | 0xDB | 0xC0..=0xC4 | 0xDD | 0xFE) {
+        return None;
+    }
+    let mut pos = 2usize;
+    let mut last_good_end = 2usize;
+    let mut in_sos = false;
+    let mut saw_sos = false;
+    let mut interrupt_pos = None;
+
+    while pos + 1 < limit {
+        if data[pos] != 0xFF {
+            interrupt_pos = Some(pos);
+            break;
+        }
+        let marker_start = pos;
+        while pos < limit && data[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= limit {
+            interrupt_pos = Some(marker_start);
+            break;
+        }
+        let marker = data[pos];
+        pos += 1;
+        if marker == 0xD9 {
+            return None; // Already contiguous; handled by validate_jpeg.
+        }
+        if !is_valid_jpeg_marker_byte(marker) {
+            interrupt_pos = Some(marker_start);
+            break;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD8) {
+            last_good_end = pos;
+            continue;
+        }
+        let Some(seg_len) = be16(data, pos).map(usize::from) else {
+            interrupt_pos = Some(marker_start);
+            break;
+        };
+        if seg_len < 2 || pos.checked_add(seg_len).is_none_or(|e| e > limit) {
+            interrupt_pos = Some(marker_start);
+            break;
+        }
+        pos += seg_len;
+        last_good_end = pos;
+        if marker == 0xDA {
+            saw_sos = true;
+            in_sos = true;
+            match scan_jpeg_entropy(data, pos, limit) {
+                ScanOutcome::Eoi(_) => return None, // Contiguous.
+                ScanOutcome::Marker(next) => {
+                    in_sos = false;
+                    pos = next;
+                    last_good_end = next;
+                }
+                ScanOutcome::Interrupt(at) => {
+                    interrupt_pos = Some(at);
+                    break;
+                }
+            }
+        }
+    }
+
+    let intr = interrupt_pos?;
+    // Choose aligned cut point at or before the interruption.
+    let mut cut_candidates = Vec::new();
+    if in_sos {
+        for align in [4096usize, 512] {
+            let aligned = (intr / align) * align;
+            if aligned > last_good_end {
+                cut_candidates.push(aligned);
+            }
+            let g_intr = abs_off.saturating_add(intr as u64);
+            let g_aligned =
+                ((g_intr / align as u64) * align as u64).saturating_sub(abs_off) as usize;
+            if g_aligned > last_good_end {
+                cut_candidates.push(g_aligned);
+            }
+        }
+    }
+    if last_good_end > 2 {
+        cut_candidates.push(last_good_end);
+    }
+    cut_candidates.dedup();
+
+    for cut in cut_candidates {
+        let mut raw_frags = vec![(0usize, cut)];
+        let mut search_from = cut + 1;
+        let mut expect_entropy = in_sos;
+        let mut matched_eoi = false;
+
+        while raw_frags.len() < MAX_FRAGMENTS {
+            let search_end = limit.min(search_from.saturating_add(FRAG_SEARCH_WINDOW));
+            let mut next_frag: Option<(usize, usize, bool)> = None;
+            for align in [4096usize, 512] {
+                for cand in aligned_offsets_in(search_from, search_end, abs_off, align, 4096) {
+                    let slice = &data[cand..limit];
+                    if slice.len() < 2 || is_uniform_filler(slice) || has_foreign_magic(slice) {
+                        continue;
+                    }
+                    if expect_entropy {
+                        // Reject pure printable-ASCII junk segments when hunting binary scan entropy.
+                        let sample = &slice[..slice.len().min(32)];
+                        if sample.len() >= 16
+                            && sample.iter().all(|&b| b.is_ascii_graphic() || b == b' ')
+                        {
+                            continue;
+                        }
+                        match scan_jpeg_entropy(data, cand, limit) {
+                            ScanOutcome::Eoi(end) if end > cand + 1 => {
+                                next_frag = Some((cand, end, true));
+                                break;
+                            }
+                            ScanOutcome::Interrupt(at) if at >= cand + 512 => {
+                                let sub_cut = (at / align) * align;
+                                if sub_cut > cand {
+                                    next_frag = Some((cand, sub_cut, false));
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if slice[0] == 0xFF && is_valid_jpeg_marker_byte(slice[1]) {
+                        // Try walking from header marker segment to EOI.
+                        if let Some(end) = walk_jpeg_continuation(data, cand, limit) {
+                            next_frag = Some((cand, end, true));
+                            break;
+                        }
+                    }
+                }
+                if next_frag.is_some() {
+                    break;
+                }
+            }
+            let Some((cand, end, done)) = next_frag else {
+                break;
+            };
+            raw_frags.push((cand, end - cand));
+            if done {
+                matched_eoi = true;
+                break;
+            }
+            search_from = end + 1;
+            expect_entropy = true;
+        }
+
+        if matched_eoi && saw_sos {
+            let frags = coalesce_fragments(&raw_frags, abs_off);
+            if frags.len() >= 2 {
+                let total: u64 = frags.iter().map(|&(_, l)| l).sum();
+                if total > 0 && total <= max_avail {
+                    return Some(CarvedHit {
+                        file_type: "jpg",
+                        extension: "jpg",
+                        mime: "image/jpeg",
+                        size: total,
+                        fragments: frags,
+                    });
+                }
+            }
+        }
+        // If we started before SOS, allow header-marker bridge to find SOS -> EOI.
+        if !saw_sos {
+            let search_end = limit.min(cut.saturating_add(1).saturating_add(FRAG_SEARCH_WINDOW));
+            for align in [4096usize, 512] {
+                for cand in aligned_offsets_in(cut + 1, search_end, abs_off, align, 4096) {
+                    if let Some(end) = walk_jpeg_continuation(data, cand, limit) {
+                        let frags = coalesce_fragments(&[(0, cut), (cand, end - cand)], abs_off);
+                        if frags.len() >= 2 {
+                            let total: u64 = frags.iter().map(|&(_, l)| l).sum();
+                            if total > 0 && total <= max_avail {
+                                return Some(CarvedHit {
+                                    file_type: "jpg",
+                                    extension: "jpg",
+                                    mime: "image/jpeg",
+                                    size: total,
+                                    fragments: frags,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn walk_jpeg_continuation(data: &[u8], start: usize, limit: usize) -> Option<usize> {
+    let mut pos = start;
+    let mut saw_sos = false;
+    while pos + 1 < limit {
+        if data[pos] != 0xFF {
+            return None;
+        }
+        while pos < limit && data[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= limit {
+            return None;
+        }
+        let marker = data[pos];
+        pos += 1;
+        if marker == 0xD9 {
+            return saw_sos.then_some(pos);
+        }
+        if !is_valid_jpeg_marker_byte(marker) {
+            return None;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD8) {
+            continue;
+        }
+        let seg_len = usize::from(be16(data, pos)?);
+        if seg_len < 2 || pos.checked_add(seg_len).is_none_or(|e| e > limit) {
+            return None;
+        }
+        pos += seg_len;
+        if marker == 0xDA {
+            saw_sos = true;
+            match scan_jpeg_entropy(data, pos, limit) {
+                ScanOutcome::Eoi(end) => return Some(end),
+                ScanOutcome::Marker(next) => pos = next,
+                ScanOutcome::Interrupt(_) => return None,
+            }
+        }
+    }
+    None
 }

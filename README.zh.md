@@ -247,13 +247,22 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.1.0 深度恢复、坏扇区救援、启动修复与影子覆盖层
+
+- **写时复制影子修复覆盖层（`NFOVL001`）**：在 `check --repair`、`part` 写入子命令、`fs put|mkdir|rm` 及 `boot repair` 上通过 `--shadow-overlay <PATH>` 将修改写入独立覆盖层，保持 `--source` 始终 `O_RDONLY`；所有读取命令（含 `boot check`）支持 `--overlay <PATH>` 透明预览。`necrofs overlay inspect|apply|rollback` 默认演练并保存可逆 `.nfovlbak` 回滚备份，校验源盘指纹（`OVERLAY_SOURCE_MISMATCH`）。
+- **文件系统感知坏扇区多阶段救援镜像（`necrofs image rescue`）**：兼容 `ddrescue` 映射文件（`--resume` 零重复读取），支持元数据与现存文件优先提取及四阶段复制（快速/刮取/分段/重试）。
+- **免挂载 Windows/Linux 启动诊断与安全离线修复（`necrofs boot check|repair`）**：校验 UEFI ESP PE 二进制、Windows BCD `regf` GUID/MBR、Linux `systemd-boot`/GRUB/`/etc/fstab` UUID/PARTUUID 及 MBR 活动/保护标志；默认演练、`.nfpart` 备份、`--out-image`/`--shadow-overlay`，仅写盘不通知内核（`kernel_notified: false`）。
+- **自动备份头回退、Btrfs/F2FS 回滚与碎片雕刻**：支持 FAT32/exFAT/NTFS 备份 VBR、HFS+/HFSX 备用卷头、XFS AG1 备份超级块、Btrfs `super_roots[4]` 回滚、F2FS 双检查点回退，以及 `necrofs carve --fragmented`（PNG、SQLite、JPEG）。
+- **NTFS 大目录 B 树写入**：支持 `$INDEX_ALLOCATION` 升级、高度 ≥ 2 分裂及 `fs rm` 再平衡（通过真实 `mkntfs` 85 文件压力测试）。
+- **实时流式扫描与速度迷你图**：TUI 支持扫描中浏览、预览和导出（导出时自动暂停），底部进度栏提供 `▁▂▃▄▅▆▇█` 速度曲线、MiB/s、块位置与块大小、已用时间/ETA 及 `z` 暂停/`Z` 停止（全部 8 种语言）。CLI `scan --stream` 输出基于 SQLite WAL 增量提交的 NDJSON 事件。
+
 ## 作为 Rust 库 crate 使用
 
 禁用默认特性（`cli`、`tui`、`update`），即可在不引入 `clap`、`crossterm`、`unicode-width` 或 `ureq` 的情况下嵌入轻量核心引擎：
 
 ```toml
 [dependencies]
-necrofs = { version = "1.0.0", default-features = false }
+necrofs = { version = "1.1.0", default-features = false }
 ```
 
 ```rust
@@ -373,11 +382,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | 完整的功能、数据结构、容器与安全规范 |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | 磁盘布局参考（Ext、XFS、Btrfs、F2FS、FAT/exFAT、HFS+/HFSX、APFS、NTFS、VM 与 E01/AFF4 容器、GPT/MBR/`.nfpart`） |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 按时间顺序记录的架构决策（`D1`–`D159`） |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | 按时间顺序记录的架构决策（`D1`–`D165`） |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | 测试策略、样本与验证套件 |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux、macOS 与 Windows 内部实现与设备检查矩阵 |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | 各阶段验证证据与测试日志 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本发布历史（`0.2.0`–`1.0.0`） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本发布历史（`0.2.0`–`1.1.0`） |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | 内置手册（`necrofs agent-guide`）：工作流、安全、退出码、筛选器、引擎、输出、限制、排障 |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | v0.2 历史设计评审（保留作来源记录） |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | 仓库贡献指南 |

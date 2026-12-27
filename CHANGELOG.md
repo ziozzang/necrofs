@@ -1,5 +1,45 @@
 # Changes
 
+## 1.1.0
+
+Integrates all six `v1.1.0` feature bundles with **zero new external crates** (`zstd =0.14.3` & `zstd-sys =2.1.2` stay pinned): adds a **Copy-on-Write shadow repair overlay** (`NFOVL001`), **filesystem-aware multi-pass bad-sector rescue imaging** (`necrofs image rescue`), **mount-free Windows/Linux boot diagnostics & safe offline repair** (`necrofs boot check|repair`), **automatic backup-header fallback, Btrfs/F2FS rollback & fragmented carving**, **NTFS large-directory B-tree index splits & rebalancing**, and a **non-blocking live streaming TUI scan browser** with sparkline throughput, block position/size telemetry, ETA, CLI `scan --stream` NDJSON, and SQLite WAL incremental commits.
+
+### New
+
+- **Copy-on-Write shadow repair overlay (`src/overlay/mod.rs`, `necrofs overlay`, `--shadow-overlay`, `--overlay`)**:
+  - Format `NFOVL001`: records byte-range patches in a checksummed disposable overlay file while keeping `--source` strictly `O_RDONLY` across `check --repair`, `part` mutating subcommands, `fs put|mkdir|rm`, and `boot repair`.
+  - Attaches read-through via `--overlay <PATH>` across all read commands (including `boot check`) through `BlockReader`.
+  - `necrofs overlay inspect|apply|rollback`: `inspect` validates source size/fingerprint (`OVERLAY_SOURCE_MISMATCH`, exit 20); `apply` and `rollback` default to `--dry-run`, create a reversible `.nfovlbak` backup before writing, require `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>`, refuse `--agent` writes (`HUMAN_REQUIRED`, exit 22), and write strictly to disk (`kernel_notified: false`).
+- **Filesystem-aware multi-pass bad-sector rescue imaging (`src/rescue/`, `necrofs image rescue`)**:
+  - Uses a `ddrescue`-compatible mapfile with `--resume` and zero redundant re-reads of completed or already-bad spans.
+  - Optional FS-aware priority pass reads filesystem metadata and live files first before remaining space.
+  - 4-phase copier (fast copy, trim/scrape, split, retry) isolating unreadable sectors safely.
+- **Mount-free boot diagnostics & safe offline repair (`src/boot/`, `necrofs boot check|repair`)**:
+  - Strictly read-only `boot check` (allowed in `--agent`; accepts `--overlay <PATH>`) validates UEFI ESP PE binaries, Windows BCD `regf` hives, Linux `systemd-boot`/GRUB/`/etc/fstab` UUID/PARTUUID consistency, and MBR active/protective flags.
+  - `boot repair` defaults to `--dry-run`, supports `--shadow-overlay <PATH>` (keeps `--source` `O_RDONLY`) and `--out-image <COPY>`, saves a `.nfpart` backup before in-place writes, requires `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` for in-place writes, refuses `--agent` writes and live/system disks, and writes strictly to disk (`kernel_notified: false`).
+- **Deep recovery & fragmented file carving (`src/disk/probe.rs`, `src/fs_*/`, `src/forensics/carve_uni.rs`)**:
+  - Automatic backup boot-sector / volume-header / AG1 superblock fallback for FAT32, exFAT, NTFS, HFS+/HFSX, and XFS (`FALLBACK_BACKUP_BOOT_SECTOR`, `FALLBACK_ALTERNATE_VOLUME_HEADER`, `FALLBACK_BACKUP_SUPERBLOCK`).
+  - Btrfs `super_roots[4]` generation rollback (`BTRFS_BACKUP_ROOT_ROLLBACK`) and F2FS dual-checkpoint fallback (`F2FS_CHECKPOINT_FALLBACK`).
+  - `necrofs carve --fragmented`: non-contiguous carving for PNG, SQLite, and JPEG (`FRAGMENTED_CARVE`).
+- **NTFS large-directory B-tree index splits & rebalancing (`src/fs_write/ntfs.rs`)**:
+  - Promotes `$INDEX_ROOT` to `$INDEX_ALLOCATION`, performs height ≥ 2 B-tree node splits, and rebalances/collapses on `fs rm`, verified with an 85-file real `mkntfs` stress suite (`tests/ntfs_large_dir.rs`).
+- **Live streaming scan, speed sparkline & WAL catalogs (`src/progress.rs`, `src/catalog.rs`, `src/tui/`)**:
+  - Non-blocking TUI live streaming scan browser lets users browse, preview, and dump files mid-scan (auto-pausing during recovery) with a docked bottom progress bar featuring an `hftools`-style `▁▂▃▄▅▆▇█` sparkline speed graph, MiB/s throughput, block position & block size, elapsed/ETA, and `z` pause / `Z` stop across all 8 languages.
+  - CLI `necrofs scan --stream` emits incremental NDJSON file, progress, summary, and agent result events (`SCAN_IN_PROGRESS` warning when reading an incomplete catalog); SQLite catalogs use WAL incremental commits.
+
+### Changed
+
+- Reconciled `BlockReader` (`src/safety/reader.rs`) so `overlay` (`23A`), live `read_counter` / `offset_counter` telemetry (`23F`), and `is_remote()` (`23D`) coexist cleanly through `narrow()` and `attach_overlay()`.
+- Wired `--overlay` on `boot check` and `--shadow-overlay` on `boot repair` via `Selection` and `with_active_overlay`.
+- Added plain-language `necrofs explain` / `docs/agent/warnings.tsv` entries for all new v1.1.0 warning/error codes and `glossary.tsv` entries for `overlay`, `boot`, and `rescue`.
+- Version bumped to `1.1.0` across `necrofs`, `necrofs-ffi`, `python/necrofs`, `ffi/include/necrofs.h`, `Cargo.lock` (workspace members only), all 7 `src/tui/snapshots/*.snap`, and CLI help snapshots.
+
+### Known limits
+
+- Boot repair refuses unsafe or ambiguous edits (`BOOT_REPAIR_REFUSED`), and writes go strictly to disk without notifying the OS kernel (`kernel_notified: false`).
+- Shadow overlays cannot be combined with `--out-image` or in-place write flags; `overlay apply` and `overlay rollback` refuse mismatched source images (`OVERLAY_SOURCE_MISMATCH`).
+- Real physical failing drives and native Windows boot-cycle verification remain outside automated CI; rescue and boot repair suites exercise deterministic synthetic and real-tool (`mkntfs`, etc.) images.
+
 ## 1.0.0
 
 Integrates all `v1.0.0` features with **zero new external crates** (`zstd =0.14.3` & `zstd-sys =2.1.2` stay pinned): expands read-only filesystem coverage from 8 to **12 filesystem families** (adding **OpenZFS**, **ISO 9660**, **UDF 2.60**, and **SquashFS v4.0**), adds a **pure-Rust partition formatter** (`necrofs part format` + TUI `f`), **offline HTML/Markdown forensic reports** (`necrofs report`), **universal unallocated file carving** (`necrofs carve`, 14+ formats), **zero-crate YARA-lite rule matching** (`--rules`), **read-only HTTP/1.1 evidence server** (`necrofs serve`) + custom remote HTTP auth headers, **TUI completion** (`U`/`D`/`A`/`L` + masked `Field::Secret`), **8-language TUI & README localization** (`en`, `ko`, `zh`, `ja`, `fr`, `de`, `pt`, `es` + root `--lang`), and a **real OS tool interoperability suite** (`tests/os_interop.rs` + CI `interop` job) with real-world VHDX and `mkntfs` compatibility fixes.

@@ -6,10 +6,15 @@ use crate::{
     fs_ext::{Limits, history::History, recovery::Candidate},
 };
 use rusqlite::{Connection, OpenFlags, params};
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 /// Catalog format. 16 separates live, deleted and previous versions by `kind`.
 const VERSION: u32 = 16;
+const WAL_FLUSH_ROWS: usize = 256;
+const WAL_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The bytes of the disk or image that a catalog describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +82,372 @@ pub(crate) fn estimated_bytes(h: &History, rows: &[Candidate]) -> Result<u64> {
     Ok(total)
 }
 
+fn engine_name(engine: crate::fs_ext::history::Engine) -> &'static str {
+    match engine {
+        crate::fs_ext::history::Engine::Journal => "journal",
+        crate::fs_ext::history::Engine::Orphan => "orphan",
+        crate::fs_ext::history::Engine::Carve => "carve",
+        crate::fs_ext::history::Engine::Auxiliary => "auxiliary",
+        crate::fs_ext::history::Engine::Directory => "directory",
+        crate::fs_ext::history::Engine::Snapshot => "snapshot",
+        crate::fs_ext::history::Engine::Checkpoint => "checkpoint",
+        crate::fs_ext::history::Engine::Mft => "mft",
+        crate::fs_ext::history::Engine::Live => "live",
+    }
+}
+
+fn insert_candidate(q: &mut rusqlite::Statement<'_>, r: &Candidate) -> Result<()> {
+    let e = &r.event;
+    q.execute(params![
+        e.kind,
+        e.ino,
+        e.generation,
+        e.path,
+        engine_name(e.evidence.engine),
+        e.status,
+        e.uid,
+        e.mtime,
+        e.deleted_at,
+        e.deleted_seq,
+        e.evidence.size_exact,
+        r.free_block_ratio,
+        serde_json::to_string(&r.damaged_ranges)?,
+        r.content_sha256,
+        serde_json::to_string(r)?
+    ])?;
+    Ok(())
+}
+
+fn wal_sidecar_exists(path: &Path) -> bool {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    Path::new(&wal).try_exists().unwrap_or(false)
+}
+
+fn open_read_only(path: &Path) -> Result<Connection> {
+    let db = if wal_sidecar_exists(path) {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+    } else {
+        Connection::open_with_flags(
+            format!("{}?immutable=1", output::sqlite_uri(path)?),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?
+    };
+    db.execute_batch(
+        "PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY",
+    )?;
+    Ok(db)
+}
+
+/// Return true when `path` is an unfinished WAL-mode catalog (`complete = 0`) for the same source bytes and region.
+pub(crate) fn is_incomplete(path: &Path, digest: &str, region: Region) -> Result<bool> {
+    let Ok(canonical) = path.canonicalize() else {
+        return Ok(false);
+    };
+    let db = open_read_only(&canonical)?;
+    let source = db.query_row(
+        "SELECT schema_version,sha256,region_start,region_len FROM source",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, u32>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        },
+    );
+    let Ok((version, hash, start, len)) = source else {
+        return Ok(false);
+    };
+    if version != VERSION
+        || hash != digest
+        || (start, len) != (region.start as i64, region.len as i64)
+    {
+        return Ok(false);
+    }
+    let in_progress: bool = db
+        .query_row(
+            "SELECT scan_kind = 'streaming' FROM scan_progress LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    Ok(in_progress)
+}
+
+/// Incremental WAL-mode catalog writer that commits discovered candidates in batches
+/// so concurrent read-only `filter`/`dump` commands can inspect files mid-scan.
+pub(crate) struct IncrementalWriter {
+    db: Option<Connection>,
+    path: PathBuf,
+    pending: Vec<Candidate>,
+    last_flush: Instant,
+    finished: bool,
+}
+
+impl Drop for IncrementalWriter {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.db.take();
+            remove_wal_files(&self.path);
+        }
+    }
+}
+
+fn remove_wal_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+impl IncrementalWriter {
+    pub(crate) fn open(
+        path: &Path,
+        digest: &str,
+        dirty: bool,
+        region: Region,
+        limits: Limits,
+    ) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;",
+        )?;
+        let if_not_exists = SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ");
+        db.execute_batch(&if_not_exists)?;
+        let signed =
+            |n: u64| i64::try_from(n).map_err(|_| Error::Invalid("byte range out of range".into()));
+        let existing = db
+            .query_row(
+                "SELECT schema_version,sha256,region_start,region_len FROM source LIMIT 1",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, u32>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        match existing {
+            Some((version, hash, start, len)) => {
+                if version != VERSION
+                    || hash != digest
+                    || (start, len) != (region.start as i64, region.len as i64)
+                {
+                    return Err(Error::Invalid(
+                        "catalog belongs to different source bytes".into(),
+                    ));
+                }
+            }
+            None => {
+                let tx = db.unchecked_transaction()?;
+                tx.execute(
+                    "INSERT INTO source VALUES(?,?,?,?,?,?,?)",
+                    params![
+                        VERSION,
+                        digest,
+                        dirty,
+                        0i64,
+                        "[]",
+                        signed(region.start)?,
+                        signed(region.len)?
+                    ],
+                )?;
+                tx.execute("INSERT INTO scan_progress VALUES('streaming',0,0,0,0)", [])?;
+                tx.execute(
+                    "INSERT INTO scan_limits VALUES(?,?)",
+                    params![signed(limits.files as u64)?, signed(limits.bytes)?],
+                )?;
+                tx.commit()?;
+            }
+        }
+        Ok(Self {
+            db: Some(db),
+            path: path.to_path_buf(),
+            pending: Vec::with_capacity(WAL_FLUSH_ROWS),
+            last_flush: Instant::now(),
+            finished: false,
+        })
+    }
+
+    pub(crate) fn push(&mut self, row: &Candidate) -> Result<()> {
+        self.pending.push(row.clone());
+        if self.pending.len() >= WAL_FLUSH_ROWS || self.last_flush.elapsed() >= WAL_FLUSH_INTERVAL {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let db = self.db.as_mut().expect("active incremental writer");
+        let tx = db.transaction()?;
+        {
+            let mut q = tx.prepare(
+                "INSERT OR REPLACE INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            )?;
+            for row in &self.pending {
+                insert_candidate(&mut q, row)?;
+            }
+        }
+        tx.commit()?;
+        self.pending.clear();
+        self.last_flush = Instant::now();
+        Ok(())
+    }
+
+    pub(crate) fn finalize(
+        mut self,
+        digest: &str,
+        dirty: bool,
+        h: &History,
+        rows: &[Candidate],
+        region: Region,
+        coverage: Coverage,
+    ) -> Result<()> {
+        self.flush()?;
+        let signed =
+            |n: u64| i64::try_from(n).map_err(|_| Error::Invalid("byte range out of range".into()));
+        let db = self.db.as_mut().expect("active incremental writer");
+        let tx = db.transaction()?;
+        for table in [
+            "source",
+            "scan_progress",
+            "scan_limits",
+            "journal_tx",
+            "journal_inode_versions",
+            "journal_dirents",
+            "io_edges",
+            "candidates",
+        ] {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        tx.execute(
+            "INSERT INTO source VALUES(?,?,?,?,?,?,?)",
+            params![
+                VERSION,
+                digest,
+                dirty,
+                h.replayed_blocks as i64,
+                serde_json::to_string(&h.journal.warnings)?,
+                signed(region.start)?,
+                signed(region.len)?
+            ],
+        )?;
+        let complete = !h
+            .journal
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("Inference incomplete"));
+        tx.execute(
+            "INSERT INTO scan_progress VALUES('full',?,?,?,?)",
+            params![
+                signed(coverage.groups_total)?,
+                signed(coverage.groups_done)?,
+                complete,
+                coverage.resumed
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO scan_limits VALUES(?,?)",
+            params![
+                signed(coverage.limits.files as u64)?,
+                signed(coverage.limits.bytes)?
+            ],
+        )?;
+        write_history_and_rows(&tx, h, rows)?;
+        tx.commit()?;
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        self.finished = true;
+        if let Some(db) = self.db.take() {
+            db.close().map_err(|(_, e)| e)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn abort_remove(mut self) {
+        self.finished = true;
+        if let Some(db) = self.db.take() {
+            let _ = db.close();
+        }
+        remove_wal_files(&self.path);
+    }
+}
+
+fn write_history_and_rows(
+    tx: &rusqlite::Transaction<'_>,
+    h: &History,
+    rows: &[Candidate],
+) -> Result<()> {
+    let mut q = tx.prepare("INSERT INTO journal_tx VALUES(?,?,?,?,?)")?;
+    for t in &h.journal.transactions {
+        let checked = t.copies.iter().any(|c| c.csum_ok.is_some());
+        q.execute(params![
+            t.seq,
+            t.first_jblk,
+            t.commit_time
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| Error::Invalid("commit time out of range".into()))?,
+            t.copies.len() as i64,
+            checked.then(|| t.committed && t.copies.iter().all(|c| c.csum_ok == Some(true)))
+        ])?;
+    }
+    let mut q =
+        tx.prepare("INSERT INTO journal_inode_versions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+    for v in &h.versions {
+        q.execute(params![
+            v.ino,
+            v.seq,
+            v.jblk,
+            v.generation,
+            v.mode,
+            v.uid,
+            i64::try_from(v.size).map_err(|_| Error::Invalid("inode size out of range".into()))?,
+            v.mtime,
+            v.ctime,
+            v.dtime,
+            v.links,
+            v.flags,
+            serde_json::to_string(&v.runs)?,
+            v.csum_ok
+        ])?;
+    }
+    let mut q = tx.prepare("INSERT INTO journal_dirents VALUES(?,?,?,?,?,?,?)")?;
+    for n in &h.names {
+        q.execute(params![
+            n.dir_fs_block as i64,
+            n.dir_ino,
+            n.seq,
+            n.ino,
+            n.name,
+            n.file_type,
+            n.csum_ok
+        ])?;
+    }
+    let mut edge = tx.prepare("INSERT INTO io_edges VALUES(?,?,?)")?;
+    for (source, operation, target) in &h.clues.edges {
+        edge.execute(params![source, operation, target])?;
+    }
+    let mut q =
+        tx.prepare("INSERT OR REPLACE INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+    for r in rows {
+        insert_candidate(&mut q, r)?;
+    }
+    Ok(())
+}
+
 /// Store the complete candidate inventory and journal evidence in a transaction.
 pub(crate) fn save(
     path: &Path,
@@ -90,7 +461,9 @@ pub(crate) fn save(
     let staging = output::private_dir(parent(path), ".necrofs-db-")?;
     let temp = tempfile::NamedTempFile::new_in(staging.path())?;
     let mut db = Connection::open(temp.path())?;
-    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY")?;
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY",
+    )?;
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
     let signed =
@@ -128,91 +501,9 @@ pub(crate) fn save(
             signed(coverage.limits.bytes)?
         ],
     )?;
-    {
-        let mut q = tx.prepare("INSERT INTO journal_tx VALUES(?,?,?,?,?)")?;
-        for t in &h.journal.transactions {
-            let checked = t.copies.iter().any(|c| c.csum_ok.is_some());
-            q.execute(params![
-                t.seq,
-                t.first_jblk,
-                t.commit_time
-                    .map(i64::try_from)
-                    .transpose()
-                    .map_err(|_| Error::Invalid("commit time out of range".into()))?,
-                t.copies.len() as i64,
-                checked.then(|| t.committed && t.copies.iter().all(|c| c.csum_ok == Some(true)))
-            ])?;
-        }
-        let mut q =
-            tx.prepare("INSERT INTO journal_inode_versions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
-        for v in &h.versions {
-            q.execute(params![
-                v.ino,
-                v.seq,
-                v.jblk,
-                v.generation,
-                v.mode,
-                v.uid,
-                i64::try_from(v.size)
-                    .map_err(|_| Error::Invalid("inode size out of range".into()))?,
-                v.mtime,
-                v.ctime,
-                v.dtime,
-                v.links,
-                v.flags,
-                serde_json::to_string(&v.runs)?,
-                v.csum_ok
-            ])?;
-        }
-        let mut q = tx.prepare("INSERT INTO journal_dirents VALUES(?,?,?,?,?,?,?)")?;
-        for n in &h.names {
-            q.execute(params![
-                n.dir_fs_block as i64,
-                n.dir_ino,
-                n.seq,
-                n.ino,
-                n.name,
-                n.file_type,
-                n.csum_ok
-            ])?;
-        }
-        let mut edge = tx.prepare("INSERT INTO io_edges VALUES(?,?,?)")?;
-        for (source, operation, target) in &h.clues.edges {
-            edge.execute(params![source, operation, target])?;
-        }
-        let mut q = tx.prepare("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
-        for r in rows {
-            let e = &r.event;
-            q.execute(params![
-                e.kind,
-                e.ino,
-                e.generation,
-                e.path,
-                match e.evidence.engine {
-                    crate::fs_ext::history::Engine::Journal => "journal",
-                    crate::fs_ext::history::Engine::Orphan => "orphan",
-                    crate::fs_ext::history::Engine::Carve => "carve",
-                    crate::fs_ext::history::Engine::Auxiliary => "auxiliary",
-                    crate::fs_ext::history::Engine::Directory => "directory",
-                    crate::fs_ext::history::Engine::Snapshot => "snapshot",
-                    crate::fs_ext::history::Engine::Checkpoint => "checkpoint",
-                    crate::fs_ext::history::Engine::Mft => "mft",
-                    crate::fs_ext::history::Engine::Live => "live",
-                },
-                e.status,
-                e.uid,
-                e.mtime,
-                e.deleted_at,
-                e.deleted_seq,
-                e.evidence.size_exact,
-                r.free_block_ratio,
-                serde_json::to_string(&r.damaged_ranges)?,
-                r.content_sha256,
-                serde_json::to_string(r)?
-            ])?;
-        }
-    }
+    write_history_and_rows(&tx, h, rows)?;
     tx.commit()?;
+    let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     db.close().map_err(|(_, e)| e)?;
     match temp.persist_noclobber(path) {
         Ok(_) => Ok(true),
@@ -244,15 +535,11 @@ impl Snapshot {
     }
 }
 
-/// Open an immutable catalog without SQLite sidecar I/O and require the exact source digest
-/// and the same selected byte range.
+/// Open a catalog read-only (using immutable mode when no `-wal` sidecar is active,
+/// or live WAL reading with busy timeout when a scan is still committing batches).
 pub(crate) fn load(opts: &Scan, digest: &str, region: Region) -> Result<Option<Snapshot>> {
     let path = opts.catalog.canonicalize()?;
-    let db = Connection::open_with_flags(
-        format!("{}?immutable=1", output::sqlite_uri(&path)?),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY")?;
+    let db = open_read_only(&path)?;
     let (version, hash, replayed, dirty, warnings): (u32, String, i64, bool, String) = db
         .query_row(
             "SELECT schema_version,sha256,replayed_blocks,needs_recovery,warnings FROM source",

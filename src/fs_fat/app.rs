@@ -40,16 +40,20 @@ pub(crate) fn kind(reader: &BlockReader) -> Option<Kind> {
     {
         return Some(kind);
     }
-    // FAT32 keeps a backup boot sector at sector 6, exFAT a backup region at sector 12.
+    // Prefer checksum-verified exFAT backup boot regions and valid FAT32 backup boot sectors.
+    if let Some((kind, _)) =
+        super::probe_backup_at(reader.length, |at, buf| reader.read_shared(at, buf).ok())
+    {
+        return Some(kind);
+    }
+    // Fall back to a syntactically valid exFAT backup boot sector so boot::open can report
+    // EXFAT_BOOT_CHECKSUM_BAD honestly when both regions fail their checksum.
     for shift in 9..=12u32 {
-        for sector in [6u64, 12] {
-            let at = sector << shift;
-            if reader.read_shared(at, &mut first).is_ok()
-                && let Some((kind, _)) = probe(&first)
-                && (kind == Kind::Exfat) == (sector == 12)
-            {
-                return Some(kind);
-            }
+        let at = 12u64 << shift;
+        if reader.read_shared(at, &mut first).is_ok()
+            && let Some((Kind::Exfat, _)) = probe(&first)
+        {
+            return Some(Kind::Exfat);
         }
     }
     None
@@ -107,6 +111,7 @@ pub(crate) fn quick_rows(
     progress: &Progress,
 ) -> Result<(Vec<Candidate>, Vec<String>, Kind)> {
     source.access()?;
+    progress.attach_reader(reader);
     let sentinel = watch(source, reader)?;
     let volume = Volume::open(reader, progress)?;
     sentinel.check(reader)?;
@@ -165,7 +170,7 @@ pub(crate) fn quick_scan(
 ) -> Result<()> {
     let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
-    let progress = Progress::new(output.agent);
+    let progress = recover::scan_progress(opts, output);
     let (mut rows, warnings, kind) = quick_rows(&source, &mut reader, &progress)?;
     rows.retain(|c| catalog::selected(opts, c));
     crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
@@ -200,7 +205,7 @@ pub(crate) fn quick_scan(
     };
     let advice = "A quick scan of FAT or exFAT reads the folders and live/deleted entries without hashing the source or building a catalog. Run a full scan before recovering.";
     let full = full_command(opts);
-    if opts.json || output.agent {
+    if opts.json || output.agent || output.stream {
         let largest: Vec<_> = rows
             .iter()
             .take(5)
@@ -287,6 +292,7 @@ pub(crate) fn inventory(
 ) -> Result<Full> {
     source.guard_catalog(&opts.catalog)?;
     let access = source.access()?.as_str();
+    progress.attach_reader(&mut reader);
     let region = region(&reader);
     let sentinel = watch(&source, &mut reader)?;
     let digest_before = recover::digest(&mut reader, progress, None)?;
@@ -297,6 +303,12 @@ pub(crate) fn inventory(
         && !reader.impaired()
         && let Some(mut view) = catalog::load(opts, &digest_before, region)?
     {
+        if progress.is_streaming() {
+            for row in &view.rows {
+                progress.emit_candidate(row);
+            }
+            progress.flush_candidates();
+        }
         drop(sentinel);
         view.warnings.extend(source.warnings());
         return Ok(Full {
@@ -311,6 +323,7 @@ pub(crate) fn inventory(
         });
     }
     let volume = Volume::open(&mut reader, progress)?;
+    progress.set_block_size(volume.geometry.cluster_bytes);
     sentinel.check(&mut reader)?;
     let mut rows = volume.candidates(&mut reader, progress)?;
     let mut warnings = vec![NO_JOURNAL.to_owned()];
@@ -396,7 +409,8 @@ pub(crate) fn targeted_scan(
 ) -> Result<()> {
     let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
-    let progress = Progress::new(output.agent);
+    let progress = recover::scan_progress(opts, output);
+    progress.attach_reader(&mut reader);
     let sentinel = watch(&source, &mut reader)?;
     let volume = Volume::open(&mut reader, &progress)?;
     sentinel.check(&mut reader)?;
@@ -442,7 +456,7 @@ pub(crate) fn scan(
     opened: (Source, BlockReader),
 ) -> Result<()> {
     let selectors = crate::forensics::validate_scan_options(opts)?;
-    let progress = Progress::new(output.agent);
+    let progress = recover::scan_progress(opts, output);
     let mut found = inventory(opts, list, &progress, opened)?;
     crate::forensics::apply_post_selectors(opts, &selectors, &mut found.view.rows);
     if crate::forensics::needs_content_scan(opts) || crate::forensics::needs_yara_filter(opts) {
@@ -482,7 +496,7 @@ pub(crate) fn scan(
         crate::forensics::attach_yara_summary(opts, &mut report, &found.view.rows);
         return output.report(&report);
     }
-    if opts.json || output.agent {
+    if opts.json || output.agent || output.stream {
         let mut report = json!({"metadata_view":"clean","source_sha256":found.digest,
             "candidates":found.view.rows.len(),"verified":0,"partial":partial,
             "live_files":live_count,"deleted_files":deleted_count,"previous_versions":prev_count,

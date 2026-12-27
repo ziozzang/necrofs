@@ -289,7 +289,7 @@ pub(crate) fn exfat_checksum(region: &[u8], sector: usize) -> u32 {
 }
 
 /// True when sector 11 of `region` repeats the checksum of sectors 0..=10.
-fn exfat_region_ok(region: &[u8], sector: usize) -> bool {
+pub(crate) fn exfat_region_ok(region: &[u8], sector: usize) -> bool {
     let sum = exfat_checksum(region, sector);
     let start = sector.saturating_mul(11);
     match region.get(start..start.saturating_add(sector)) {
@@ -378,6 +378,7 @@ fn exfat_region(
         && b.kind == Kind::Exfat
     {
         notes.push("EXFAT_BACKUP_BOOT_REGION the main exFAT boot region fails its checksum; the backup boot region at sector 12 passed and was used.".into());
+        notes.push("FALLBACK_BACKUP_BOOT_SECTOR the primary exFAT boot region failed its checksum; recovered using the backup boot region at sector 12.".into());
         let mut g = b.geometry;
         g.boot_source = "backup";
         return Ok(g);
@@ -411,6 +412,7 @@ fn compare_fat32_backup(
 
 /// The primary boot sector is not usable: look where FAT32 and exFAT keep their backups.
 fn backup(media: &mut impl Media, notes: &mut Vec<String>) -> Result<Geometry> {
+    let mut bad_csum_exfat: Option<Geometry> = None;
     for shift in 9..=12u32 {
         let sector = 1u64 << shift;
         // exFAT: a whole backup region with its checksum.
@@ -419,15 +421,24 @@ fn backup(media: &mut impl Media, notes: &mut Vec<String>) -> Result<Geometry> {
             && b.kind == Kind::Exfat
             && u64::from(b.geometry.bytes_per_sector) == sector
         {
-            let ok = exfat_region_ok(&region, sector as usize);
-            notes.push(if ok {
-                "EXFAT_BACKUP_BOOT_REGION the main exFAT boot sector is unusable; the backup boot region at sector 12 passed its checksum and was used.".into()
-            } else {
-                "EXFAT_BOOT_CHECKSUM_BAD the main exFAT boot sector is unusable and the backup at sector 12 fails its checksum. It was used anyway.".to_string()
-            });
-            let mut g = b.geometry;
-            g.boot_source = "backup";
-            return Ok(g);
+            if exfat_region_ok(&region, sector as usize) {
+                notes.push(
+                    "EXFAT_BACKUP_BOOT_REGION the main exFAT boot sector is unusable; the backup boot region at sector 12 passed its checksum and was used."
+                        .into(),
+                );
+                notes.push(
+                    "FALLBACK_BACKUP_BOOT_SECTOR the primary exFAT boot region is unusable; recovered using the backup boot region at sector 12."
+                        .into(),
+                );
+                let mut g = b.geometry;
+                g.boot_source = "backup";
+                return Ok(g);
+            }
+            if bad_csum_exfat.is_none() {
+                let mut g = b.geometry;
+                g.boot_source = "backup";
+                bad_csum_exfat = Some(g);
+            }
         }
         // FAT32: the backup boot sector, normally sector 6.
         if let Some(copy) = read_upto(media, 6 * sector, sector)?
@@ -436,10 +447,18 @@ fn backup(media: &mut impl Media, notes: &mut Vec<String>) -> Result<Geometry> {
             && u64::from(b.geometry.bytes_per_sector) == sector
         {
             notes.push("FAT_BACKUP_BOOT_SECTOR the FAT32 boot sector is unusable; the backup boot sector 6 was used.".into());
+            notes.push("FALLBACK_BACKUP_BOOT_SECTOR the primary FAT32 boot sector is unusable; recovered using backup boot sector 6.".into());
             let mut g = b.geometry;
             g.boot_source = "backup";
             return Ok(g);
         }
+    }
+    if let Some(g) = bad_csum_exfat {
+        notes.push(
+            "EXFAT_BOOT_CHECKSUM_BAD the main exFAT boot sector is unusable and the backup at sector 12 fails its checksum. It was used anyway."
+                .to_string(),
+        );
+        return Ok(g);
     }
     Err(invalid(
         "no usable FAT or exFAT boot sector: neither the primary nor a backup copy describes a volume",

@@ -337,6 +337,198 @@ fn format_value(data_type: u32, bytes: &[u8]) -> (&'static str, String) {
     }
 }
 
+/// Raw registry value with its exact byte offset inside the hive buffer (for safe in-place patching).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RawRegistryValue {
+    pub key_path: String,
+    pub name: String,
+    pub data_type: u32,
+    pub data: Vec<u8>,
+    pub data_offset: Option<usize>,
+    pub inline: bool,
+}
+
+/// Compute the 512-byte `regf` base-block XOR-32 checksum over bytes `0x000..0x1FC`.
+pub(crate) fn compute_base_block_checksum(data: &[u8]) -> Option<u32> {
+    if data.len() < 0x200 || data.get(0..4)? != b"regf" {
+        return None;
+    }
+    let mut sum = 0u32;
+    for chunk in data.get(0..0x1FC)?.as_chunks::<4>().0 {
+        sum ^= u32::from_le_bytes(*chunk);
+    }
+    let finalized = match sum {
+        0xFFFF_FFFF => 0xFFFF_FFFE,
+        0x0000_0000 => 0x0000_0001,
+        other => other,
+    };
+    Some(finalized)
+}
+
+/// Verify the stored `regf` base-block checksum at offset `0x1FC` and `sequence1 == sequence2`.
+pub(crate) fn base_block_checksum_valid(data: &[u8]) -> bool {
+    let Some(expected) = compute_base_block_checksum(data) else {
+        return false;
+    };
+    le32(data, 0x1FC) == Some(expected)
+}
+
+/// Synchronize `sequence2 = sequence1` and write the recomputed `regf` XOR-32 checksum at `0x1FC`.
+pub(crate) fn update_base_block_checksum(data: &mut [u8]) -> Option<u32> {
+    if data.len() < 0x200 || data.get(0..4)? != b"regf" {
+        return None;
+    }
+    let seq1 = le32(data, 0x04)?;
+    data[0x08..0x0C].copy_from_slice(&seq1.to_le_bytes());
+    let sum = compute_base_block_checksum(data)?;
+    data[0x1FC..0x200].copy_from_slice(&sum.to_le_bytes());
+    Some(sum)
+}
+
+/// Walk a `regf` hive read-only, returning `(sequence1, sequence2, raw_values)`.
+///
+/// Reuses the exact same `cell_body` and `collect_subkeys` logic as [`parse`].
+pub(crate) fn collect_values(data: &[u8]) -> Option<(u32, u32, Vec<RawRegistryValue>)> {
+    if data.len() < HBIN_BASE || data.get(0..4)? != b"regf" {
+        return None;
+    }
+    let seq1 = le32(data, 0x04)?;
+    let seq2 = le32(data, 0x08)?;
+    let root_cell_offset = le32(data, 0x24)?;
+    let state = WalkState {
+        data,
+        visited_keys: HashSet::new(),
+        key_count: 0,
+        value_count: 0,
+        computer_name: None,
+        user_assist_keys: Vec::new(),
+        run_keys: Vec::new(),
+    };
+    let mut visited = HashSet::new();
+    let mut values = Vec::new();
+    if root_cell_offset != NONE_OFFSET {
+        collect_values_at(&state, root_cell_offset, "", 0, &mut visited, &mut values);
+    }
+    Some((seq1, seq2, values))
+}
+
+fn collect_values_at(
+    state: &WalkState<'_>,
+    cell_off: u32,
+    parent_path: &str,
+    depth: usize,
+    visited: &mut HashSet<u32>,
+    out: &mut Vec<RawRegistryValue>,
+) {
+    if depth > MAX_DEPTH || visited.len() >= MAX_KEYS || !visited.insert(cell_off) {
+        return;
+    }
+    let Some(body) = state.cell_body(cell_off) else {
+        return;
+    };
+    if body.len() < 0x4C || !body.starts_with(b"nk") {
+        return;
+    }
+    let flags = le16(body, 0x02).unwrap_or(0);
+    let subkey_count = le32(body, 0x14).unwrap_or(0);
+    let subkey_list_off = le32(body, 0x1C).unwrap_or(NONE_OFFSET);
+    let value_count = le32(body, 0x24).unwrap_or(0);
+    let value_list_off = le32(body, 0x28).unwrap_or(NONE_OFFSET);
+    let name_len = usize::from(le16(body, 0x48).unwrap_or(0));
+    let raw_name = body
+        .get(0x4C..0x4Cusize.saturating_add(name_len))
+        .unwrap_or(&[]);
+    let key_name = if flags & 0x0020 != 0 {
+        String::from_utf8_lossy(raw_name).into_owned()
+    } else {
+        decode_utf16le_exact(raw_name)
+    };
+    let full_path = if depth == 0 || parent_path.is_empty() {
+        key_name
+    } else {
+        format!("{parent_path}\\{key_name}")
+    };
+
+    if value_count > 0
+        && value_list_off != NONE_OFFSET
+        && let Some(vlist) = state.cell_body(value_list_off)
+    {
+        let count = (value_count as usize)
+            .min(vlist.len() / 4)
+            .min(MAX_VALUES_PER_KEY);
+        for i in 0..count {
+            if let Some(vk_off) = le32(vlist, i * 4)
+                && let Some(raw_val) = parse_raw_vk(state, vk_off, &full_path)
+            {
+                out.push(raw_val);
+            }
+        }
+    }
+
+    if subkey_count > 0 && subkey_list_off != NONE_OFFSET {
+        let mut sub_offsets = Vec::new();
+        state.collect_subkeys(subkey_list_off, &mut sub_offsets, 0);
+        for sub_off in sub_offsets {
+            collect_values_at(state, sub_off, &full_path, depth + 1, visited, out);
+        }
+    }
+}
+
+fn parse_raw_vk(state: &WalkState<'_>, vk_off: u32, key_path: &str) -> Option<RawRegistryValue> {
+    let body = state.cell_body(vk_off)?;
+    if body.len() < 0x14 || !body.starts_with(b"vk") {
+        return None;
+    }
+    let name_len = usize::from(le16(body, 0x02)?);
+    let raw_data_size = le32(body, 0x04)?;
+    let data_offset_raw = le32(body, 0x08)?;
+    let data_type = le32(body, 0x0C)?;
+    let flags = le16(body, 0x10)?;
+
+    let name = if name_len == 0 {
+        "(Default)".to_owned()
+    } else {
+        let raw_name = body.get(0x14..0x14usize.checked_add(name_len)?)?;
+        if flags & 0x0001 != 0 {
+            String::from_utf8_lossy(raw_name).into_owned()
+        } else {
+            decode_utf16le_exact(raw_name)
+        }
+    };
+
+    let inline = raw_data_size & 0x8000_0000 != 0;
+    let data_len = (raw_data_size & 0x7FFF_FFFF) as usize;
+    let (data, data_offset) = if inline {
+        let inline_bytes = data_offset_raw.to_le_bytes();
+        let abs_vk = HBIN_BASE.checked_add(usize::try_from(vk_off).ok()?)?;
+        let off = abs_vk.checked_add(4 + 0x08)?;
+        (
+            inline_bytes.get(..data_len.min(4)).unwrap_or(&[]).to_vec(),
+            Some(off),
+        )
+    } else if data_len == 0 {
+        (Vec::new(), None)
+    } else {
+        let cell = state.cell_body(data_offset_raw)?;
+        if data_len > cell.len() {
+            return None;
+        }
+        let abs = HBIN_BASE.checked_add(usize::try_from(data_offset_raw).ok()?)?;
+        let off = abs.checked_add(4)?;
+        (cell.get(..data_len)?.to_vec(), Some(off))
+    };
+
+    Some(RawRegistryValue {
+        key_path: key_path.to_owned(),
+        name,
+        data_type,
+        data,
+        data_offset,
+        inline,
+    })
+}
+
 fn le16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(*b.get(at..)?.first_chunk()?))
 }

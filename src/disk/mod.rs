@@ -36,6 +36,10 @@ pub(crate) trait ReadAt {
     fn size(&self) -> u64;
     /// Fill `out` from `offset`, or fail without partial results.
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<()>;
+    /// True when reads cross a high-latency remote transport (e.g. HTTP Range).
+    fn is_remote(&self) -> bool {
+        false
+    }
 }
 
 impl ReadAt for BlockReader {
@@ -44,6 +48,9 @@ impl ReadAt for BlockReader {
     }
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<()> {
         self.read_shared(offset, out)
+    }
+    fn is_remote(&self) -> bool {
+        BlockReader::is_remote(self)
     }
 }
 
@@ -241,6 +248,10 @@ impl<R: ReadAt + ?Sized> Ctx<'_, R> {
         let mut out = vec![0; len];
         self.r.read_at(offset, &mut out).ok()?;
         Some(out)
+    }
+
+    fn is_remote(&self) -> bool {
+        self.r.is_remote()
     }
 
     fn note(&mut self, text: String) {

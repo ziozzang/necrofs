@@ -121,6 +121,9 @@ pub(crate) enum Cmd {
             )
         )]
         http_token_file: Option<PathBuf>,
+        /// Read through an NFOVL001 shadow repair overlay without modifying --source.
+        #[cfg_attr(feature = "cli", arg(long, value_name = "PATH", requires = "source"))]
+        overlay: Option<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -138,6 +141,9 @@ pub(crate) enum Cmd {
         /// Full scan (the default): hash the source, read the journal, then search orphan maps and all free space. Builds the catalog and resumes an interrupted scan of the same source.
         #[cfg_attr(feature = "cli", arg(long))]
         full: bool,
+        /// Stream NDJSON file, progress (rate, elapsed, ETA), and summary events as candidates are discovered. Allowed in --agent mode.
+        #[cfg_attr(feature = "cli", arg(long))]
+        stream: bool,
     },
     /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),
@@ -209,6 +215,10 @@ pub(crate) enum Cmd {
     Report(crate::report::ReportArgs),
     /// Serve a disk, partition, raw image, or container strictly read-only over HTTP/1.1 byte ranges.
     Serve(crate::serve::ServeArgs),
+    /// Inspect or safely repair UEFI/BIOS bootloaders, Windows BCD, Linux loader/fstab UUIDs, and MBR flags (dry-run by default).
+    Boot(crate::boot::BootArgs),
+    /// Inspect, safely apply, or roll back NFOVL001 Copy-on-Write shadow repair overlays.
+    Overlay(crate::overlay::OverlayArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -333,6 +343,7 @@ fn instant(s: &str) -> Result<i64, String> {
         .map_err(|_| "expected UTC date, RFC3339 timestamp or Unix seconds".to_string())
 }
 
+#[derive(Clone)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 #[cfg_attr(feature = "cli", group(id = "ScanOptions"))]
 pub(crate) struct Scan {
@@ -781,13 +792,14 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "image",
-        "Creates raw .img (optional --used-only, --compress none|zst|gzip, and --split BYTES), E01 (EWF v1, optional --used-only and --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --used-only and --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, used_only/allocated_bytes/skipped_free_bytes/savings_ratio for --used-only, and optional case/evidence/examiner/description fields), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "Creates raw .img (optional --used-only, --compress none|zst|gzip, and --split BYTES), E01 (EWF v1, optional --used-only and --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --used-only and --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, used_only/allocated_bytes/skipped_free_bytes/savings_ratio for --used-only, and optional case/evidence/examiner/description fields), performs filesystem-aware multi-pass bad-sector rescue imaging (`image rescue` with atomic GNU-ddrescue-compatible mapfiles, --priority metadata|files|allocated|none, --only patterns, --max-bytes, and --resume; read-only on --source and permitted in --agent mode), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
         "outputs",
         "create --source disk.img --out backup.img",
         "create --source disk.img --used-only --compress zst --out backup.img.zst",
         "create --source disk.img --out backup.img.zst --compress zst --split 4GiB",
         "create --source disk.img --format e01 --out case01.E01 --case-number 2026-01 --examiner \"Alice\"",
         "create --source disk.img --format aff4 --out case01.aff4 --compression deflate",
+        "rescue --source failing.img --out rescued.img --mapfile rescue.map --priority files --only report.txt",
         "write --source backup.img --target /dev/sdX --dry-run"
     ),
     entry!(
@@ -869,6 +881,23 @@ const HELP: &[ManualEntry] = &[
         "--source disk.img --bind 127.0.0.1:8787 --read-only",
         "--source disk.img --bind 127.0.0.1:0 --token-file token.txt --json",
         "--source disk.img --bind 0.0.0.0:8787 --token-file token.txt"
+    ),
+    entry!(
+        "boot",
+        "Diagnoses and safely repairs mount-free UEFI/BIOS boot issues across Windows (ESP + BCD regf hive) and Linux (ESP + systemd-boot + GRUB + /etc/fstab UUID/PARTUUID mismatches + MBR boot flags). `boot check` is strictly read-only and permitted in --agent mode (supports raw images and read-only containers). `boot repair` defaults to --dry-run (0 bytes written), saves a .nfpart backup before in-place writes, writes strictly to disk without notifying the OS kernel (kernel_notified: false), requires BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE), refuses mounted/system disks and --agent writes (exit 22), and refuses container repair (READONLY_CONTAINER, exit 20).",
+        "safety",
+        "check --source disk.img --json",
+        "repair --source disk.img --dry-run",
+        "repair --source disk.img --out-image repaired.img --json"
+    ),
+    entry!(
+        "overlay",
+        "Inspects, previews, safely commits, or rolls back NFOVL001 Copy-on-Write shadow repair overlays created with --shadow-overlay. `overlay inspect` is strictly read-only and verifies source size/identity (OVERLAY_SOURCE_MISMATCH, exit 20). `overlay apply` and `overlay rollback` default to --dry-run (0 bytes written), save a reversible .nfovlbak backup before writing, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse --agent writes (HUMAN_REQUIRED, exit 22), refuse mounted/system disks (exit 22), refuse read-only containers (READONLY_CONTAINER, exit 20), and write strictly to disk without notifying the OS kernel.",
+        "safety",
+        "inspect --source disk.img --overlay fix.ovl --json",
+        "apply --source disk.img --overlay fix.ovl --dry-run",
+        "apply --source disk.img --overlay fix.ovl --allow-write --i-understand-this-erases disk.img",
+        "rollback --source disk.img --backup fix.nfovlbak --allow-write --i-understand-this-erases disk.img"
     ),
 ];
 
