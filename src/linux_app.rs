@@ -49,6 +49,9 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if crate::fs_fat::app::is_fat(&reader) {
         return crate::fs_fat::app::inspect(&opts, output, (src, reader));
     }
+    if crate::fs_mac::app::is_mac(&reader) {
+        return crate::fs_mac::app::inspect(&opts, output, (src, reader));
+    }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -164,9 +167,23 @@ fn fat_kind(input: &cli::JournalArgs) -> Result<Option<crate::fs_fat::Kind>> {
     src.access()?;
     Ok(crate::fs_fat::app::kind(&reader))
 }
+fn mac_opened(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    if crate::fs_mac::app::is_mac(&reader) {
+        Ok(Some((src, reader)))
+    } else {
+        Ok(None)
+    }
+}
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts)? {
         return crate::fs_fat::app::no_journal(output, kind, false);
+    }
+    if let Some(opened) = mac_opened(&opts)? {
+        return crate::fs_mac::app::journal(output, opts.json, opened);
     }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
@@ -201,6 +218,9 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
 fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts.input)? {
         return crate::fs_fat::app::no_journal(output, kind, true);
+    }
+    if let Some(opened) = mac_opened(&opts.input)? {
+        return crate::fs_mac::app::timeline(output, opts.csv, opened);
     }
     let mut h = history(
         &opts.input,

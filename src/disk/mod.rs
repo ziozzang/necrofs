@@ -55,6 +55,8 @@ pub enum FsKind {
     Encrypted,
     /// FAT12, FAT16, FAT32 or exFAT with a usable boot sector (read by crate::fs_fat).
     Fat(crate::fs_fat::Kind),
+    /// HFS+, HFSX or APFS volume/container (read by crate::fs_mac).
+    Mac(crate::fs_mac::MacKind),
     /// Recognized, but not readable here (for example "ntfs" or "swap").
     Other(&'static str),
     Unknown,
@@ -71,6 +73,7 @@ impl FsKind {
             Self::Raid => "raid",
             Self::Encrypted => "encrypted",
             Self::Fat(kind) => kind.name(),
+            Self::Mac(kind) => kind.name(),
             Self::Other(name) => name,
             Self::Unknown => "unknown",
         }
@@ -78,7 +81,10 @@ impl FsKind {
 
     /// True when the recovery engines can read this content today.
     pub fn readable(self) -> bool {
-        matches!(self, Self::Ext2 | Self::Ext3 | Self::Ext4 | Self::Fat(_))
+        matches!(
+            self,
+            Self::Ext2 | Self::Ext3 | Self::Ext4 | Self::Fat(_) | Self::Mac(_)
+        )
     }
 }
 

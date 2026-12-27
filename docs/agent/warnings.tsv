@@ -68,3 +68,9 @@ FAT_CHAIN_TOO_LONG	A cluster chain is longer than its file or folder allows. The
 FAT_CROSS_LINKED	Some clusters are claimed by more than one live file or folder. At most one of them holds its own bytes there.
 FAT_LIVE_CHAIN_DAMAGED	More live files have damaged cluster chains than were listed one by one.
 FAT_DELETED_WITHOUT_DATA	Deleted entries with a size of zero, no valid first cluster or an impossible size were not listed. Nothing of their contents can be located.
+ENCRYPTED_APFS	The APFS volume is encrypted (FileVault or hardware-bound encryption) and cannot be read. Password unlocking is not implemented in this version, and Apple Silicon internal SSDs cannot be decrypted offline when removed.
+JOURNAL_WRAPPED	The HFS+ journal ring contains overwritten or partial data, so older deleted files may already have rolled out of the journal.
+JOURNAL_DAMAGED	The HFS+ journal header or info block is damaged or inconsistent. Journal records cannot be trusted.
+HFS_WRAPPER	The HFS+ or HFSX volume is wrapped inside a legacy HFS Master Directory Block and was read at its embedded offset.
+HFS_CATALOG_LIMIT	The HFS+ catalog B-tree walk reached its safety bound, so some entries may be unlisted.
+APFS_OMAP_UNREADABLE	The APFS container object map could not be read or failed its Fletcher-64 checksum.

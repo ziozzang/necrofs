@@ -159,6 +159,9 @@ pub(super) fn boot_sector(first: &[u8]) -> Option<&'static str> {
     if let Some((fat, _)) = crate::fs_fat::probe(first) {
         return Some(fat.name());
     }
+    if let Some((mac, _)) = crate::fs_mac::probe_head(first) {
+        return Some(mac.name());
+    }
     OTHERS
         .iter()
         .filter(|(at, _, _)| *at < 512)
@@ -224,6 +227,9 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     }
     if let Some((fat, label)) = crate::fs_fat::probe_head(&head) {
         return (FsKind::Fat(fat), label, None);
+    }
+    if let Some((mac, label)) = crate::fs_mac::probe_head(&head) {
+        return (FsKind::Mac(mac), label, None);
     }
     if let Some((_, _, name)) = OTHERS
         .iter()

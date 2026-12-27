@@ -919,7 +919,22 @@ impl App {
                 .iter()
                 .any(|c| c.event.evidence.engine == crate::fs_ext::history::Engine::Directory)
         });
-        if fat { vec![4] } else { (0..4).collect() }
+        let mac = self.found.as_ref().is_some_and(|f| {
+            f.rows.iter().any(|c| {
+                matches!(
+                    c.event.evidence.engine,
+                    crate::fs_ext::history::Engine::Snapshot
+                        | crate::fs_ext::history::Engine::Checkpoint
+                )
+            })
+        });
+        if fat {
+            vec![4]
+        } else if mac {
+            vec![5, 6, 0, 1]
+        } else {
+            (0..4).collect()
+        }
     }
 
     fn filter_form(&mut self) {
@@ -940,6 +955,8 @@ impl App {
             l.t("carved"),
             "Git/Vim",
             "FAT/exFAT",
+            l.t("snapshot"),
+            l.t("checkpoint"),
         ];
         let fields = vec![
             Field::Note(
@@ -1004,7 +1021,7 @@ impl App {
         };
         let states: [bool; 4] = form.checks(0).try_into().unwrap_or([true; 4]);
         // Engines the dialog did not offer stay accepted.
-        let mut engines = [true; 5];
+        let mut engines = [true; 7];
         for (&i, on) in self.shown_engines().iter().zip(form.checks(1)) {
             if let Some(slot) = engines.get_mut(i) {
                 *slot = on;

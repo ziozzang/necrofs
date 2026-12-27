@@ -215,6 +215,12 @@ pub(super) fn describe(
     names(&mut r, found, row, l);
     if e.evidence.engine == Engine::Directory {
         directory_entry(&mut r, e, l);
+    } else if matches!(
+        e.evidence.engine,
+        Engine::Snapshot | Engine::Checkpoint | Engine::Orphan | Engine::Journal
+    ) && !e.evidence.details.is_empty()
+    {
+        mac_entry(&mut r, e, l);
     }
     damage(&mut r, found, row, block_size, l);
 
@@ -332,6 +338,59 @@ fn directory_entry(r: &mut Report, e: &crate::fs_ext::history::Event, l: Lang) {
             "VALID_DATA_LENGTH_SHORT" => l.t("the end was never written and reads as zeros"),
             "RUN_PAST_VOLUME_END" => l.t("the clusters run past the end of the volume"),
             "LOW_CONFIDENCE" => continue,
+            other => other,
+        };
+        r.add(Tone::Plain, &format!("· {}", text::show(text.as_bytes())));
+    }
+    if !e.evidence.reused_by.is_empty() {
+        r.add(Tone::Bad, l.t("Now used by:"));
+        for path in e.evidence.reused_by.iter().take(MOST) {
+            r.add(Tone::Bad, &format!("  {}", text::name(path)));
+        }
+    }
+    for detail in e.evidence.details.iter().take(MOST) {
+        r.add(Tone::Plain, &text::show(detail.as_bytes()));
+    }
+}
+
+/// macOS (HFS+/HFSX/APFS): explain the evidence tier and flags honestly.
+fn mac_entry(r: &mut Report, e: &crate::fs_ext::history::Event, l: Lang) {
+    r.heading(l.t("■ How the file was found"));
+    let (tone, summary) = match e.evidence.confidence.as_str() {
+        "SNAPSHOT" => (
+            Tone::Good,
+            l.t("Recovered from an immutable APFS snapshot (highest confidence)."),
+        ),
+        "CHECKPOINT" => (
+            Tone::Good,
+            l.t("Recovered from an earlier APFS container checkpoint (high confidence)."),
+        ),
+        "EXACT_EXTENT" => (
+            Tone::Good,
+            l.t("Recovered from an HFS+ journal catalog record (high confidence)."),
+        ),
+        "MAPPED_ORPHAN" => (
+            Tone::Bad,
+            l.t("Recovered from a leftover unallocated APFS B-tree node (medium confidence)."),
+        ),
+        _ => (Tone::Plain, l.t("estimated from traces")),
+    };
+    r.add(tone, summary);
+    for flag in &e.evidence.flags {
+        let text = match flag.as_str() {
+            "DECMPFS_ZLIB" | "DECMPFS_LZVN" | "DECMPFS_LZFSE" => {
+                l.t("transparently compressed (decmpfs)")
+            }
+            "RESOURCE_FORK" => l.t("resource fork"),
+            "HARD_LINK" => l.t("HFS+ hard link"),
+            "CLONED_EXTENT" => l.t("blocks shared with a live file or clone"),
+            "JOURNAL_PARTIAL_RING" => l.t("journal ring wrapped or partially overwritten"),
+            "JOURNAL_CHECKSUM_BAD" => l.t("journal checksum failed"),
+            "DECMPFS_DECODE_FAILED" => l.t("decompression failed"),
+            "REUSED_BY_LIVE_FILE" => l.t("some clusters now belong to a live file"),
+            "CLUSTERS_IN_USE" => l.t("some clusters are marked in use"),
+            "RUN_PAST_VOLUME_END" => l.t("the clusters run past the end of the volume"),
+            "LOW_CONFIDENCE" | "SNAPSHOT_VERIFIED" => continue,
             other => other,
         };
         r.add(Tone::Plain, &format!("· {}", text::show(text.as_bytes())));

@@ -223,11 +223,12 @@ fn path_text(p: &Path) -> Result<&str> {
 pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> Result<Value> {
     let (src, mut reader) = region.open(source)?;
     src.access()?;
-    // FAT and exFAT have no superblock and no journal; the same steps apply without them.
+    // FAT/exFAT and macOS volumes have no Ext superblock.
     let fat = crate::fs_fat::app::kind(&reader);
-    let fs = match fat {
-        Some(_) => None,
-        None => Some(Superblock::read(&mut reader)?),
+    let mac = crate::fs_mac::app::kind(&reader);
+    let fs = match (fat, mac) {
+        (None, None) => Some(Superblock::read(&mut reader)?),
+        _ => None,
     };
     let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
     let target = std::path::absolute(target.unwrap_or(Path::new("recovered")))?;
@@ -257,7 +258,7 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
     };
     let attached = src.warnings();
     let mut warnings = fs.as_ref().map(|f| f.warnings()).unwrap_or_default();
-    if fat.is_some() {
+    if fat.is_some() || mac == Some(crate::fs_mac::MacKind::Apfs) {
         warnings.push("NO_JOURNAL");
     }
     warnings.extend(attached.iter().map(String::as_str));
@@ -604,6 +605,22 @@ mod tests {
             "max_inferred_files",
             "uses",
             "disk_offline",
+            "ENCRYPTED_APFS",
+            "JOURNAL_WRAPPED",
+            "JOURNAL_DAMAGED",
+            "HFS_WRAPPER",
+            "HFS_CATALOG_LIMIT",
+            "APFS_OMAP_UNREADABLE",
+            "SNAPSHOT",
+            "CHECKPOINT",
+            "snapshot",
+            "checkpoint",
+            "HARD_LINK",
+            "RESOURCE_FORK",
+            "CLONED_EXTENT",
+            "DECMPFS_DECODE_FAILED",
+            "JOURNAL_PARTIAL_RING",
+            "JOURNAL_CHECKSUM_BAD",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }
