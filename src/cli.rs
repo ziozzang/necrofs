@@ -160,6 +160,8 @@ pub(crate) enum Cmd {
     Smart(crate::smart::SmartArgs),
     /// Smart direct disk/partition clone with optional auto-expand, auto-shrink, and GUID regeneration (dry-run by default; refuses --agent).
     Clone(crate::clone::CloneArgs),
+    /// Compare two disk or container images read-only across live files, ransomware indicators, and optional byte blocks.
+    Diff(crate::diff::DiffArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -382,7 +384,7 @@ pub(crate) enum TargetKind {
     Block,
 }
 
-fn capacity(value: &str) -> Result<u64, String> {
+pub(crate) fn capacity(value: &str) -> Result<u64, String> {
     for (suffix, factor) in [
         ("TiB", 1u64 << 40),
         ("GiB", 1 << 30),
@@ -776,6 +778,14 @@ const HELP: &[ManualEntry] = &[
         "safety",
         "--source old.img --target new.img --smart --auto-expand --new-uuids --dry-run",
         "--source big.img --target small.img --smart --auto-shrink --dry-run"
+    ),
+    entry!(
+        "diff",
+        "Compares two disk, partition, raw image, or supported container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01/EWF v1, AFF4 v1.0) strictly read-only across all 8 supported filesystem families (Ext2/3/4, FAT/exFAT, HFS+/APFS, NTFS, XFS, Btrfs, F2FS). Reports created, deleted, modified, renamed (1-to-1 exact non-empty SHA-256 pairing), and ransomware_suspect entries (entropy jump >= 1.5 reaching >= 7.8, or matching-prefix high-entropy replacement such as report.txt deleted and report.txt.locked created). Pass --blocks (with optional --block-size BYTES, default 4096) to also compare byte streams and report merged changed_ranges. Permitted in --agent mode.",
+        "status",
+        "--before before.img --after after.img --json",
+        "--before before.img --after after.qcow2 --blocks --block-size 4096 --json",
+        "--before before.img --after after.img --partition 1"
     ),
 ];
 

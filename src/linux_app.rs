@@ -459,6 +459,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Fs(args) => crate::fs_write::run(args, output),
         Cmd::Smart(args) => crate::smart::run(args, output),
         Cmd::Clone(args) => crate::clone::run(args, output),
+        Cmd::Diff(args) => crate::diff::run(args, output),
     }
 }
 

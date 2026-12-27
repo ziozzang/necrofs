@@ -283,6 +283,7 @@ fn detect_fs_name(reader: &BlockReader) -> &'static str {
 
 struct CollectedCandidates {
     filesystem: String,
+    container: Option<String>,
     source_size: u64,
     rows: Vec<Candidate>,
     warnings: Vec<String>,
@@ -302,6 +303,7 @@ fn collect_candidates(
     source.access()?;
     let progress = Progress::new(false);
     let source_size = reader.length;
+    let container = reader.container_format().map(str::to_owned);
     let fs_name = detect_fs_name(&reader).to_owned();
     let mut warnings: Vec<String> = reader.container_warnings().to_vec();
     warnings.extend(source.warnings());
@@ -408,6 +410,7 @@ fn collect_candidates(
     warnings.extend(extra_warnings);
     Ok(CollectedCandidates {
         filesystem: fs_name,
+        container,
         source_size,
         rows,
         warnings,
@@ -1213,5 +1216,242 @@ pub mod image {
         opts: &ImageOptions,
     ) -> Result<ImageReport> {
         create_image(source_path, out_path, opts)
+    }
+}
+
+/// Strictly read-only two-image forensic diff across all 8 supported filesystem families.
+pub mod diff {
+    use super::*;
+    use serde::Serialize;
+
+    /// Region and block-diff options controlling [`diff_images`].
+    #[derive(Clone, Debug)]
+    pub struct DiffOptions {
+        pub partition: Option<u32>,
+        pub offset: Option<u64>,
+        pub length: Option<u64>,
+        /// Compare raw or virtual container byte streams block by block.
+        pub blocks: bool,
+        /// Block size in bytes used when `blocks` is `true` (default: 4096).
+        pub block_size: u64,
+    }
+
+    impl Default for DiffOptions {
+        fn default() -> Self {
+            Self {
+                partition: None,
+                offset: None,
+                length: None,
+                blocks: false,
+                block_size: crate::diff::DEFAULT_BLOCK_SIZE,
+            }
+        }
+    }
+
+    /// Metadata describing a created or deleted live file.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct DiffFile {
+        pub path: String,
+        pub size: u64,
+        pub content_sha256: String,
+        pub entropy: Option<f64>,
+        pub mtime: Option<i64>,
+    }
+
+    /// Metadata describing a file present in both images whose hash or size changed.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ModifiedFile {
+        pub path: String,
+        pub before_size: u64,
+        pub after_size: u64,
+        pub before_sha256: String,
+        pub after_sha256: String,
+        pub before_entropy: Option<f64>,
+        pub after_entropy: Option<f64>,
+        pub entropy_delta: Option<f64>,
+        pub before_mtime: Option<i64>,
+        pub after_mtime: Option<i64>,
+        pub ransomware_suspect: bool,
+    }
+
+    /// Metadata describing a deleted+created pair sharing the same non-empty SHA-256.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct RenamedFile {
+        pub before_path: String,
+        pub after_path: String,
+        pub size: u64,
+        pub content_sha256: String,
+        pub entropy: Option<f64>,
+        pub before_mtime: Option<i64>,
+        pub after_mtime: Option<i64>,
+    }
+
+    /// One flagged ransomware-suspect change (entropy jump or prefix-matched encrypted replacement).
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct RansomwareSuspect {
+        /// `"entropy_jump"` or `"deleted_replaced_by_high_entropy"`.
+        pub reason: String,
+        pub before_path: String,
+        pub after_path: String,
+        pub before_size: u64,
+        pub after_size: u64,
+        pub before_sha256: String,
+        pub after_sha256: String,
+        pub before_entropy: Option<f64>,
+        pub after_entropy: Option<f64>,
+        pub entropy_delta: Option<f64>,
+    }
+
+    /// Byte-stream comparison summary produced when [`DiffOptions::blocks`] is `true`.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct BlockDiffReport {
+        pub block_size: u64,
+        pub total_bytes: u64,
+        pub before_bytes: u64,
+        pub after_bytes: u64,
+        pub changed_bytes: u64,
+        pub changed_ratio: f64,
+        /// Merged half-open `[start, end)` byte intervals that differ between the two streams.
+        pub changed_ranges: Vec<[u64; 2]>,
+    }
+
+    /// Full forensic diff report returned by [`diff_images`].
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct DiffReport {
+        pub before: String,
+        pub after: String,
+        pub before_filesystem: String,
+        pub after_filesystem: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub before_container: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub after_container: Option<String>,
+        pub before_source_size: u64,
+        pub after_source_size: u64,
+        pub before_file_count: usize,
+        pub after_file_count: usize,
+        pub unchanged_count: usize,
+        pub created: Vec<DiffFile>,
+        pub deleted: Vec<DiffFile>,
+        pub modified: Vec<ModifiedFile>,
+        pub renamed: Vec<RenamedFile>,
+        pub ransomware_suspect: Vec<RansomwareSuspect>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub block_diff: Option<BlockDiffReport>,
+        pub warnings: Vec<String>,
+    }
+
+    fn push_unique(warnings: &mut Vec<String>, msg: String) {
+        if !warnings.contains(&msg) {
+            warnings.push(msg);
+        }
+    }
+
+    /// Compare two disk/partition images (raw or any supported container) strictly read-only.
+    pub fn diff_images(
+        before: impl AsRef<Path>,
+        after: impl AsRef<Path>,
+        opts: &DiffOptions,
+    ) -> Result<DiffReport> {
+        if opts.blocks && opts.block_size == 0 {
+            return Err(Error::Usage("block_size must be greater than 0".into()));
+        }
+        let before_path = before.as_ref();
+        let after_path = after.as_ref();
+
+        let before_col = collect_candidates(
+            before_path,
+            opts.partition,
+            opts.offset,
+            opts.length,
+            &[],
+            true,
+        )?;
+        let after_col = collect_candidates(
+            after_path,
+            opts.partition,
+            opts.offset,
+            opts.length,
+            &[],
+            true,
+        )?;
+
+        let before_live: Vec<crate::diff::LiveSnapshot> = before_col
+            .rows
+            .iter()
+            .filter(|c| c.event.is_live())
+            .map(|c| {
+                let entry = crate::api::scan::entry_from_candidate(c);
+                crate::diff::LiveSnapshot::from_entry(&entry)
+            })
+            .collect();
+        let after_live: Vec<crate::diff::LiveSnapshot> = after_col
+            .rows
+            .iter()
+            .filter(|c| c.event.is_live())
+            .map(|c| {
+                let entry = crate::api::scan::entry_from_candidate(c);
+                crate::diff::LiveSnapshot::from_entry(&entry)
+            })
+            .collect();
+
+        let outcome = crate::diff::compare_files(before_live, after_live);
+
+        let mut warnings = Vec::new();
+        for w in before_col
+            .warnings
+            .into_iter()
+            .chain(after_col.warnings)
+            .chain(outcome.warnings)
+        {
+            push_unique(&mut warnings, w);
+        }
+
+        let block_diff = if opts.blocks {
+            let region = make_selection(opts.partition, opts.offset, opts.length);
+            let (b_src, mut b_reader) = region.open(before_path)?;
+            b_src.access()?;
+            let (a_src, mut a_reader) = region.open(after_path)?;
+            a_src.access()?;
+            let diff = crate::diff::diff_blocks(&mut b_reader, &mut a_reader, opts.block_size)?;
+            if b_reader.impaired() {
+                push_unique(
+                    &mut warnings,
+                    "BAD_RANGES before image had unreadable sectors replaced by zeros during block diff."
+                        .to_owned(),
+                );
+            }
+            if a_reader.impaired() {
+                push_unique(
+                    &mut warnings,
+                    "BAD_RANGES after image had unreadable sectors replaced by zeros during block diff."
+                        .to_owned(),
+                );
+            }
+            Some(diff)
+        } else {
+            None
+        };
+
+        Ok(DiffReport {
+            before: before_path.display().to_string(),
+            after: after_path.display().to_string(),
+            before_filesystem: before_col.filesystem,
+            after_filesystem: after_col.filesystem,
+            before_container: before_col.container,
+            after_container: after_col.container,
+            before_source_size: before_col.source_size,
+            after_source_size: after_col.source_size,
+            before_file_count: outcome.before_file_count,
+            after_file_count: outcome.after_file_count,
+            unchanged_count: outcome.unchanged_count,
+            created: outcome.created,
+            deleted: outcome.deleted,
+            modified: outcome.modified,
+            renamed: outcome.renamed,
+            ransomware_suspect: outcome.ransomware_suspect,
+            block_diff,
+            warnings,
+        })
     }
 }

@@ -36,6 +36,7 @@ mod catalog;
 pub mod check;
 mod cli;
 mod clone;
+pub mod diff;
 pub mod disk;
 mod error;
 mod export;

@@ -114,6 +114,10 @@ impl Output {
                 "safety",
                 "Review hardware identity and health warnings. If status is CRITICAL_IMAGING_RECOMMENDED, run necrofs image create immediately before scanning.",
             ),
+            "diff" => (
+                "status",
+                "Review created, deleted, modified, renamed, and ransomware_suspect entries before triage or recovery.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -742,6 +746,7 @@ mod tests {
             "BITMAP_UNAVAILABLE_FULL_COPY",
             "AUTO_EXPAND_SKIPPED",
             "clone",
+            "diff",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }
