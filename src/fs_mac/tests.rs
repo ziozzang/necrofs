@@ -331,3 +331,57 @@ fn random_corruption_never_panics_or_hangs() {
     rx.recv_timeout(std::time::Duration::from_secs(60))
         .expect("random corruption fuzz exceeded 60-second bound");
 }
+
+#[test]
+fn mac_nfd_hangul_and_combining_names_are_composed_on_non_macos() {
+    let nfd_hangul = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.txt";
+    let nfd_report = "\u{1107}\u{1169}\u{1100}\u{1169}\u{1109}\u{1165}.txt";
+    let nfd_photo = "\u{1109}\u{1161}\u{110C}\u{1175}\u{11AB}.txt";
+    assert_eq!(super::compose_unicode_nfc(nfd_hangul), "한글.txt");
+    assert_eq!(super::compose_unicode_nfc(nfd_report), "보고서.txt");
+    assert_eq!(super::compose_unicode_nfc(nfd_photo), "사진.txt");
+    assert_eq!(super::compose_unicode_nfc("\u{304B}\u{3099}.txt"), "が.txt");
+    assert_eq!(super::compose_unicode_nfc("cafe\u{0301}.txt"), "café.txt");
+    assert_eq!(super::compose_unicode_nfc("한글.txt"), "한글.txt");
+
+    let expected_live = if cfg!(target_os = "macos") {
+        format!("/docs/{nfd_hangul}")
+    } else {
+        "/docs/한글.txt".to_owned()
+    };
+    let expected_hfs_del = if cfg!(target_os = "macos") {
+        format!("/docs/{nfd_report}")
+    } else {
+        "/docs/보고서.txt".to_owned()
+    };
+    let expected_apfs_live = if cfg!(target_os = "macos") {
+        format!("/{nfd_hangul}")
+    } else {
+        "/한글.txt".to_owned()
+    };
+    let expected_apfs_del = if cfg!(target_os = "macos") {
+        format!("/{nfd_photo}")
+    } else {
+        "/사진.txt".to_owned()
+    };
+
+    let hfs_fix = fx::build_hfs_image(false, true, false, false);
+    let mut hfs_media = MemMedia {
+        bytes: hfs_fix.bytes,
+    };
+    let hfs_vol = hfs::volume::Volume::open(&mut hfs_media, &silent()).unwrap();
+    let hfs_live = hfs_vol.live_tree(&mut hfs_media).unwrap();
+    assert!(hfs_live.iter().any(|e| e.path == expected_live));
+    let hfs_cands = hfs_vol.candidates(&mut hfs_media, &silent()).unwrap();
+    assert!(hfs_cands.iter().any(|c| c.event.path == expected_hfs_del));
+
+    let apfs_fix = fx::build_apfs_image(false);
+    let mut apfs_media = MemMedia {
+        bytes: apfs_fix.bytes,
+    };
+    let apfs_con = apfs::volume::Container::open(&mut apfs_media, &silent()).unwrap();
+    let apfs_live = apfs_con.live_tree(&mut apfs_media).unwrap();
+    assert!(apfs_live.iter().any(|e| e.path == expected_apfs_live));
+    let apfs_cands = apfs_con.candidates(&mut apfs_media, &silent()).unwrap();
+    assert!(apfs_cands.iter().any(|c| c.event.path == expected_apfs_del));
+}

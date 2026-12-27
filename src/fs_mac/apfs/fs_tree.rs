@@ -318,7 +318,7 @@ pub(crate) fn read_snapshots(
             .get(L::SNAP_META_NAME_OFF..L::SNAP_META_NAME_OFF.saturating_add(name_len))
             .map(|s| {
                 let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
-                String::from_utf8_lossy(&s[..end]).into_owned()
+                crate::fs_mac::normalize_mac_name(String::from_utf8_lossy(&s[..end]).into_owned())
             })
             .unwrap_or_else(|| format!("snap-{snap_xid}"));
         if sblock_oid != 0 {
@@ -368,7 +368,9 @@ fn parse_inode(id: u64, val: &[u8]) -> Option<Inode> {
                         }
                         L::INO_EXT_TYPE_NAME => {
                             let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                            let s = String::from_utf8_lossy(&slice[..end]).into_owned();
+                            let s = crate::fs_mac::normalize_mac_name(
+                                String::from_utf8_lossy(&slice[..end]).into_owned(),
+                            );
                             if !s.is_empty() {
                                 inline_name = Some(s);
                             }
@@ -406,14 +408,14 @@ fn parse_drec(parent_id: u64, key: &[u8], val: &[u8]) -> Option<DirRec> {
         if nlen > 0 && L::DREC_HASHED_NAME_OFF.saturating_add(nlen) == key.len() {
             let raw = &key[L::DREC_HASHED_NAME_OFF..L::DREC_HASHED_NAME_OFF + nlen];
             let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-            String::from_utf8_lossy(&raw[..end]).into_owned()
+            crate::fs_mac::normalize_mac_name(String::from_utf8_lossy(&raw[..end]).into_owned())
         } else {
             // Fall back to unhashed `j_drec_key_t` (u16 name_len at 8, name at 10).
             let ulen = usize::from(le16(key, L::DREC_UNHASHED_NAME_LEN)?);
             let raw =
                 key.get(L::DREC_UNHASHED_NAME_OFF..L::DREC_UNHASHED_NAME_OFF.checked_add(ulen)?)?;
             let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-            String::from_utf8_lossy(&raw[..end]).into_owned()
+            crate::fs_mac::normalize_mac_name(String::from_utf8_lossy(&raw[..end]).into_owned())
         }
     } else {
         return None;

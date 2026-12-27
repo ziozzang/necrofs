@@ -219,4 +219,6 @@ D110. APFS는 `src/fs_mac/apfs/`에서 공개 문서인 Apple 「Apple File Syst
 
 D111. 암호화된 APFS 볼륨(`APFS_FS_UNENCRYPTED` 해제, `APFS_FS_ONEKEY`, 키백 플래그)은 짐작하지 않고 정직하게 거부한다. `inspect`는 `encrypted: true`와 `ENCRYPTED_APFS` 경고를 보여 주며, 비암호화 볼륨이 없으면 `scan`·`dump`·`journal`·`timeline`·화면(TUI)은 `ENCRYPTED_APFS`로 멈춘다. 비밀번호 해제는 이번에 넣지 않는다. 애플 실리콘 맥 내장 SSD처럼 하드웨어로 묶인 암호화는 떼어 낸 디스크로는 풀 수 없음을 문서에 분명히 적는다.
 
-D112. 투명 파일 압축(`com.apple.decmpfs`)은 순수 Rust 경계 검사 디코더로 zlib(종류 3/4, 기존 `flate2` 사용), LZVN(종류 7/8), LZFSE(종류 11/12: `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$`)를 지원한다. Apple의 BSD-3-Clause 공개 LZFSE 규격(`docs/licenses/lzfse.txt`)만 따랐다. 새 크레이트가 전혀 없으므로 다섯 개 릴리스 대상 모두 `--locked`로 그대로 빌드된다.
+D112. 투명 파일 압축(`com.apple.decmpfs`)은 순수 Rust 경계 검사 디코더로 zlib(종류 3/4, 기존 `flate2` 사용), LZVN(종류 7/8), LZFSE(종류 11/12: `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$`)를 지원한다. Apple의 BSD-3-Clause 공개 LZFSE 규격(`docs/licenses/lzfse.txt`)만 따랐다.
+
+D113. macOS의 HFS+는 모든 파일 이름을 분해형 유니코드(NFD, 특히 한글 자모 분해와 결합 문자)로 저장하며 APFS도 macOS에서 만든 NFD 이름을 그대로 둔다. `necrofs`가 macOS가 아닌 환경(Linux, Windows)에서 돌 때는 `src/fs_mac`이 HFS+·HFSX·APFS의 파일·폴더·볼륨·스냅샷 이름을 `unicode-normalization`(`(MIT OR Apache-2.0) AND Unicode-3.0`, `scripts/third_party_licenses.py` 허용)으로 완성형(NFC)으로 합쳐 화면 표시, 검색, 파일 꺼내기가 깨지지 않게 한다. macOS에서는 디스크 원래 형식을 유지한다.

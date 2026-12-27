@@ -220,6 +220,7 @@ pub struct HfsFixture {
     pub reused_deleted_data: Vec<u8>,
     pub trimmed_data_len: usize,
     pub hard_link_data: Vec<u8>,
+    pub hangul_deleted_data: Vec<u8>,
 }
 
 /// Build a synthetic Journaled HFS+ (or HFSX when `case_sensitive`) image featuring:
@@ -292,11 +293,15 @@ pub fn build_hfs_image(
 
     let trimmed_data_len = bs;
     // Block 32 left as all zeros.
+    let hangul_live_data = b"Korean NFD live file in HFS+ catalog.\n".to_vec();
+    img[33 * bs..33 * bs + hangul_live_data.len()].copy_from_slice(&hangul_live_data);
+    let hangul_deleted_data = b"Korean NFD deleted file recovered from HFS+ journal.\n".to_vec();
+    img[34 * bs..34 * bs + hangul_deleted_data.len()].copy_from_slice(&hangul_deleted_data);
 
     // Allocation bitmap (block 1): mark metadata + live files + hard link target as allocated.
     let mut bitmap = vec![0u8; bs];
     for blk in [
-        0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 28, 127,
+        0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 28, 33, 127,
     ] {
         set_hfs_bit(&mut bitmap, blk);
     }
@@ -354,6 +359,17 @@ pub fn build_hfs_image(
             501,
             frag_data.len() as u64,
             &frag_blocks[..8].iter().map(|&b| (b, 1)).collect::<Vec<_>>(),
+            0,
+            &[],
+            None,
+        ),
+        hfs_file_rec(
+            16,
+            "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.txt",
+            33,
+            501,
+            hangul_live_data.len() as u64,
+            &[(33, 1)],
             0,
             &[],
             None,
@@ -462,6 +478,17 @@ pub fn build_hfs_image(
                 &[],
                 None,
             ));
+            old_recs.push(hfs_file_rec(
+                16,
+                "\u{1107}\u{1169}\u{1100}\u{1169}\u{1109}\u{1165}.txt",
+                34,
+                501,
+                hangul_deleted_data.len() as u64,
+                &[(34, 1)],
+                0,
+                &[],
+                None,
+            ));
             let old_leaf = hfs_btree_node(-1, 1, 0, &old_recs, bs);
 
             let bl_pos = jstart + 512;
@@ -521,6 +548,7 @@ pub fn build_hfs_image(
         reused_deleted_data,
         trimmed_data_len,
         hard_link_data,
+        hangul_deleted_data,
     }
 }
 
@@ -909,6 +937,7 @@ pub struct ApfsFixture {
     pub lzvn_rsrc_data: Vec<u8>,
     pub lzfse_inline_data: Vec<u8>,
     pub lzfse_rsrc_data: Vec<u8>,
+    pub hangul_snap_data: Vec<u8>,
 }
 
 /// Build a rich synthetic APFS container exercising:
@@ -973,6 +1002,10 @@ pub fn build_apfs_image(encrypted: bool) -> ApfsFixture {
     img[48 * bs..48 * bs + lzvn_rsrc.len()].copy_from_slice(&lzvn_rsrc);
     let lzfse_rsrc = build_table_rsrc(&[encode_lzfse_bvxn(&lzfse_rsrc_data)]);
     img[49 * bs..49 * bs + lzfse_rsrc.len()].copy_from_slice(&lzfse_rsrc);
+    let hangul_apfs_live = b"Korean NFD live file on APFS.\n".to_vec();
+    img[50 * bs..50 * bs + hangul_apfs_live.len()].copy_from_slice(&hangul_apfs_live);
+    let hangul_snap_data = b"Korean NFD deleted file preserved in APFS snapshot.\n".to_vec();
+    img[51 * bs..51 * bs + hangul_snap_data.len()].copy_from_slice(&hangul_snap_data);
 
     // Build latest container metadata (xid 20).
     let nxsb_latest = make_nxsb(0, 20, total_blocks, 1, 4, 5, 100);
@@ -1029,6 +1062,25 @@ pub fn build_apfs_image(encrypted: bool) -> ApfsFixture {
             None,
         ),
         apfs_extent_kv(11, 0, clone_data.len() as u64, 46),
+        apfs_drec_kv(
+            2,
+            "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.txt",
+            12,
+            8,
+        ),
+        apfs_inode_kv(
+            12,
+            2,
+            12,
+            0o100644,
+            1_700_000_020_000_000_000,
+            0,
+            0,
+            hangul_apfs_live.len() as u64,
+            Some(hangul_apfs_live.len() as u64),
+            None,
+        ),
+        apfs_extent_kv(12, 0, hangul_apfs_live.len() as u64, 50),
     ];
     let live_fst = make_apfs_btree_node(200, 20, 0x0E, true, None, &live_entries);
     img[10 * bs..11 * bs].copy_from_slice(&live_fst);
@@ -1081,6 +1133,20 @@ pub fn build_apfs_image(encrypted: bool) -> ApfsFixture {
             None,
         ),
         apfs_extent_kv(20, 0, snap_deleted_data.len() as u64, 41),
+        apfs_drec_kv(2, "\u{1109}\u{1161}\u{110C}\u{1175}\u{11AB}.txt", 28, 8),
+        apfs_inode_kv(
+            28,
+            2,
+            28,
+            0o100644,
+            1_700_000_015_000_000_000,
+            0,
+            0,
+            hangul_snap_data.len() as u64,
+            Some(hangul_snap_data.len() as u64),
+            None,
+        ),
+        apfs_extent_kv(28, 0, hangul_snap_data.len() as u64, 51),
         // Clone sharing block 46 with live_clone.bin.
         apfs_drec_kv(2, "clone.bin", 21, 8),
         apfs_inode_kv(
@@ -1336,5 +1402,6 @@ pub fn build_apfs_image(encrypted: bool) -> ApfsFixture {
         lzvn_rsrc_data,
         lzfse_inline_data,
         lzfse_rsrc_data,
+        hangul_snap_data,
     }
 }

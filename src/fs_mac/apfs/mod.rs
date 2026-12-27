@@ -198,7 +198,9 @@ impl VolumeSuperblock {
             .iter()
             .position(|&b| b == 0)
             .unwrap_or(name_raw.len());
-        let name = String::from_utf8_lossy(&name_raw[..end]).into_owned();
+        let name = crate::fs_mac::normalize_mac_name(
+            String::from_utf8_lossy(&name_raw[..end]).into_owned(),
+        );
         let snap_meta_ext_obj_id = le64(block, L::APSB_SNAP_META_EXT_OID).unwrap_or(0);
         Some(Self {
             xid: hdr.xid,

@@ -97,7 +97,7 @@ fn hfs_plus_end_to_end_devices_inspect_journal_scan_filter_dump() {
     ]);
     assert_eq!(code, 0, "{err}");
     let sc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(sc["verified"], 2); // deleted.txt + deleted.txt.rsrc
+    assert_eq!(sc["verified"], 3); // deleted.txt + deleted.txt.rsrc + NFD Korean 보고서.txt
     assert_eq!(sc["partial"], 1); // reused.bin
 
     let (code, out, err) = run(&[
@@ -130,6 +130,15 @@ fn hfs_plus_end_to_end_devices_inspect_journal_scan_filter_dump() {
     assert_eq!(
         sha256_file(&target.join("files/docs/deleted.txt.rsrc")),
         sha256_bytes(&fix.deleted_rsrc_data)
+    );
+    let expected_hfs_korean = if cfg!(target_os = "macos") {
+        "files/docs/\u{1107}\u{1169}\u{1100}\u{1169}\u{1109}\u{1165}.txt"
+    } else {
+        "files/docs/보고서.txt"
+    };
+    assert_eq!(
+        sha256_file(&target.join(expected_hfs_korean)),
+        sha256_bytes(&fix.hangul_deleted_data)
     );
     assert!(target.join("files_partial/docs/reused.bin").exists());
     assert_eq!(sha256_file(&img_path), before, "source image mutated!");
@@ -258,6 +267,15 @@ fn apfs_end_to_end_tiers_decmpfs_and_encrypted_refusal() {
         sha256_bytes(&fix.orphan_data)
     );
     assert!(target.join("files_partial/cp_reused.bin").exists());
+    let expected_apfs_korean = if cfg!(target_os = "macos") {
+        "files/\u{1109}\u{1161}\u{110C}\u{1175}\u{11AB}.txt"
+    } else {
+        "files/사진.txt"
+    };
+    assert_eq!(
+        sha256_file(&target.join(expected_apfs_korean)),
+        sha256_bytes(&fix.hangul_snap_data)
+    );
     assert_eq!(sha256_file(&img_path), before, "source image mutated!");
 
     // Encrypted APFS volume: inspect reports encrypted=true + ENCRYPTED_APFS; scan stops honestly.

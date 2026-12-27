@@ -148,7 +148,8 @@ pub(crate) fn parse_catalog_record(rec: &[u8]) -> Option<CatalogEntry> {
     if name_end > data_off {
         return None;
     }
-    let (name, _) = btree::decode_utf16be(rec.get(8..name_end)?);
+    let (raw_name, _) = btree::decode_utf16be(rec.get(8..name_end)?);
+    let name = crate::fs_mac::normalize_mac_name(raw_name);
     let data = rec.get(data_off..)?;
     let rec_type = be16(data, 0)?;
     match rec_type {
@@ -197,7 +198,8 @@ pub(crate) fn parse_catalog_record(rec: &[u8]) -> Option<CatalogEntry> {
                 return None;
             }
             let t_end = 10usize.checked_add(t_units.checked_mul(2)?)?;
-            let (t_name, _) = btree::decode_utf16be(data.get(10..t_end)?);
+            let (t_raw_name, _) = btree::decode_utf16be(data.get(10..t_end)?);
+            let t_name = crate::fs_mac::normalize_mac_name(t_raw_name);
             Some(CatalogEntry::Thread {
                 is_file: rec_type == L::REC_FILE_THREAD,
                 cnid: parent_id,

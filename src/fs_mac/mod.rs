@@ -18,6 +18,32 @@ pub(crate) mod layout;
 pub(crate) mod tests;
 
 use crate::error::{Error, Result};
+use unicode_normalization::UnicodeNormalization;
+
+/// Composes a Unicode string into Normalization Form C (NFC).
+///
+/// macOS HFS+ always stores filenames in decomposed NFD (for example Korean Hangul jamo
+/// sequences) and APFS preserves NFD filenames created on macOS.
+pub(crate) fn compose_unicode_nfc(name: &str) -> String {
+    name.nfc().collect()
+}
+
+/// Normalizes macOS decomposed (NFD) filenames to composed (NFC) on non-macOS hosts so
+/// Hangul and other combining character sequences display, filter, and extract cleanly on
+/// Linux and Windows. On macOS the on-disk form is kept unchanged.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn normalize_mac_name(name: String) -> String {
+    if name.is_ascii() {
+        name
+    } else {
+        compose_unicode_nfc(&name)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn normalize_mac_name(name: String) -> String {
+    name
+}
 
 /// Which macOS filesystem or container family a region holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
