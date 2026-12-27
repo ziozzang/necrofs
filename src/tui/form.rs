@@ -83,6 +83,26 @@ impl Input {
         Some(true)
     }
 
+    pub(super) fn clear_zeroize(&mut self) {
+        let mut bytes = std::mem::take(&mut self.text).into_bytes();
+        crate::disk::volmgr::crypto::zeroize(&mut bytes);
+        self.caret = 0;
+    }
+
+    /// Masked representation (`*` per grapheme) around the caret, never revealing real characters.
+    fn view_masked(&self, room: usize) -> (String, usize) {
+        let before_len = self.before().graphemes(true).count();
+        let after_len = self
+            .text
+            .get(self.caret..)
+            .unwrap_or("")
+            .graphemes(true)
+            .count();
+        let vis_before = before_len.min(room.saturating_sub(1));
+        let vis_after = after_len.min(room.saturating_sub(vis_before));
+        ("*".repeat(vis_before + vis_after), vis_before)
+    }
+
     /// The visible part around the caret, and the caret's column in it.
     fn view(&self, room: usize) -> (String, usize) {
         let before = text::show(self.before().as_bytes());
@@ -99,6 +119,11 @@ pub(super) enum Field {
     Note(String),
     Strong(String),
     Text {
+        label: String,
+        input: Input,
+    },
+    /// Masked secret input rendered strictly as `*` characters and zeroized on drop.
+    Secret {
         label: String,
         input: Input,
     },
@@ -158,6 +183,10 @@ pub(super) enum FormId {
     CloneSetup,
     /// Typed confirmation of a clone that erases its target.
     CloneConfirm,
+    /// Masked passphrase or recovery-key prompt for LUKS1/LUKS2 or BitLocker.
+    Unlock,
+    /// Prompt for the "before" image path when diffing against the selected target.
+    Diff,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -186,6 +215,16 @@ enum Line {
     Remark(usize, String),
 }
 
+impl Drop for Form {
+    fn drop(&mut self) {
+        for field in &mut self.fields {
+            if let Field::Secret { input, .. } = field {
+                input.clear_zeroize();
+            }
+        }
+    }
+}
+
 impl Form {
     pub(super) fn new(id: FormId, title: &str, fields: Vec<Field>) -> Self {
         let focus = fields.iter().position(Field::takes_focus).unwrap_or(0);
@@ -207,6 +246,20 @@ impl Form {
             })
             .nth(nth)
             .unwrap_or("")
+    }
+
+    pub(super) fn take_secret(&mut self, nth: usize) -> crate::disk::volmgr::SecretString {
+        if let Some(Field::Secret { input, .. }) = self
+            .fields
+            .iter_mut()
+            .filter(|f| matches!(f, Field::Secret { .. }))
+            .nth(nth)
+        {
+            let secret = crate::disk::volmgr::SecretString::from(input.text.clone());
+            input.clear_zeroize();
+            return secret;
+        }
+        crate::disk::volmgr::SecretString::default()
     }
 
     pub(super) fn checks(&self, nth: usize) -> Vec<bool> {
@@ -251,7 +304,9 @@ impl Form {
     }
 
     pub(super) fn paste(&mut self, s: &str) -> Outcome {
-        if let Some(Field::Text { input, .. }) = self.fields.get_mut(self.focus) {
+        if let Some(Field::Text { input, .. } | Field::Secret { input, .. }) =
+            self.fields.get_mut(self.focus)
+        {
             input.insert(s);
             return Outcome::Changed;
         }
@@ -287,7 +342,7 @@ impl Form {
         }
         let focus = self.focus;
         match self.fields.get_mut(focus) {
-            Some(Field::Text { input, .. }) => {
+            Some(Field::Text { input, .. } | Field::Secret { input, .. }) => {
                 if let Some(changed) = input.key(key) {
                     return if changed {
                         Outcome::Changed
@@ -446,6 +501,17 @@ impl Form {
                 }
                 spots.push((Rect::new(x, y, column + room, 1), (i, 0)));
             }
+            Field::Secret { label, input } => {
+                let column = self.label_width(room);
+                s.field(x, y, column, label, body);
+                let room = room.saturating_sub(column);
+                let (visible, caret) = input.view_masked(room);
+                s.field(x + column, y, room, &visible, theme.input());
+                if focused {
+                    s.cursor = Some((x + column + caret, y));
+                }
+                spots.push((Rect::new(x, y, column + room, 1), (i, 0)));
+            }
             Field::Choice { label, on, .. } => {
                 let mark = if *on { "(*) " } else { "( ) " };
                 let style = if focused { theme.button() } else { body };
@@ -508,7 +574,9 @@ impl Form {
         self.fields
             .iter()
             .map(|f| match f {
-                Field::Text { label, .. } | Field::Checks { label, .. } => text::width(label) + 1,
+                Field::Text { label, .. }
+                | Field::Secret { label, .. }
+                | Field::Checks { label, .. } => text::width(label) + 1,
                 _ => 0,
             })
             .max()
@@ -604,5 +672,30 @@ mod tests {
         press(&mut f, KeyCode::Tab);
         assert_eq!(f.focus, 1, "focus wraps past the note");
         assert_eq!(press(&mut f, KeyCode::Esc), Outcome::Close);
+    }
+
+    #[test]
+    fn secret_field_masks_with_asterisks_and_zeroizes_on_take() {
+        let mut f = Form::new(
+            FormId::Unlock,
+            "Unlock",
+            vec![Field::Secret {
+                label: "Passphrase".into(),
+                input: Input::default(),
+            }],
+        );
+        for ch in "hunter2!".chars() {
+            press(&mut f, KeyCode::Char(ch));
+        }
+        let mut s = Screen::new(80, 12, super::super::screen::Charset::Full);
+        f.draw(&mut s, Theme::new(false));
+        let rendered = s.text();
+        assert!(rendered.contains("********"), "{rendered}");
+        assert!(!rendered.contains("hunter2!"), "{rendered}");
+        let secret = f.take_secret(0);
+        assert_eq!(secret.as_bytes(), b"hunter2!");
+        let mut s2 = Screen::new(80, 12, super::super::screen::Charset::Full);
+        f.draw(&mut s2, Theme::new(false));
+        assert!(!s2.text().contains("********"));
     }
 }

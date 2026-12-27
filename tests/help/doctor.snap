@@ -42,6 +42,12 @@ Options:
       --recovery-key <KEY>
           Optional BitLocker 48-digit recovery password (prefer --recovery-key-file or NECROFS_RECOVERY_KEY). Never echoed
 
+      --http-header <NAME:VALUE>
+          Extra HTTP header for remote evidence URLs (repeatable, "Name: Value"). Never echoed
+
+      --http-token-file <FILE>
+          Read a Bearer token for remote HTTP/HTTPS evidence URLs from this file (strips one trailing newline)
+
       --target <TARGET>
           Proposed recovery directory. Defaults to the working directory
 

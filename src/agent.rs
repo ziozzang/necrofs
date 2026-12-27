@@ -127,6 +127,10 @@ impl Output {
                 "outputs",
                 "Review the generated offline HTML or Markdown forensic report path, summary counts, anomalies, YARA matches, and warnings.",
             ),
+            "serve" => (
+                "safety",
+                "The server is strictly read-only and rejects mutating HTTP methods with 405. Use Bearer auth when exposing beyond loopback.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.

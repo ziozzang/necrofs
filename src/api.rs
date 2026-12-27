@@ -251,6 +251,8 @@ fn make_selection(
         offset,
         length,
         unlock: Default::default(),
+        http_headers: Vec::new(),
+        http_token_file: None,
     }
 }
 
@@ -331,6 +333,7 @@ struct CollectRequest<'a> {
     partition: Option<u32>,
     offset: Option<u64>,
     length: Option<u64>,
+    selection: Option<&'a crate::disk::Selection>,
     only: &'a [String],
     quick: bool,
     /// Keep the full-scan catalog at this path instead of a temporary folder.
@@ -360,6 +363,7 @@ fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<Co
         partition,
         offset,
         length,
+        selection,
         only,
         quick,
         catalog: keep_catalog,
@@ -371,7 +375,8 @@ fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<Co
             "a catalog is written only by a full scan; drop quick and only, or the catalog".into(),
         ));
     }
-    let region = make_selection(partition, offset, length);
+    let fallback_region = make_selection(partition, offset, length);
+    let region = selection.unwrap_or(&fallback_region);
     let (source, mut reader) = region.open(source_path)?;
     source.access()?;
     let progress = silent_progress();
@@ -761,6 +766,7 @@ pub mod scan {
                 partition: opts.partition,
                 offset: opts.offset,
                 length: opts.length,
+                selection: None,
                 only: &opts.only,
                 quick: opts.quick,
                 catalog: opts.catalog.as_deref(),
@@ -974,6 +980,7 @@ pub mod extract {
                 partition: opts.partition,
                 offset: opts.offset,
                 length: opts.length,
+                selection: None,
                 only: &opts.only,
                 quick: false,
                 catalog: None,
@@ -1762,18 +1769,35 @@ pub mod diff {
         after: impl AsRef<Path>,
         opts: &DiffOptions,
     ) -> Result<DiffReport> {
-        if opts.blocks && opts.block_size == 0 {
+        let region = make_selection(opts.partition, opts.offset, opts.length);
+        diff_images_with_selection(
+            before.as_ref(),
+            after.as_ref(),
+            &region,
+            opts.blocks,
+            opts.block_size,
+        )
+    }
+
+    /// Internal variant preserving HTTP auth headers and unlock options from [`crate::disk::Selection`].
+    pub(crate) fn diff_images_with_selection(
+        before_path: &Path,
+        after_path: &Path,
+        region: &crate::disk::Selection,
+        blocks: bool,
+        block_size: u64,
+    ) -> Result<DiffReport> {
+        if blocks && block_size == 0 {
             return Err(Error::Usage("block_size must be greater than 0".into()));
         }
-        let before_path = before.as_ref();
-        let after_path = after.as_ref();
 
         let before_col = collect_candidates(
             before_path,
             &CollectRequest {
-                partition: opts.partition,
-                offset: opts.offset,
-                length: opts.length,
+                partition: region.partition,
+                offset: region.offset,
+                length: region.length,
+                selection: Some(region),
                 only: &[],
                 quick: true,
                 catalog: None,
@@ -1783,9 +1807,10 @@ pub mod diff {
         let after_col = collect_candidates(
             after_path,
             &CollectRequest {
-                partition: opts.partition,
-                offset: opts.offset,
-                length: opts.length,
+                partition: region.partition,
+                offset: region.offset,
+                length: region.length,
+                selection: Some(region),
                 only: &[],
                 quick: true,
                 catalog: None,
@@ -1824,13 +1849,12 @@ pub mod diff {
             push_unique(&mut warnings, w);
         }
 
-        let block_diff = if opts.blocks {
-            let region = make_selection(opts.partition, opts.offset, opts.length);
+        let block_diff = if blocks {
             let (b_src, mut b_reader) = region.open(before_path)?;
             b_src.access()?;
             let (a_src, mut a_reader) = region.open(after_path)?;
             a_src.access()?;
-            let diff = crate::diff::diff_blocks(&mut b_reader, &mut a_reader, opts.block_size)?;
+            let diff = crate::diff::diff_blocks(&mut b_reader, &mut a_reader, block_size)?;
             if b_reader.impaired() {
                 push_unique(
                     &mut warnings,

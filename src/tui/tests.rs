@@ -143,16 +143,16 @@ fn browsing(lang: Lang) -> App {
 /// A chosen partition of a stand-in file. Nothing reads its contents.
 fn probe(path: &Path, partition: u32) -> Probe {
     Probe {
-        target: Target {
-            path: path.into(),
-            region: Region {
+        target: Target::new(
+            path.into(),
+            Region {
                 start: 513 * MIB,
                 len: 400 << 30,
                 origin: Origin::Gpt(partition),
                 label: Some("Photos".into()),
                 fs: FsKind::Ext4,
             },
-        },
+        ),
         seen: Seen {
             model: None,
             serial: None,
@@ -999,19 +999,21 @@ fn an_exfat_volume_is_scanned_previewed_and_explained() {
     let mut permissions = std::fs::metadata(&image).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&image, permissions).unwrap();
-    let opened = super::link::open(&image, None).unwrap();
+    let opened = super::link::open(&image, None, None).unwrap();
     assert_eq!(opened.block_size, 4096);
     assert!(opened.warnings.iter().any(|w| w.starts_with("NO_JOURNAL")));
     let progress = crate::progress::Progress::new(false);
     let catalog = dir.path().join("c.sqlite");
     for depth in [Depth::Quick, Depth::Full] {
-        let scanned = super::link::scan(&image, None, &catalog, depth, &[], &progress).unwrap();
+        let scanned =
+            super::link::scan(&image, None, &catalog, depth, &[], None, &progress).unwrap();
         assert_eq!(scanned.rows.len(), 1);
         let row = &scanned.rows[0];
         assert_eq!(row.event.status, "UNVERIFIED");
         let mut bytes = Vec::new();
         let hash =
-            super::link::stream(&image, None, row.event.clone(), &mut bytes, &progress).unwrap();
+            super::link::stream(&image, None, row.event.clone(), &mut bytes, None, &progress)
+                .unwrap();
         assert_eq!(bytes, data);
         assert_eq!(hash, row.content_sha256);
         let found = Findings::new(depth, scanned.rows, scanned.warnings, scanned.trace);
@@ -1045,7 +1047,7 @@ fn an_ntfs_volume_is_scanned_previewed_and_explained() {
     let mut permissions = std::fs::metadata(&image).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&image, permissions).unwrap();
-    let opened = super::link::open(&image, None).unwrap();
+    let opened = super::link::open(&image, None, None).unwrap();
     assert_eq!(opened.block_size, 4096);
     assert!(
         opened
@@ -1056,13 +1058,15 @@ fn an_ntfs_volume_is_scanned_previewed_and_explained() {
     let progress = crate::progress::Progress::new(false);
     let catalog = dir.path().join("ntfs.sqlite");
     for depth in [Depth::Quick, Depth::Full] {
-        let scanned = super::link::scan(&image, None, &catalog, depth, &[], &progress).unwrap();
+        let scanned =
+            super::link::scan(&image, None, &catalog, depth, &[], None, &progress).unwrap();
         assert_eq!(scanned.rows.len(), 1);
         let row = &scanned.rows[0];
         assert_eq!(row.event.evidence.confidence, "MFT_RESIDENT");
         let mut bytes = Vec::new();
         let hash =
-            super::link::stream(&image, None, row.event.clone(), &mut bytes, &progress).unwrap();
+            super::link::stream(&image, None, row.event.clone(), &mut bytes, None, &progress)
+                .unwrap();
         assert_eq!(bytes, data);
         assert_eq!(hash, row.content_sha256);
         let found = Findings::new(depth, scanned.rows, scanned.warnings, scanned.trace);
@@ -1497,16 +1501,16 @@ fn tui_copy_local_file_to_ext4_requires_typed_confirmation_and_writes() {
     a.folder.select(std::ffi::OsStr::new("note.txt"));
     a.catalog = dir.path().join("tui_copy.sqlite");
     a.probe = Some(Probe {
-        target: Target {
-            path: img.clone(),
-            region: Region {
+        target: Target::new(
+            img.clone(),
+            Region {
                 start: 0,
                 len: img_len,
                 origin: Origin::Whole,
                 label: None,
                 fs: FsKind::Ext4,
             },
-        },
+        ),
         seen: Seen {
             model: None,
             serial: None,
@@ -2095,4 +2099,600 @@ fn forensic_columns_multi_hashes_and_f4_flag_and_macb_filters() {
     assert!(!a.forensic);
     let normal = show(&mut a, 130, 24);
     assert!(!normal.contains("Ent."), "{normal}");
+}
+
+mod v100_fx {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    const BS: usize = 4096;
+    const TOTAL_BLOCKS: u64 = 256;
+    const INODE_SIZE: u16 = 256;
+    const INODES_PER_GROUP: u32 = 64;
+    const ROOT_INO: u32 = 2;
+    const GDT_BLK: u64 = 1;
+    const BLOCK_BITMAP_BLK: u64 = 2;
+    const INODE_BITMAP_BLK: u64 = 3;
+    const INODE_TABLE_BLK: u64 = 4;
+    const FIRST_FREE_BLK: u64 = 8;
+    const S_EXTENTS: u32 = 0x0008_0000;
+    const S_IFREG: u16 = 0x8000;
+    const S_IFDIR: u16 = 0x4000;
+    const UUID: [u8; 16] = [
+        0x42, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
+        0xFF,
+    ];
+
+    fn kernel_crc32c(previous: u32, data: &[u8]) -> u32 {
+        !crc32c::crc32c_append(!previous, data)
+    }
+
+    fn put_le16(b: &mut [u8], at: usize, v: u16) {
+        b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn put_le32(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn set_bit(bitmap: &mut [u8], idx: usize) {
+        bitmap[idx / 8] |= 1 << (idx % 8);
+    }
+
+    pub fn high_entropy_bytes(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            out.push((state >> 32) as u8);
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_extent_inode(
+        buf: &mut [u8],
+        mode: u16,
+        size: u64,
+        links: u16,
+        mtime: u32,
+        generation: u32,
+        phys_start: u64,
+        len_blocks: u16,
+    ) {
+        put_le16(buf, 0x00, mode);
+        put_le32(buf, 0x04, size as u32);
+        put_le32(buf, 0x08, mtime);
+        put_le32(buf, 0x0c, mtime);
+        put_le32(buf, 0x10, mtime);
+        put_le16(buf, 0x1a, links);
+        put_le32(buf, 0x1c, u32::from(len_blocks) * (BS as u32 / 512));
+        put_le32(buf, 0x20, S_EXTENTS);
+        put_le16(buf, 0x28, 0xf30a);
+        put_le16(buf, 0x2a, if len_blocks > 0 { 1 } else { 0 });
+        put_le16(buf, 0x2c, 4);
+        put_le16(buf, 0x2e, 0);
+        if len_blocks > 0 {
+            put_le32(buf, 0x34, 0);
+            put_le16(buf, 0x38, len_blocks);
+            put_le16(buf, 0x3a, (phys_start >> 32) as u16);
+            put_le32(buf, 0x3c, phys_start as u32);
+        }
+        put_le32(buf, 0x64, generation);
+        put_le32(buf, 0x6c, (size >> 32) as u32);
+        put_le16(buf, 0x80, 32);
+    }
+
+    fn dir_block(seed: u32, dir_ino: u32, dir_gen: u32, entries: &[(u32, &str, u8)]) -> Vec<u8> {
+        let mut blk = vec![0u8; BS];
+        let limit = BS - 12;
+        let mut pos = 0usize;
+        for (idx, &(ino, name, ftype)) in entries.iter().enumerate() {
+            let nb = name.as_bytes();
+            let min_len = (8 + nb.len()).next_multiple_of(4);
+            let rec_len = if idx + 1 == entries.len() {
+                limit - pos
+            } else {
+                min_len
+            };
+            put_le32(&mut blk, pos, ino);
+            put_le16(&mut blk, pos + 4, rec_len as u16);
+            blk[pos + 6] = nb.len() as u8;
+            blk[pos + 7] = ftype;
+            blk[pos + 8..pos + 8 + nb.len()].copy_from_slice(nb);
+            pos += rec_len;
+        }
+        let tail = BS - 12;
+        put_le32(&mut blk, tail, 0);
+        put_le16(&mut blk, tail + 4, 12);
+        blk[tail + 6] = 0;
+        blk[tail + 7] = 0xDE;
+        let mut sum = kernel_crc32c(seed, &dir_ino.to_le_bytes());
+        sum = kernel_crc32c(sum, &dir_gen.to_le_bytes());
+        sum = kernel_crc32c(sum, &blk[..BS - 4]);
+        put_le32(&mut blk, BS - 4, sum);
+        blk
+    }
+
+    pub fn build_ext4_tree(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let mut img = vec![0u8; TOTAL_BLOCKS as usize * BS];
+        let seed = kernel_crc32c(u32::MAX, &UUID);
+        let mut dir_inos: BTreeMap<String, u32> = BTreeMap::new();
+        dir_inos.insert("/".to_owned(), ROOT_INO);
+        let mut dir_children: BTreeMap<String, Vec<(u32, String, u8)>> = BTreeMap::new();
+        dir_children.insert("/".to_owned(), Vec::new());
+
+        let mut next_ino = 12u32;
+        let mut next_blk = FIRST_FREE_BLK;
+        let mut allocated_blocks: Vec<u64> = (0..FIRST_FREE_BLK).collect();
+        let mut allocated_inos: Vec<u32> = (1..=11).collect();
+
+        let mut parent_dirs = Vec::new();
+        for &(path, _, _) in files {
+            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            let mut cur = String::new();
+            for dir in &parts[..parts.len().saturating_sub(1)] {
+                cur.push('/');
+                cur.push_str(dir);
+                if !dir_inos.contains_key(&cur) {
+                    parent_dirs.push(cur.clone());
+                    dir_inos.insert(cur.clone(), next_ino);
+                    dir_children.insert(cur.clone(), Vec::new());
+                    allocated_inos.push(next_ino);
+                    next_ino += 1;
+                }
+            }
+        }
+        for dir_path in &parent_dirs {
+            let ino = dir_inos[dir_path];
+            let (parent, name) = match dir_path.rsplit_once('/') {
+                Some(("", n)) => ("/", n),
+                Some((p, n)) => (p, n),
+                None => ("/", dir_path.as_str()),
+            };
+            dir_children
+                .get_mut(parent)
+                .unwrap()
+                .push((ino, name.to_owned(), 2));
+        }
+
+        let itable_base = INODE_TABLE_BLK as usize * BS;
+        for &(path, data, mtime) in files {
+            let (parent, name) = match path.rsplit_once('/') {
+                Some(("", n)) => ("/", n),
+                Some((p, n)) => (p, n),
+                None => ("/", path),
+            };
+            let ino = next_ino;
+            next_ino += 1;
+            allocated_inos.push(ino);
+            dir_children
+                .get_mut(parent)
+                .unwrap()
+                .push((ino, name.to_owned(), 1));
+
+            let nblocks = data.len().div_ceil(BS);
+            let phys_start = if nblocks > 0 { next_blk } else { 0 };
+            for i in 0..nblocks {
+                let blk = next_blk;
+                next_blk += 1;
+                allocated_blocks.push(blk);
+                let start = i * BS;
+                let end = (start + BS).min(data.len());
+                let dst = blk as usize * BS;
+                img[dst..dst + (end - start)].copy_from_slice(&data[start..end]);
+            }
+            let mut inode = [0u8; INODE_SIZE as usize];
+            write_extent_inode(
+                &mut inode,
+                S_IFREG | 0o644,
+                data.len() as u64,
+                1,
+                mtime,
+                100 + ino,
+                phys_start,
+                nblocks as u16,
+            );
+            let off = itable_base + (ino as usize - 1) * INODE_SIZE as usize;
+            img[off..off + INODE_SIZE as usize].copy_from_slice(&inode);
+        }
+
+        for (dir_path, ino) in &dir_inos {
+            let blk = next_blk;
+            next_blk += 1;
+            allocated_blocks.push(blk);
+            let parent_path = match dir_path.rsplit_once('/') {
+                Some(("", _)) | None => "/",
+                Some((p, _)) => p,
+            };
+            let parent_ino = dir_inos[parent_path];
+            let mut entries_owned = vec![
+                (*ino, ".".to_owned(), 2u8),
+                (parent_ino, "..".to_owned(), 2u8),
+            ];
+            entries_owned.extend(dir_children[dir_path].iter().cloned());
+            let entries_ref: Vec<(u32, &str, u8)> = entries_owned
+                .iter()
+                .map(|(i, n, t)| (*i, n.as_str(), *t))
+                .collect();
+            let dir_gen = 10 + *ino;
+            let dblk = dir_block(seed, *ino, dir_gen, &entries_ref);
+            img[blk as usize * BS..blk as usize * BS + BS].copy_from_slice(&dblk);
+
+            let mut inode = [0u8; INODE_SIZE as usize];
+            write_extent_inode(
+                &mut inode,
+                S_IFDIR | 0o755,
+                BS as u64,
+                2,
+                1_700_000_000,
+                dir_gen,
+                blk,
+                1,
+            );
+            let off = itable_base + (*ino as usize - 1) * INODE_SIZE as usize;
+            img[off..off + INODE_SIZE as usize].copy_from_slice(&inode);
+        }
+
+        let bmap = &mut img[BLOCK_BITMAP_BLK as usize * BS..(BLOCK_BITMAP_BLK as usize + 1) * BS];
+        for &b in &allocated_blocks {
+            set_bit(bmap, b as usize);
+        }
+        let imap = &mut img[INODE_BITMAP_BLK as usize * BS..(INODE_BITMAP_BLK as usize + 1) * BS];
+        for &ino in &allocated_inos {
+            set_bit(imap, ino as usize - 1);
+        }
+
+        let gdt = &mut img[GDT_BLK as usize * BS..(GDT_BLK as usize + 1) * BS];
+        put_le32(gdt, 0x00, BLOCK_BITMAP_BLK as u32);
+        put_le32(gdt, 0x04, INODE_BITMAP_BLK as u32);
+        put_le32(gdt, 0x08, INODE_TABLE_BLK as u32);
+        let mut gd_crc = kernel_crc32c(seed, &0u32.to_le_bytes());
+        gd_crc = kernel_crc32c(gd_crc, &gdt[..0x1e]);
+        gd_crc = kernel_crc32c(gd_crc, &[0, 0]);
+        gd_crc = kernel_crc32c(gd_crc, &gdt[0x20..64]);
+        put_le16(gdt, 0x1e, gd_crc as u16);
+
+        let sb = &mut img[1024..2048];
+        put_le32(sb, 0x00, INODES_PER_GROUP);
+        put_le32(sb, 0x04, TOTAL_BLOCKS as u32);
+        put_le32(
+            sb,
+            0x0c,
+            (TOTAL_BLOCKS as usize - allocated_blocks.len()) as u32,
+        );
+        put_le32(sb, 0x10, INODES_PER_GROUP - allocated_inos.len() as u32);
+        put_le32(sb, 0x14, 0);
+        put_le32(sb, 0x18, 2);
+        put_le32(sb, 0x1c, 2);
+        put_le32(sb, 0x20, TOTAL_BLOCKS as u32);
+        put_le32(sb, 0x28, INODES_PER_GROUP);
+        put_le16(sb, 0x38, 0xef53);
+        put_le16(sb, 0x3a, 1);
+        put_le32(sb, 0x4c, 1);
+        put_le16(sb, 0x58, INODE_SIZE);
+        put_le32(sb, 0x5c, 0);
+        put_le32(sb, 0x60, 2 | 64 | 128);
+        put_le32(sb, 0x64, 0x400 | 64);
+        sb[0x68..0x78].copy_from_slice(&UUID);
+        put_le16(sb, 0xfe, 64);
+        let sb_csum = kernel_crc32c(u32::MAX, &sb[..0x3fc]);
+        put_le32(sb, 0x3fc, sb_csum);
+        img
+    }
+
+    fn base64_encode(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = chunk.get(1).copied().map_or(0, u32::from);
+            let b2 = chunk.get(2).copied().map_or(0, u32::from);
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((triple >> 6) & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(triple & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    pub fn build_luks2_ext4(passphrase: &[u8], payload_plain: &[u8]) -> Vec<u8> {
+        use crate::disk::volmgr::crypto::{HashAlg, XtsKey, af_split, pbkdf2};
+
+        let hdr_size: usize = 16384;
+        let slot0_off: usize = 32768;
+        let stripes: usize = 4000;
+        let mat_len: usize = 64 * stripes;
+        let payload_off: usize = 1024 * 1024;
+        let sector_size: usize = 512;
+        let aligned_len = payload_plain.len().div_ceil(sector_size) * sector_size;
+        let master_key = [0x5Au8; 64];
+
+        let mut img = vec![0u8; payload_off + aligned_len];
+
+        let salt0 = [0x12u8; 32];
+        let iter0 = 20u64;
+        let dk0 = pbkdf2(HashAlg::Sha256, passphrase, &salt0, iter0, 64).unwrap();
+        let mut mat0 = af_split(&master_key, stripes, HashAlg::Sha256, b"tui-luks2").unwrap();
+        let xts0 = XtsKey::new(dk0.as_slice()).unwrap();
+        for (idx, sec) in mat0.chunks_exact_mut(sector_size).enumerate() {
+            xts0.encrypt_sector(idx as u128, sec).unwrap();
+        }
+        img[slot0_off..slot0_off + mat_len].copy_from_slice(&mat0);
+
+        let d_salt = [0x78u8; 32];
+        let d_iter = 20u64;
+        let digest = pbkdf2(HashAlg::Sha256, &master_key, &d_salt, d_iter, 32).unwrap();
+
+        let json = serde_json::json!({
+            "keyslots": {
+                "0": {
+                    "type": "luks2",
+                    "key_size": 64,
+                    "area": {
+                        "type": "raw",
+                        "offset": slot0_off.to_string(),
+                        "size": mat_len.to_string(),
+                        "encryption": "aes-xts-plain64",
+                        "key_size": 64
+                    },
+                    "kdf": {
+                        "type": "pbkdf2",
+                        "hash": "sha256",
+                        "salt": base64_encode(&salt0),
+                        "iterations": iter0
+                    },
+                    "af": {
+                        "type": "luks1",
+                        "stripes": stripes,
+                        "hash": "sha256"
+                    }
+                }
+            },
+            "tokens": {},
+            "segments": {
+                "0": {
+                    "type": "crypt",
+                    "offset": payload_off.to_string(),
+                    "size": "dynamic",
+                    "iv_tweak": "0",
+                    "encryption": "aes-xts-plain64",
+                    "sector_size": sector_size
+                }
+            },
+            "digests": {
+                "0": {
+                    "type": "pbkdf2",
+                    "keyslots": ["0"],
+                    "segments": ["0"],
+                    "hash": "sha256",
+                    "salt": base64_encode(&d_salt),
+                    "iterations": d_iter,
+                    "digest": base64_encode(digest.as_slice())
+                }
+            },
+            "config": {
+                "json_size": "12288",
+                "keyslots_size": "983040"
+            }
+        });
+        let json_bytes = serde_json::to_vec(&json).unwrap();
+        let write_hdr = |buf: &mut [u8], magic: &[u8; 6], hdr_offset: u64| {
+            let h = &mut buf[hdr_offset as usize..hdr_offset as usize + hdr_size];
+            h[0..6].copy_from_slice(magic);
+            h[6..8].copy_from_slice(&2u16.to_be_bytes());
+            h[8..16].copy_from_slice(&(hdr_size as u64).to_be_bytes());
+            h[0x10..0x18].copy_from_slice(&1u64.to_be_bytes());
+            h[0x18..0x1e].copy_from_slice(b"LABENC");
+            h[0x48..0x4e].copy_from_slice(b"sha256");
+            h[0x68..0xa8].fill(if hdr_offset == 0 { 0xaa } else { 0xbb });
+            let uuid = b"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+            h[0xa8..0xa8 + uuid.len()].copy_from_slice(uuid);
+            h[0x100..0x108].copy_from_slice(&hdr_offset.to_be_bytes());
+            h[4096..4096 + json_bytes.len()].copy_from_slice(&json_bytes);
+            let csum = Sha256::digest(&*h);
+            h[0x1c0..0x1e0].copy_from_slice(&csum);
+        };
+        write_hdr(&mut img, b"LUKS\xba\xbe", 0);
+        write_hdr(&mut img, b"SKUL\xba\xbe", hdr_size as u64);
+
+        let mut enc_payload = vec![0u8; aligned_len];
+        enc_payload[..payload_plain.len()].copy_from_slice(payload_plain);
+        let vol_xts = XtsKey::new(&master_key).unwrap();
+        for (idx, sec) in enc_payload.chunks_exact_mut(sector_size).enumerate() {
+            vol_xts.encrypt_sector(idx as u128, sec).unwrap();
+        }
+        img[payload_off..].copy_from_slice(&enc_payload);
+        img
+    }
+}
+
+#[test]
+fn u_unlock_dialog_masks_passphrase_rejects_wrong_key_and_opens_luks2_ext4() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = v100_fx::build_ext4_tree(&[(
+        "/docs/secret.txt",
+        b"inside encrypted luks2 volume!",
+        1_700_000_000,
+    )]);
+    let pass = "correct-horse-battery";
+    let luks_img = v100_fx::build_luks2_ext4(pass.as_bytes(), &inner);
+    let path = dir.path().join("encrypted.img");
+    std::fs::write(&path, luks_img).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = dir.path().to_path_buf();
+    a.engine.open(path.clone(), false);
+    wait(&mut a);
+
+    // Pick screen shows encrypted region with U hint.
+    let pick_screen = show(&mut a, 80, 24);
+    assert!(pick_screen.contains("encrypt"), "{pick_screen}");
+    assert!(pick_screen.contains("Press U to unlock"), "{pick_screen}");
+
+    // Open unlock form with U, type wrong passphrase, check masking.
+    press(&mut a, KeyCode::Char('U'));
+    let wrong = "wrong-pass";
+    for ch in wrong.chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    let masked = show(&mut a, 80, 24);
+    assert!(masked.contains("Unlock encrypted volume"), "{masked}");
+    assert!(masked.contains(&"*".repeat(wrong.len())), "{masked}");
+    assert!(
+        !masked.contains(wrong),
+        "passphrase leaked on screen: {masked}"
+    );
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+
+    // Wrong passphrase reopens unlock form with error.
+    let retry = show(&mut a, 80, 24);
+    assert!(retry.contains("Unlock failed"), "{retry}");
+    assert!(!retry.contains(wrong), "wrong passphrase echoed: {retry}");
+
+    // Enter correct passphrase (masked) and verify unlock transitions to Ext4 scan form.
+    for ch in pass.chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    let masked_ok = show(&mut a, 80, 24);
+    assert!(masked_ok.contains(&"*".repeat(pass.len())), "{masked_ok}");
+    assert!(
+        !masked_ok.contains(pass),
+        "passphrase leaked on screen: {masked_ok}"
+    );
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+
+    let scan_dialog = show(&mut a, 80, 26);
+    assert!(
+        scan_dialog.contains("ext4") && scan_dialog.contains("Confirm target and scan"),
+        "{scan_dialog}"
+    );
+    assert!(
+        !scan_dialog.contains(pass),
+        "passphrase leaked after unlock"
+    );
+
+    // Run targeted/full/quick scan — choose Find specific file? Wait: Quick scan on journal-less ext4
+    // still lists live files? Let's use Full scan (Down once, then Enter).
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char(' '));
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    // Dismiss FullDone dialog.
+    press(&mut a, KeyCode::Enter);
+    let files_screen = show(&mut a, 100, 24);
+    assert!(
+        files_screen.contains("secret.txt"),
+        "unlocked file not listed: {files_screen}"
+    );
+    assert!(
+        !files_screen.contains(pass),
+        "passphrase leaked into file list"
+    );
+}
+
+#[test]
+fn d_diff_dialog_reports_ransomware_suspect_modified_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let prose = "quarterly financial summary and team notes.\n".repeat(120);
+    let encrypted_a = v100_fx::high_entropy_bytes(4096, 1);
+    let encrypted_b = v100_fx::high_entropy_bytes(4096, 2);
+
+    let before_bytes = v100_fx::build_ext4_tree(&[
+        ("/docs/report.txt", prose.as_bytes(), 1_700_000_000),
+        ("/docs/config.ini", prose.as_bytes(), 1_700_000_000),
+        ("/docs/notes.txt", prose.as_bytes(), 1_700_000_000),
+    ]);
+    let after_bytes = v100_fx::build_ext4_tree(&[
+        ("/docs/report.txt.locked", &encrypted_a, 1_700_000_500),
+        ("/docs/config.ini", &encrypted_b, 1_700_000_500),
+    ]);
+    let before_path = dir.path().join("before.img");
+    let after_path = dir.path().join("after.img");
+    std::fs::write(&before_path, before_bytes).unwrap();
+    std::fs::write(&after_path, after_bytes).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = dir.path().to_path_buf();
+    a.engine.open(after_path, false);
+    wait(&mut a);
+
+    press(&mut a, KeyCode::Char('D'));
+    let prompt = show(&mut a, 80, 24);
+    assert!(prompt.contains("Diff against earlier image"), "{prompt}");
+    for ch in before_path.to_str().unwrap().chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+
+    let report = show(&mut a, 100, 36);
+    assert!(report.contains("Diff report"), "{report}");
+    assert!(report.contains("Ransomware suspect"), "{report}");
+    assert!(report.contains("report.txt.locked"), "{report}");
+    assert!(report.contains("config.ini"), "{report}");
+    assert!(report.contains("Modified"), "{report}");
+    assert!(report.contains("Deleted"), "{report}");
+    assert!(report.contains("notes.txt"), "{report}");
+}
+
+#[test]
+fn a_artifacts_dialog_shows_sqlite_deleted_row_and_zone_identifier() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("history.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         PRAGMA auto_vacuum=NONE;
+         PRAGMA page_size=4096;
+         PRAGMA secure_delete=OFF;
+         CREATE TABLE visits (id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+         INSERT INTO visits (url, title) VALUES ('https://keep.invalid/home', 'Home');
+         INSERT INTO visits (url, title) VALUES ('https://deleted-tui.invalid/secret', 'Secret Visit');
+         INSERT INTO visits (url, title) VALUES ('https://keep2.invalid/docs', 'Docs');
+         DELETE FROM visits WHERE id = 2;",
+    )
+    .unwrap();
+    drop(conn);
+    let history_db = std::fs::read(&db_path).unwrap();
+    let zone = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://dl.example.invalid/drop.exe\r\n";
+
+    let mut nb = crate::fs_ntfs::tests::image::NtfsBuilder::new("DFIR");
+    let db_dir = nb.add_dir(5, 5, "Db");
+    let dl_dir = nb.add_dir(5, 5, "Downloads");
+    nb.add_non_resident_file(db_dir, "history.db", &history_db, 1);
+    nb.add_file_with_ads(dl_dir, "drop.exe", b"MZ-stub", "Zone.Identifier", zone);
+    let ntfs_path = dir.path().join("ntfs.img");
+    std::fs::write(&ntfs_path, nb.finish()).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = dir.path().to_path_buf();
+    a.engine.open(ntfs_path, false);
+    wait(&mut a);
+
+    press(&mut a, KeyCode::Char('A'));
+    wait(&mut a);
+
+    let dialog = show(&mut a, 100, 36);
+    assert!(dialog.contains("Forensic artifacts"), "{dialog}");
+    assert!(dialog.contains("SQLite databases"), "{dialog}");
+    assert!(dialog.contains("history.db"), "{dialog}");
+    assert!(dialog.contains("UNALLOCATED_CELL"), "{dialog}");
+    assert!(dialog.contains("deleted-tui.invalid"), "{dialog}");
+    assert!(dialog.contains("Zone.Identifier"), "{dialog}");
+    assert!(dialog.contains("dl.example.invalid"), "{dialog}");
 }

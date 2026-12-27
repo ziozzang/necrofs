@@ -1368,6 +1368,75 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("threshold", "기준"),
     ("used blocks only", "사용 중인 블록만"),
     ("warning", "경고"),
+    ("Unlock encrypted volume", "암호화 볼륨 잠금 해제"),
+    ("Diff against image", "이미지 비교"),
+    ("Forensic artifacts", "포렌식 아티팩트"),
+    (
+        "Encrypted volume. Press U to unlock read-only.",
+        "암호화 볼륨입니다. U로 읽기 전용 잠금 해제를 여세요.",
+    ),
+    ("Unlocking encrypted volume", "암호화 볼륨 잠금 해제 중"),
+    ("Comparing images", "이미지 비교 중"),
+    ("Extracting OS artifacts", "OS 아티팩트 추출 중"),
+    (
+        "Choose an encrypted region on the right first, then press U.",
+        "오른쪽에서 암호화 구간을 고른 뒤 U를 누르세요.",
+    ),
+    (
+        "Read-only unlock in memory. Your key is masked and never saved or logged.",
+        "메모리에서 읽기 전용으로 엽니다. 키는 *로 가려지며 저장·기록하지 않습니다.",
+    ),
+    (
+        "Enter the 48-digit BitLocker recovery password.",
+        "BitLocker 48자리 복구 암호를 입력하세요.",
+    ),
+    ("Enter the LUKS passphrase.", "LUKS 암호 문구를 입력하세요."),
+    ("Recovery key", "복구 키"),
+    ("Passphrase", "암호 문구"),
+    ("Unlock", "잠금 해제"),
+    (
+        "Type a passphrase or recovery key.",
+        "암호 문구나 복구 키를 입력하세요.",
+    ),
+    (
+        "Unlock failed. Check your key and try again.",
+        "잠금 해제에 실패했습니다. 키를 확인하고 다시 시도하세요.",
+    ),
+    ("Diff against earlier image", "이전 이미지와 비교"),
+    ("After (current)", "이후 (현재)"),
+    (
+        "Enter the path of the earlier (before) disk or image. Both are opened read-only.",
+        "이전(비교 기준) 디스크·이미지 경로를 적으세요. 둘 다 읽기 전용으로 엽니다.",
+    ),
+    ("Before image", "이전 이미지"),
+    ("Compare", "비교"),
+    (
+        "Type the path of the before image.",
+        "이전 이미지 경로를 입력하세요.",
+    ),
+    ("Diff failed", "이미지 비교 실패"),
+    ("Diff report", "이미지 비교 보고서"),
+    ("Before", "이전"),
+    ("After", "이후"),
+    ("Ransomware suspect", "랜섬웨어 의심"),
+    ("Deleted", "삭제됨"),
+    ("Renamed", "이름 변경"),
+    ("No file differences found.", "파일 차이가 없습니다."),
+    ("Artifact extraction failed", "아티팩트 추출 실패"),
+    (
+        "No forensic OS artifacts were found.",
+        "포렌식 OS 아티팩트가 없습니다.",
+    ),
+    ("SQLite databases", "SQLite 데이터베이스"),
+    ("Windows shortcuts (.lnk)", "Windows 바로가기 (.lnk)"),
+    ("Windows Prefetch (.pf)", "Windows Prefetch (.pf)"),
+    ("Windows Event Logs (.evtx)", "Windows 이벤트 로그 (.evtx)"),
+    ("Registry hives", "레지스트리 하이브"),
+    (
+        "Zone.Identifier (mark-of-the-web)",
+        "Zone.Identifier (다운로드 출처)",
+    ),
+    ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
 ];
 
 const HELP: &str = "\
@@ -1387,6 +1456,7 @@ const HELP: &str = "\
   F10 q 끝           c 대상 고르기     l 나무/목록
   o 정렬             w 검사 경고       L 한국어/English
   i 포렌식 열        g 이미지·복제     k 검사 / R 수리
+  U 암호 잠금 해제   D 이미지 비교     A OS 아티팩트
   h 디스크 건강 (디스크 목록에서)
   Tab 칸 옮기기      Enter 들어가기    Backspace 위 폴더
   스페이스·Insert 표시   + - 무늬로 표시·지우기   * 뒤집기

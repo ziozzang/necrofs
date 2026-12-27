@@ -30,6 +30,12 @@ Options:
       --member <PATH>
           Additional LVM2 physical volume or mdadm RAID member path (repeatable, with --source)
 
+      --http-header <NAME:VALUE>
+          Extra HTTP header for remote evidence URLs (repeatable, "Name: Value"). Never echoed
+
+      --http-token-file <FILE>
+          Read a Bearer token for remote HTTP/HTTPS evidence URLs from this file (with --source)
+
   -h, --help
           Print help (see a summary with '-h')
 
