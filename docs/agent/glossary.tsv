@@ -8,6 +8,7 @@ IO_ERROR	Read or output I/O failed. Check access, the selected paths and storage
 INVALID_INPUT	The source, catalog or recovered output failed validation. Inspect the diagnostic and keep the original evidence.
 RESOURCE_LIMIT	The parser reached a resource limit. Retain the image and review the reported operation.
 VERIFIED	Deletion evidence, allocation and supported content checks passed. Compare with an independent pre-deletion digest.
+LIVE	Intact currently existing (non-deleted) file read directly from the filesystem without mounting.
 PARTIAL	Some byte ranges are damaged or missing. Report the half-open damaged_ranges intervals.
 UNVERIFIED	Evidence is insufficient to verify the historical contents. Keep the output separate for review.
 TRIMMED_SUSPECT	Data reads as zero. Check independent discard history before attributing a cause.
@@ -23,8 +24,8 @@ orphan|C	An orphan mapping block supplies part or all of a historical file layou
 carve|D	Free blocks and recognizable file formats supply candidates when inode maps are missing.
 auxiliary|E	A Git object or editor artifact supplies a copy or fragment with separate provenance.
 directory|FAT|exFAT	A surviving FAT or exFAT directory entry names a deleted file, its size, time and first cluster. No journal exists, so no such file is VERIFIED. Read confidence and flags for what was recorded and what was assumed.
-engine	Select the recovery method: journal, orphan, carve, auxiliary, directory, snapshot, checkpoint or mft.
-status	Select VERIFIED, PARTIAL, UNVERIFIED or TRIMMED_SUSPECT.
+engine	Select the recovery method: live, journal, orphan, carve, auxiliary, directory, snapshot, checkpoint or mft.
+status	Select LIVE, VERIFIED, PARTIAL, UNVERIFIED or TRIMMED_SUSPECT.
 uid	Original numeric file owner from inode evidence. Unknown values do not match a uid filter.
 path-prefix	Case-sensitive prefix of the displayed candidate path.
 deleted|deleted_at|deleted-after|deleted-before	Deletion time in Unix seconds. Selection uses inode deletion time, falling back to transaction commit time.
@@ -42,7 +43,7 @@ commit_time|deleted_seq	Deletion transaction commit time in Unix seconds and its
 free_block_ratio	Fraction of candidate blocks currently free in the allocation bitmap.
 mtime|attributes	Recorded modification time and historical inode ownership, mode and timestamps when available.
 runs	Logical and physical storage runs, with length measured in filesystem blocks.
-kind	DELETED, an earlier version (PREV_VERSION), or an inferred candidate kind.
+kind	LIVE (currently existing, not deleted), DELETED (deleted file being recovered), PREV_VERSION (earlier version of an existing file), or an inferred candidate kind.
 trusted	The historical identity meets journal evidence checks. Review status for current data survival.
 flags|confidence	Evidence qualifications and confidence in the file mapping or inferred format.
 git_oid	Git object identifier for an extracted blob.
@@ -86,3 +87,9 @@ HARD_LINK	HFS+: resolved through an indirect node in HFS+ Private Data.
 RESOURCE_FORK	HFS+: recovered resource fork stored alongside the data fork with a .rsrc suffix.
 JOURNAL_PARTIAL_RING	HFS+: the journal ring had overwritten or damaged entries, so older records may be missing.
 JOURNAL_CHECKSUM_BAD	HFS+: the journal block list failed TN1150 checksum verification; its records cannot be verified.
+wipe	Plans or performs selective zero-fill of matched file data, metadata and journal records. Default is read-only --dry-run; in-place writes require both --allow-write and --i-understand-this-erases and are refused in --agent mode and on mounted sources (exit 22). --out-image writes a sanitized copy while keeping --source O_RDONLY.
+SCOPE_MISMATCH	The image scope (whole_disk vs partition) disagrees with the target scope. Check --target and --target-scope before overriding.
+container	Virtual disk container format detected by magic bytes (vhd-fixed, vhd-dynamic, vhdx-fixed, vhdx-dynamic, qcow, qcow2, qcow2-v3, vmdk-sparse, vmdk-stream-optimized, vmdk-flat, vdi-fixed, vdi-dynamic, or dmg).
+targeted|only	Targeted fast scan (--only PATH_OR_GLOB) skips full-source hashing and free-space/orphan sweeps and reads only metadata and journals needed to match live and/or deleted files. --catalog is optional. Emits TARGETED_NO_MATCH when nothing matches.
+part	Safe staging-first GPT/MBR partition editor and offline resizer (list, init, add, delete, edit, grow, resize, repair, recover, backup, restore-backup). Mutating subcommands default to --dry-run (0 bytes written), create an automatic .nfpart backup, write strictly to disk sectors only without notifying the OS kernel, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE for read-only copy resize), refuse mounted/system disks (exit 22), refuse virtual disk containers and unsupported/dirty resizes (exit 20), and refuse all in-place writes in --agent mode (HUMAN_REQUIRED, exit 22).
+resize	Offline partition + filesystem resizer (necrofs part resize and TUI p -> s) supporting FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, and HFS+/HFSX with tail relocation on shrink, safe grow/shrink ordering, --size min|max, and --out-image read-only copy mode. Refuses APFS with APFS_RESIZE_UNSUPPORTED.

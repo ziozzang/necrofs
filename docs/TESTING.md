@@ -171,3 +171,62 @@ Every NTFS image is built in Rust code strictly from public format documentation
 `cargo test --locked --test ntfs` (3 tests) runs the real binary with an empty `PATH` on MBR-wrapped NTFS (listing via `devices`, `inspect --live-tree` with SHA-256 and ADS/EFS, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, and `dump` SHA-256 comparison with unchanged source image), backup boot sector fallback + BitLocker refusal, and GPT NTFS partition detection. `cargo test --locked --bin necrofs tui::tests::an_ntfs` checks the TUI open/scan/preview/trace path in English and Korean.
 
 Not done: volumes formatted by Windows or `mkntfs`.
+
+## Selective Zero-Fill (`wipe`)
+
+- `cargo test --locked --bin necrofs wipe::` (3 tests) covers CLI mode resolution (`--dry-run` default, missing confirmation flag refusals, `--agent` override refusals, `--out-image` conflicts), refusal of even read-only mounts for in-place wipes (`LIVE_SOURCE`, exit 22), and exact `O(p * t)` glob matching including `**/`.
+- `cargo test --locked --test wipe` (7 tests) runs the real `necrofs` binary with an empty `PATH` on synthetic images (`tests/common/{ext,fat,mac,ntfs}.rs`) and a disposable unpacked copy of the real kernel-created Ext4 fixture `F1/deleted.img.zst` (no `/dev`, `mount`, `losetup`, `mkfs`, or `sudo`):
+  - Safety gates: default and explicit `--dry-run` (source SHA-256 unchanged, target & journal ranges + `SSD_WEAR_LEVELING_CAVEAT`), single-flag refusals, `--agent` NDJSON refusal (`HUMAN_REQUIRED`, exit 22) and `--agent --dry-run` allowance, and `--out-image` refusal of existing files or source aliases.
+  - Ext4 (`csum_v3` and `csum_v2` plus real kernel `F1/deleted.img.zst` copy): `--out-image` and in-place wipes, shared block skip protecting `/live.txt`, JBD2 `csum_ok: true` preservation, other deleted file SHA-256 integrity, and `--clear-journal` (superblock reset with `s_start = 0`, ring blocks zeroed).
+  - FAT32 (VFAT LFN, mid-directory contiguous deleted file) and exFAT (`NoFatChain` + FAT-chained, mid-directory `SetChecksum`): clusters zeroed, target gone from `scan`, surviving live and deleted files 100% SHA-256 intact.
+  - NTFS: deleted resident file + ADS, deleted non-resident file, reused cluster skipped, `$UsnJrnl:$J` and `$LogFile` scrubbed with no `FIXUP_MISMATCH`, live and other deleted files 100% SHA-256 intact, and `--clear-journal`.
+  - HFS+ (journaled): `deleted.txt` data and resource fork blocks zeroed, `reused.bin` skips live block 16 and zeroes block 31, journal checksums remain `checksum_ok: true`, surviving live and deleted files (`live.txt`, `frag.bin`, `보고서.txt`) 100% SHA-256 intact, and `--clear-journal`.
+  - APFS: honest refusal containing `APFS_COW_UNSUPPORTED` with source SHA-256 unchanged.
+
+Not done: physical SSD/NVMe/USB flash hardware erasure checks (impossible to guarantee due to FTL wear leveling; reported via `SSD_WEAR_LEVELING_CAVEAT`), real `/dev` block devices, and fragmented already-deleted FAT files (whose cleared FAT chains cannot locate non-contiguous trailing clusters).
+
+## Virtual disk containers and imaging
+
+Every container image and imaging test runs solely on synthetic bytes built in Rust (`tests/common/containers.rs`) and temporary regular files. No real `/dev` devices, `mount`, `losetup`, `sudo`, or external VM tools are used.
+
+- `cargo test --locked --bin necrofs -- disk::container image::` covers byte-for-byte round-trips across VHD (fixed/dynamic), VHDX (fixed/dynamic), QCOW1, QCOW2 (v2/v3 with deflate + zero clusters), VMDK (monolithicSparse, streamOptimized, single-extent flat descriptor), VDI (fixed/dynamic), and DMG (raw/zero/zlib/LZFSE) without file extensions; honest refusals for differencing/backing/encrypted/unsupported-codec/path-traversal inputs; `QCOW2_DIRTY` warning; 300-round random-corruption fuzzing under a 60-second budget; and `image create` bad-sector retry, unplug (`SOURCE_GONE`), resume, and range-merging unit tests.
+- `cargo test --locked --test containers` runs the real `necrofs` binary on Ext4 inside QCOW2 v3/VHD fixed, FAT32 inside VHD dynamic/VDI dynamic/VMDK sparse, NTFS MBR inside VHDX dynamic/VMDK streamOptimized, and HFS+/APFS inside DMG (zlib+LZFSE), checking `devices --source`, `inspect`, `scan`, and `dump` SHA-256 equality with unchanged containers.
+- `cargo test --locked --test imaging` verifies `necrofs image create` (`whole_disk`, `partition`, container unpack, resume, exit 20 same-storage refusal) and `necrofs image write` (default dry-run, missing flag refusal exit 22, unconditional `--agent` refusal `HUMAN_REQUIRED` exit 22, `SCOPE_MISMATCH` exit 20, oversized refusal exit 20, and container-to-raw write with read-back SHA-256 verification).
+
+Not done: containers written by QEMU, Hyper-V, VMware, VirtualBox, or macOS `hdiutil`.
+
+## Unified live + deleted scan and targeted fast scan (`--only`)
+
+- `cargo test --locked --test live_and_targeted` verifies across synthetic Ext4, FAT32/exFAT, HFS+, APFS (including `decmpfs`), and NTFS (including LZNT1 and ADS) images that:
+  - `scan` returns `LIVE` and `DELETED` files together with explicit `live_files`/`deleted_files`/`previous_versions` JSON counts and `[LIVE]`/`[DELETED]` CLI labels.
+  - `filter` handles `kind:live`, `kind:deleted`, `state:live`, `engine:live`, and `status:LIVE`.
+  - `dump` extracts both intact `LIVE` files (`files/`, `ok: true`, `status: "LIVE"`) and `DELETED` files byte-for-byte while leaving the source image untouched.
+  - `scan --only`, `dump --only`, and `plan --only` run without `--catalog`, report `scan_kind: "targeted"`, `source_sha256: null`, and `not_examined` containing `source_hash` and `free_block_sweep`, match Hangul NFC/NFD names on HFS+/APFS, and emit `TARGETED_NO_MATCH` when no file matches.
+
+## Partition table editor (`necrofs part` and TUI)
+
+All partition-editor tests run exclusively on synthetic raw `.img` files in temporary directories (no real `/dev`, `mount`, `losetup`, `mkfs`, or `sudo`).
+
+- `cargo test --locked --test part_editor` (5 integration tests):
+  - `part init --scheme gpt|mbr`: dry-run writes 0 bytes; single flag and wrong confirmation spelling fail exit 22; `--agent` refuses writes with `HUMAN_REQUIRED` (exit 22) while permitting `part list` and `--dry-run`; double-gated GPT init produces valid Protective MBR + Primary/Backup GPT CRC32s and `kernel_notified: false` with the disk-only notice; MBR re-init clears stale GPT headers at LBA 1 and last LBA.
+  - GPT & MBR full lifecycle (`add`, overlap refusal, `edit`, shrink refusal, `grow` with `resize2fs` notice, `delete`, `necrofs devices --source` parsing), automatic pre-write `.nfpart` backup, exact byte-for-byte rollback with `part restore-backup`, and tampered backup checksum rejection.
+  - `part repair` restoring a corrupted Primary GPT header from Backup GPT and a corrupted Backup GPT header from Primary GPT.
+  - `part recover` rediscovering both Ext4 (`F1/deleted.img.zst`) and FAT32 on a disk with completely zeroed table sectors, rebuilding a valid GPT readable immediately by `devices --source` and `scan --quick --partition 1`.
+  - Honest `READONLY_CONTAINER` refusal on `.qcow2` and `.vhd` files.
+- `src/tui/tests.rs` (`partition_editor_stages_undos_discards_and_writes_with_confirmation`): opens with `p`, stages `init GPT`, tests `Esc` discard prompt (0 bytes written), stages `init GPT` + `add` + `delete` + `u` undo, renders EN and KO frames cleanly, rejects mismatched typed confirmation (0 bytes written), confirms exact filename write (valid GPT + `.nfpart` backup + disk-only notice), and verifies immediate `app.disk` reload.
+
+## Offline partition + filesystem resizer (`necrofs part resize` and TUI `s`)
+
+- `src/part_resize/tests_{fat,ext,ntfs_hfs}.rs` (24 unit tests):
+  - **FAT16/FAT32 & exFAT** (10 tests): tail-occupied files, straddling fragmented files, tail subdirectories, tail FAT32 root directory with bad head clusters, exFAT `NoFatChain`-to-FAT conversion across fragmented head free space, tail Allocation Bitmap and Up-case Table relocation, bitmap cluster growth, FAT16 > 65,536 sector grow, no-op zero-write, honest zero-write refusals, and real **`/sbin/fsck.vfat -n`** and **`/sbin/fsck.exfat -n`** exit 0 on Linux.
+  - **Ext2/Ext3/Ext4** (7 tests): tail-group data/directory/htree/xattr/extent/classic-indirect relocation, extent tree depth `0 -> 1` splitting, tail-group inode + nested subdirectory + hardlink relocation with full `metadata_csum` CRC32C updates, partial last-group grow and new block-group creation (including reserved GDT consumption), disposable copies of real kernel-created `F1` and `F2` fixtures, honest zero-write refusals, and real **`/sbin/e2fsck -fn`** exit 0 on Linux.
+  - **NTFS & HFS+/HFSX & APFS** (7 tests): tail-occupied runs, boundary-straddling files, named ADS, `$Bitmap` relocation, USA fixup resealing, Backup Boot Sector at new last sector, HFS+/HFSX data and resource forks across Catalog and Extents Overflow B-trees, MSB Allocation File bitmap, Alternate Volume Header at `new_end - 1024`, byte/block grow, no-op zero-write, and honest zero-write refusals including `APFS_RESIZE_UNSUPPORTED`.
+- `cargo test --locked --test part_resize` (5 end-to-end GPT CLI tests):
+  - FAT32 GPT tail shrink (`--dry-run`, `--out-image` keeping `--source` SHA-256 unchanged, in-place shrink with `.nfpart` backup, `necrofs scan`/`dump` byte-for-byte SHA-256 match, `/sbin/fsck.vfat -n` exit 0) and `--size max` grow (`/sbin/fsck.vfat -n` exit 0).
+  - exFAT GPT tail shrink (`NoFatChain` conversion, `/sbin/fsck.exfat -n` exit 0) and `--size max` grow (`/sbin/fsck.exfat -n` exit 0).
+  - Ext4 GPT (`F2` fixture) shrink (64 MiB -> 32 MiB) and grow (32 MiB -> 48 MiB) with `inspect --live-tree` SHA-256 match and `/sbin/e2fsck -fn` exit 0.
+  - NTFS & HFS+ GPT tail shrink and grow verifying Backup Boot Sector / Alternate Volume Header relocation and `inspect --live-tree` SHA-256 match.
+  - Safety gates and honest refusals: single flag / mismatched confirmation / `--agent` write (exit 22, 0 bytes written), `--agent --dry-run` (exit 0), `OVERLAPPING_PARTITION`, `INSUFFICIENT_SPACE`/`FAT_TYPE_BOUNDARY`, `DIRTY_FILESYSTEM`, `APFS_RESIZE_UNSUPPORTED`, and `READONLY_CONTAINER` (exit 20, 0 bytes written).
+- `src/tui/tests.rs` (`partition_editor_resizes_ext4_partition_with_confirmation`): opens a GPT `.img` containing Ext4 `F2`, navigates `p` -> `s`, stages a 64 MiB -> 32 MiB shrink (`↔ RESIZE`), confirms `w` with exact filename, verifies `.nfpart` backup, GPT partition length `32 MiB`, superblock size `32 MiB`, and 100% live-file SHA-256 match.
+
+Not exercised: real physical block devices (`/dev/*`), real OS system-disk rejection on live hardware, live mounted partition rejection on a mounted block device, or resizing Windows/macOS-created NTFS/HFS+ volumes using native `chkdsk`/`fsck_hfs`.

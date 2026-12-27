@@ -123,13 +123,20 @@ def measure(binary, image, expected, root, scenario, improved):
     out = root / "dump"
     before = sha(image)
     args = ["--source", image, "--catalog", root / "catalog"]
-    rows = json.loads(run(binary, "dump", *args, "--target", out, "--json"))["files"]
+    all_rows = json.loads(run(binary, "dump", *args, "--target", out, "--json"))["files"]
     assert before == sha(image)
     correct = verified = estimated = wrong_guess = fallback = 0
     hits = {}
-    for row in rows:
+    rows = []
+    for row in all_rows:
         digest = sha(out / row["output"])
         assert digest == row["content_sha256"]
+        if row["kind"] == "LIVE":
+            assert row["engine"] == "live" and row["status"] in ("LIVE", "PARTIAL")
+            assert row["ok"] == (row["status"] == "LIVE")
+            assert row["name_status"] == "verified"
+            continue
+        rows.append(row)
         if row["ok"]:
             assert expected.get(row["path"]) == digest, row
             if improved:
@@ -276,7 +283,7 @@ def reused_and_colliding(binary):
                 "--json",
             )
         )["files"]
-        hits = {sha(out / r["output"]): r for r in rows}
+        hits = {sha(out / r["output"]): r for r in rows if r["kind"] != "LIVE"}
         assert hits[reused]["name_status"] == "fallback", hits[reused]
         assert {h["name"] for h in hits[reused]["name_hypotheses"]} >= {
             "item001.py",

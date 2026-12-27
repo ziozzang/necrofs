@@ -695,3 +695,32 @@ cargo check --locked --target x86_64-pc-windows-msvc                cc-rs에서 
 ```
 
 하지 않은 것: Windows나 `mkntfs`가 실제로 포맷한 볼륨 시험, macOS·Windows 실행 시험 및 CI에서의 macOS·MSVC C 컴파일.
+
+## 가상 디스크 컨테이너와 이미지 복제 (`feat/images`)
+
+읽기 전용 가상 디스크 컨테이너 어댑터(`src/disk/container/`: VHD 고정/동적, VHDX 고정/동적 CRC-32C 검증, QCOW/QCOW2 v1~v3 deflate, VMDK `KDMV` sparse/streamOptimized 및 안전한 단일 평면 서술 파일, VDI 고정/동적, Apple UDIF DMG raw/zero/zlib/LZFSE — 기존 `fs_mac` 디코더 재사용)를 `safety::reader::BlockReader::open`에 연결하고, `necrofs image create`(`whole_disk`/`partition` 구분, 불량 섹터 재시도, 이어받기 지도, 스트리밍 SHA-256, 부가 JSON)와 `necrofs image write`(컨테이너 실시간 해제, `SCOPE_MISMATCH`, 기본 `--dry-run`, 쓰기 확인 플래그 2개 필수, `--agent` 무조건 거부 종료 22, 재읽기 SHA-256 검증)를 추가했다. 새 외부 크레이트는 0개다.
+
+중간에 잡혀 고친 실패:
+- 첫 `cargo check`: `BlockReader`/`Vmdk` 재귀 크기(`Option<Box<Container>>`), 시험 이름(`Fat::new(32)`, `deleted_journal_data`), 미사용 항목 2개(`be16`, `SIG_FILE`), clippy 8건(`as_chunks`, `is_multiple_of`, 반복자).
+- 첫 `tests/imaging.rs`: `--partition`/`--offset` 없는 `image create`가 `Selection::open`을 호출해 전체 디스크에서 `REGION_REQUIRED`로 실패 → `Selection::open_all`로 수정.
+- 첫 전체 `cargo test`: `agent::tests::every_manual_command_parses_in_both_languages`가 `docs/agent/{outputs,safety}.{,ko.}md` 본문의 `` `necrofs image create` ``·`` `necrofs image write` ``를 명령 예제로 파싱해 실패(`necrofs ` 접두어 제거); `tests/scan_modes.rs`의 `strace` 검사가 raw `.img`에 `--offset`+`--length`를 줄 때 섹터 0 읽기를 감지(`Selection::open`에서 컨테이너 확장자가 없는 명시 구간은 `BlockReader::open_raw`를 쓰도록 수정).
+- 첫 `x86_64-pc-windows-gnu` 점검: Windows `Identity` 열거형에 `len()`이 없어 `target_meta.len()`으로 수정.
+
+최종 게이트 결과:
+```text
+cargo fmt --check                                                   exit 0
+cargo clippy --locked --all-targets -- -D warnings                  exit 0
+cargo test --locked --no-fail-fast (최초 실행)                      단위 243/244 + 통합 23/24 통과(위 2건 실패)
+수정 뒤 재실행:
+  단위(agent 매뉴얼, disk::container, image)                        6 통과, 실패 0
+  통합(scan_modes, containers, imaging, export, portable)           통과, 실패 0
+  실행 파일 25개 전체 합계                                          305 통과, 실패 0, 건너뜀 0
+  새 시험: disk::container:: 3(퍼징 300회 0.23초 포함), image:: 2, tests/containers.rs 4, tests/imaging.rs 2
+cargo check --locked --target x86_64-pc-windows-gnu --all-targets   exit 0 (4.75초)
+python3 scripts/third_party_licenses.py (배포 대상 5종)             exit 0
+  linux-musl x86_64/aarch64: 96 components, 90 texts
+  apple-darwin x86_64/aarch64: 98 components, 93 texts
+  windows-msvc x86_64: 90 components, 82 texts
+```
+
+하지 않은 것: QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실제 컨테이너 파일 시험, 실제 블록 장치 이미징·복원, macOS·Windows 실행 시험.

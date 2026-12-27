@@ -154,6 +154,10 @@ impl ReadOnlyInput for Input {
         }
     }
 
+    fn is_device(&self) -> bool {
+        self.device
+    }
+
     fn present(&self) -> bool {
         if !self.device {
             return true; // An image file always is.

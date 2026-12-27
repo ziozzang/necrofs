@@ -43,7 +43,7 @@ fn has(b: &[u8], at: usize, signature: &[u8]) -> bool {
 }
 
 /// Geometry and identity read from one superblock copy.
-pub(super) struct ExtSuper {
+pub(crate) struct ExtSuper {
     pub kind: FsKind,
     pub block_size: u64,
     pub blocks: u64,
@@ -58,12 +58,12 @@ pub(super) struct ExtSuper {
 
 impl ExtSuper {
     /// Bytes the filesystem covers, or `None` when the product overflows.
-    pub(super) fn bytes(&self) -> Option<u64> {
+    pub(crate) fn bytes(&self) -> Option<u64> {
         self.blocks.checked_mul(self.block_size)
     }
 
     /// Byte distance from the start of the filesystem to the superblock copy of `group`.
-    pub(super) fn copy_offset(&self, group: u64) -> Option<u64> {
+    pub(crate) fn copy_offset(&self, group: u64) -> Option<u64> {
         if group == 0 {
             return Some(ext::SUPER_OFFSET);
         }
@@ -75,7 +75,7 @@ impl ExtSuper {
 }
 
 /// Parse 1024 bytes as an Ext superblock. Strict enough that a stray 0xEF53 does not pass.
-pub(super) fn ext_super(b: &[u8]) -> Option<ExtSuper> {
+pub(crate) fn ext_super(b: &[u8]) -> Option<ExtSuper> {
     if ext::le16(b, ext::MAGIC).ok()? != 0xef53 {
         return None;
     }
@@ -155,7 +155,7 @@ pub(super) fn ext_super(b: &[u8]) -> Option<ExtSuper> {
 }
 
 /// Name the filesystem whose boot sector this is, when sector 0 is not a partition table.
-pub(super) fn boot_sector(first: &[u8]) -> Option<&'static str> {
+pub(crate) fn boot_sector(first: &[u8]) -> Option<&'static str> {
     if let Some((fat, _)) = crate::fs_fat::probe(first) {
         return Some(fat.name());
     }

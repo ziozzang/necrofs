@@ -34,7 +34,15 @@ def dump(binary, img, folder, disk=False):
         for r in rows:
             if not disk:
                 assert sha(out / r["output"]) == r["content_sha256"]
-            if r["engine"] != "journal":
+            if r["engine"] == "live":
+                assert r["kind"] == "LIVE"
+                assert r["free_block_ratio"] == 0.0
+                assert r["status"] in ("LIVE", "PARTIAL")
+                assert r["ok"] == (r["status"] == "LIVE")
+                assert r["output"].startswith(
+                    "files/" if r["ok"] else "files_partial/"
+                )
+            elif r["engine"] != "journal":
                 assert "LOW_CONFIDENCE" in r["flags"]
                 assert not r["ok"] and r["status"] != "VERIFIED" and not r["trusted"]
                 assert r["output"].startswith("files_partial/")
@@ -117,7 +125,9 @@ def main(binary, scenario):
         assert sha(img) == gold["source"]
         rows = dump(binary, img, temp / "original")
         if scenario == "S2":
-            (r,) = [r for r in rows if r["path"] == gold["path"]]
+            (r,) = [
+                r for r in rows if r["path"] == gold["path"] and r["kind"] != "LIVE"
+            ]
             assert not r["ok"] and r["status"] == "PARTIAL"
             assert r["damaged_ranges"] == gold["damaged_ranges"]
             print("S2: exact damaged byte intervals", r["damaged_ranges"], "ok=false")
@@ -136,11 +146,12 @@ def main(binary, scenario):
                 assert content[a:b] == bytes(b - a)
             print("S2: carved replacement bytes excluded and zero-filled")
         elif scenario == "S3":
-            assert rows and all(r["engine"] == "carve" for r in rows), (
+            non_live = [r for r in rows if r["kind"] != "LIVE"]
+            assert non_live and all(r["engine"] == "carve" for r in non_live), (
                 "missing free-space candidates"
             )
             code = json.loads((FIX / "F1/expected.json").read_text())["files"]
-            hashes = {r["content_sha256"]: r for r in rows}
+            hashes = {r["content_sha256"]: r for r in non_live}
             for f in code:
                 if f["size"] <= 3 * BS:
                     row = hashes[f["sha256"]]
@@ -148,14 +159,18 @@ def main(binary, scenario):
                     assert row["name"].endswith(Path(f["path"]).suffix)
                     if row["name"].endswith(".mat") and "userblock" not in f["path"]:
                         assert "signal" in row["variables"]
-            assert len([r for r in rows if r["ok"]]) == 0
-            disk_rows = dump(binary, img, temp / "image-export", disk=True)
+            assert len([r for r in non_live if r["ok"]]) == 0
+            disk_rows = [
+                r
+                for r in dump(binary, img, temp / "image-export", disk=True)
+                if r["kind"] != "LIVE"
+            ]
             assert {r["content_sha256"] for r in disk_rows} == set(hashes)
             before = sha(img)
             catalog = temp / "original/catalog"
             with sqlite3.connect(catalog) as db:
                 address, body = db.execute(
-                    "SELECT rowid,record_json FROM candidates LIMIT 1"
+                    "SELECT rowid,record_json FROM candidates WHERE engine = 'carve' LIMIT 1"
                 ).fetchone()
                 saved = json.loads(body)
                 saved.update(status="VERIFIED", trusted=True)
@@ -188,7 +203,9 @@ def main(binary, scenario):
                 "S3: 4/4 small code files match, binary formats match, zero journal rows or ok"
             )
         else:
-            (r,) = [r for r in rows if r["path"] == gold["path"]]
+            (r,) = [
+                r for r in rows if r["path"] == gold["path"] and r["kind"] != "LIVE"
+            ]
             assert r["content_sha256"] == gold["sha256"] and len(r["runs"]) >= 5
             # Prove the named file uses the journal even with the home leaf unreadable.
             img.chmod(0o600)
@@ -208,7 +225,11 @@ def main(binary, scenario):
             orphan = dump(binary, img, temp / "journal-leaf")
 
             def check_orphan(rows, evidence):
-                (r,) = [r for r in rows if r["content_sha256"] == gold["sha256"]]
+                (r,) = [
+                    r
+                    for r in rows
+                    if r["kind"] != "LIVE" and r["content_sha256"] == gold["sha256"]
+                ]
                 assert r["engine"] == "orphan" and r["confidence"] == "MAPPED_ORPHAN"
                 assert r["status"] == "UNVERIFIED" and not r["ok"]
                 assert evidence in r["flags"] and len(r["runs"]) >= 5

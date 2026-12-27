@@ -81,6 +81,54 @@ pub(crate) fn apply_fixups(
     Ok(())
 }
 
+/// Recompute and install the NTFS Update Sequence Array (USA) fixups after modifying a logical
+/// `FILE`, `INDX`, `RSTR`, or `RCRD` buffer that was previously unsealed by [`apply_fixups`].
+pub(crate) fn reseal_fixups(
+    buf: &mut [u8],
+    usa_offset_field: usize,
+    usa_count_field: usize,
+) -> std::result::Result<(), &'static str> {
+    let usa_off = usize::from(le16(buf, usa_offset_field).ok_or("FIXUP_MISMATCH")?);
+    let usa_count = usize::from(le16(buf, usa_count_field).ok_or("FIXUP_MISMATCH")?);
+    if usa_count < 2 || usa_off < 8 || usa_off % 2 != 0 {
+        return Err("FIXUP_MISMATCH");
+    }
+    let sectors = usa_count - 1;
+    let covered = sectors.checked_mul(FIXUP_STRIDE).ok_or("FIXUP_MISMATCH")?;
+    if covered > buf.len() || covered == 0 {
+        return Err("FIXUP_MISMATCH");
+    }
+    let usa_bytes = usa_count.checked_mul(2).ok_or("FIXUP_MISMATCH")?;
+    let usa_end = usa_off.checked_add(usa_bytes).ok_or("FIXUP_MISMATCH")?;
+    if usa_end > buf.len() || usa_end > FIXUP_STRIDE {
+        return Err("FIXUP_MISMATCH");
+    }
+    let prev = le16(buf, usa_off).ok_or("FIXUP_MISMATCH")?;
+    let next_usn = match prev.wrapping_add(1) {
+        0 => 1,
+        v => v,
+    };
+    let usn_bytes = next_usn.to_le_bytes();
+    if let Some(dst) = buf.get_mut(usa_off..usa_off + 2) {
+        dst.copy_from_slice(&usn_bytes);
+    }
+    for i in 0..sectors {
+        let tail = (i + 1) * FIXUP_STRIDE - 2;
+        let orig = [
+            *buf.get(tail).ok_or("FIXUP_MISMATCH")?,
+            *buf.get(tail + 1).ok_or("FIXUP_MISMATCH")?,
+        ];
+        let slot = usa_off + (i + 1) * 2;
+        if let Some(dst) = buf.get_mut(slot..slot + 2) {
+            dst.copy_from_slice(&orig);
+        }
+        if let Some(dst) = buf.get_mut(tail..tail + 2) {
+            dst.copy_from_slice(&usn_bytes);
+        }
+    }
+    Ok(())
+}
+
 /// Parsed `$STANDARD_INFORMATION` attribute (`0x10`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StandardInfo {

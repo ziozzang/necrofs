@@ -59,9 +59,14 @@ def main(binary):
         args = ["--source", image, "--catalog", tmp / "catalog"]
         run(binary, "scan", *args)
         out = tmp / "out"
-        rows = json.loads(run(binary, "dump", *args, "--target", out, "--json"))[
+        all_rows = json.loads(run(binary, "dump", *args, "--target", out, "--json"))[
             "files"
         ]
+        for r in all_rows:
+            if r["kind"] == "LIVE":
+                assert r["engine"] == "live" and r["status"] in ("LIVE", "PARTIAL")
+                assert r["ok"] == (r["status"] == "LIVE")
+        rows = [r for r in all_rows if r["kind"] != "LIVE"]
         assert before == sha(image) and all(not r["ok"] for r in rows)
         copies = [r for r in rows if (out / r["output"]).read_bytes() == payload]
         assert len(copies) == 2

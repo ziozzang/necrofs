@@ -103,11 +103,51 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Confirm target and scan", "대상 확인과 검사"),
     ("Connected disks", "연결된 디스크"),
     ("Continue", "계속"),
-    ("Deleted", "지워진 때"),
+    ("Files:", "파일:"),
+    ("LIVE", "생존"),
+    ("DEL", "삭제"),
+    ("PREV", "이전"),
+    ("live", "생존"),
+    ("del", "삭제"),
+    ("prev", "이전"),
+    ("ok", "정상"),
+    ("live filesystem", "현재 파일시스템"),
+    (
+        "live: intact file currently present on the disk",
+        "정상: 디스크에 현재 온전히 있는 파일 (삭제 안 됨)",
+    ),
+    ("live file (not deleted)", "살아있는 파일 (삭제 안 됨)"),
+    ("deleted file (recovery)", "삭제된 파일 (복구 대상)"),
+    (
+        "earlier version of existing file",
+        "살아있는 파일의 이전 판",
+    ),
+    (
+        "This file currently exists on the filesystem (not deleted).",
+        "현재 파일시스템에 살아있는 파일입니다 (삭제 안 됨).",
+    ),
+    ("Targeted scan", "지정 파일 검사"),
+    ("Targeted scan finished", "지정 파일 검사 끝"),
+    ("Find specific file (fast)", "지정 파일 빠르게 찾기"),
+    (
+        "Enter a path, filename, or glob (like *.docx). Skips full-source hashing and free-space carving.",
+        "경로·파일 이름·무늬(*.docx 등)를 입력합니다. 원본 전체 해시와 빈 공간 찾기를 건너뜁니다.",
+    ),
+    (
+        "Type a path, filename, or glob pattern (comma-separated for multiple). Example: /work/report.pdf or *.docx",
+        "경로·파일 이름·무늬를 적으세요(여럿은 쉼표로 구분). 예: /work/report.pdf 또는 *.docx",
+    ),
+    ("Pattern", "이름·무늬"),
+    (
+        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
+        "맞는 생존·삭제 파일을 찾지 못했습니다. 이름 없는 빈 공간 데이터는 전체 검사가 필요합니다.",
+    ),
+    (
+        "Intact live and verified files go under files/. Everything else goes under files_partial/.",
+        "온전한 생존 파일과 검증됨은 files/ 아래에, 나머지는 files_partial/ 아래에 따로 씁니다.",
+    ),
     ("Deleted before", "지운 때 전까지"),
-    ("Deleted files", "지워진 파일"),
     ("Deleted from", "지운 때부터"),
-    ("Deleted:", "지워진 파일:"),
     ("Deletion time", "지워진 때"),
     ("Deletion time unknown", "삭제 시각 모름"),
     ("Destination", "복구할 곳"),
@@ -590,10 +630,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Unreadable ranges", "못 읽은 구간"),
     (
-        "Verified files go under files/. Everything else goes under files_partial/.",
-        "검증됨은 files/ 아래에, 나머지는 files_partial/ 아래에 따로 씁니다.",
-    ),
-    (
         "Verified means consistent with the disk's records. Compare with any hashes kept from before the deletion. The source was the same before and after.",
         "검증됨은 디스크의 기록과 맞는다는 뜻입니다. 삭제 전에 적어 둔 해시가 있으면 함께 대조하세요. 원본은 복구 전후에 같았습니다.",
     ),
@@ -683,7 +719,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("tx", "거래"),
     ("unknown", "모름"),
     ("unknown model", "모델 모름"),
-    ("unver", "미확인"),
+    ("unver", "미검증"),
     ("unverified", "미확인"),
     (
         "unverified: not enough evidence for the original content",
@@ -702,7 +738,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "write a date like 2026-01-31.",
         "날짜를 2026-01-31 처럼 적으세요.",
     ),
-    ("zeros", "0뿐"),
+    ("zeros", "0채움"),
     ("zeros only", "0뿐"),
     (
         "zeros: every byte reads as zero, possibly trimmed",
@@ -781,6 +817,220 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "■ 기록이 없어 0으로 채운 구간",
     ),
     ("■ Related warnings", "■ 관련 경고"),
+    (
+        "Open a disk or image first.",
+        "먼저 디스크나 이미지를 여세요.",
+    ),
+    (
+        "Cannot open partition editor",
+        "파티션 편집기를 열 수 없습니다",
+    ),
+    ("Partition editor", "파티션 편집"),
+    ("pending", "대기"),
+    ("No.", "번호"),
+    ("Diff", "변경"),
+    ("Start LBA", "시작 LBA"),
+    ("Type", "종류"),
+    ("free space", "빈 공간"),
+    ("primary", "주"),
+    ("backup", "백업"),
+    ("No partition table", "파티션 표 없음"),
+    (
+        "Staged changes stay in memory until w. Writes go to disk only (kernel not notified).",
+        "변경 사항은 w를 누르기 전까지 메모리에만 대기합니다. 쓰기는 디스크에만 기록됩니다(커널 미통지).",
+    ),
+    (
+        "u undo · U discard · w write · Esc close",
+        "u 취소 · U 모두 버림 · w 쓰기 · Esc 닫기",
+    ),
+    ("Init", "초기화"),
+    ("Add", "추가"),
+    ("Del", "삭제"),
+    ("Edit", "수정"),
+    ("Grow", "확장"),
+    ("Undo", "되돌리기"),
+    ("Write", "쓰기"),
+    ("+ ADD", "+ 추가"),
+    ("- DEL", "- 삭제"),
+    ("~ EDIT", "~ 수정"),
+    ("^ GROW", "^ 확장"),
+    ("! INIT GPT", "! 초기화 GPT"),
+    ("! INIT MBR", "! 초기화 MBR"),
+    ("↺ REPAIR", "↺ 복구"),
+    ("+ RECOVER", "+ 되살림"),
+    ("Linux filesystem", "리눅스 파일시스템"),
+    ("EFI System Partition", "EFI 시스템 파티션"),
+    ("Windows (NTFS / FAT / exFAT)", "윈도 (NTFS / FAT / exFAT)"),
+    ("Apple APFS", "Apple APFS"),
+    ("Apple HFS+", "Apple HFS+"),
+    ("Linux swap", "리눅스 스왑"),
+    (
+        "Undid last staged change.",
+        "마지막 대기 변경을 되돌렸습니다.",
+    ),
+    ("Nothing to undo.", "되돌릴 변경이 없습니다."),
+    (
+        "Discarded all staged changes.",
+        "대기 중인 변경을 모두 버렸습니다.",
+    ),
+    (
+        "Discard staged partition changes?",
+        "대기 중인 파티션 변경을 버릴까요?",
+    ),
+    (
+        "Nothing has been written to disk yet.",
+        "아직 디스크에 아무것도 쓰지 않았습니다.",
+    ),
+    ("Discard", "버리기"),
+    ("Unsaved changes", "저장되지 않은 변경"),
+    ("Initialize disk", "디스크 초기화"),
+    (
+        "All existing partition entries will be cleared (staged until write).",
+        "기존 파티션 항목이 모두 지워집니다(쓰기 전까지 대기 상태).",
+    ),
+    (
+        "Recommended UEFI table with primary and backup copies.",
+        "권장되는 UEFI 형식(주 테이블과 백업 테이블 보관).",
+    ),
+    (
+        "Legacy PC table (4 primary slots, clears stale GPT headers).",
+        "구형 PC 형식(주 파티션 4개, 남은 GPT 헤더 정리).",
+    ),
+    ("Stage init", "초기화 예약"),
+    (
+        "No partition table yet. Press i to initialize GPT or MBR.",
+        "파티션 표가 없습니다. i를 눌러 GPT 또는 MBR로 초기화하세요.",
+    ),
+    ("No free space available.", "남은 빈 공간이 없습니다."),
+    ("Start (bytes or lba:N)", "시작(바이트 또는 lba:N)"),
+    ("Size (bytes or max)", "크기(바이트 또는 max)"),
+    ("GPT name", "GPT 이름"),
+    ("Flags", "플래그"),
+    ("Bootable / active", "부팅 가능 / 활성"),
+    ("Stage add", "추가 예약"),
+    ("Add partition", "파티션 추가"),
+    (
+        "Select an active partition row to delete.",
+        "삭제할 활성 파티션 줄을 고르세요.",
+    ),
+    ("Staged delete for partition", "파티션 삭제 예약됨"),
+    ("Cannot delete partition", "파티션을 삭제할 수 없습니다"),
+    (
+        "Select an active partition row to edit.",
+        "수정할 활성 파티션 줄을 고르세요.",
+    ),
+    ("Stage edit", "수정 예약"),
+    ("Edit partition", "파티션 수정"),
+    (
+        "Select an active partition row to grow.",
+        "확장할 활성 파티션 줄을 고르세요.",
+    ),
+    ("Cannot grow partition", "파티션을 확장할 수 없습니다"),
+    (
+        "No contiguous trailing free space after this partition.",
+        "이 파티션 뒤에 이어진 빈 공간이 없습니다.",
+    ),
+    ("Current size", "현재 크기"),
+    (
+        "Filesystem resize (e.g. resize2fs, ntfsresize) is a separate OS step.",
+        "파일시스템 크기 확장(예: resize2fs, ntfsresize)은 OS에서 따로 실행해야 합니다.",
+    ),
+    ("New size (bytes or max)", "새 크기(바이트 또는 max)"),
+    ("Stage grow", "확장 예약"),
+    ("Grow partition", "파티션 확장"),
+    (
+        "Repair damaged GPT header/table",
+        "손상된 GPT 헤더·테이블 복구",
+    ),
+    (
+        "Rebuilds the damaged copy from the valid GPT copy.",
+        "정상인 GPT 사본으로 손상된 사본을 다시 만듭니다.",
+    ),
+    (
+        "Recover filesystems from free space",
+        "빈 공간에서 파일시스템 되살리기",
+    ),
+    (
+        "No recoverable filesystems found in unallocated space.",
+        "빈 공간에서 복구할 수 있는 파일시스템을 찾지 못했습니다.",
+    ),
+    ("Stage recovery", "복구 예약"),
+    ("Repair / Recover table", "테이블 복구 / 되살리기"),
+    (
+        "No staged changes to write.",
+        "기록할 대기 변경이 없습니다.",
+    ),
+    ("Write refused", "쓰기 거부됨"),
+    (
+        "Confirm partition table write (disk only; kernel not notified)",
+        "파티션 테이블 쓰기 확인 (디스크에만 기록, 커널 미통지)",
+    ),
+    ("Auto backup", "자동 백업"),
+    (
+        "Type exact target name to confirm",
+        "확인하려면 대상 이름을 정확히 입력",
+    ),
+    ("Confirm", "확인 입력"),
+    ("Write to disk", "디스크에 쓰기"),
+    ("Apply & Write", "적용 및 쓰기"),
+    (
+        "Staged fresh GPT initialization.",
+        "새 GPT 초기화를 예약했습니다.",
+    ),
+    (
+        "Staged fresh MBR initialization.",
+        "새 MBR 초기화를 예약했습니다.",
+    ),
+    ("Cannot initialize disk", "디스크를 초기화할 수 없습니다"),
+    ("Staged new partition", "새 파티션 추가 예약됨"),
+    ("Cannot add partition", "파티션을 추가할 수 없습니다"),
+    ("Invalid input", "잘못된 입력"),
+    ("Staged edit for partition", "파티션 수정 예약됨"),
+    ("Cannot edit partition", "파티션을 수정할 수 없습니다"),
+    ("Staged grow for partition", "파티션 확장 예약됨"),
+    ("Staged GPT repair.", "GPT 복구를 예약했습니다."),
+    ("Cannot repair GPT", "GPT를 복구할 수 없습니다"),
+    ("Staged recovered partitions:", "복구할 파티션 예약됨:"),
+    ("No partitions recovered", "복구할 파티션 없음"),
+    (
+        "Confirmation did not match",
+        "확인 문구가 일치하지 않습니다",
+    ),
+    (
+        "No bytes were written. Exact text required",
+        "아무것도 기록하지 않았습니다. 정확한 문구 필요",
+    ),
+    (
+        "Partition table written successfully.",
+        "파티션 테이블을 디스크에 기록했습니다.",
+    ),
+    ("Bytes written", "기록한 바이트"),
+    ("Backup saved", "저장된 백업"),
+    (
+        "Partition table written to disk only. The OS kernel was not notified; re-plug the disk or run your OS partition reload tool (e.g. partprobe) if you want the OS to see the new layout.",
+        "파티션 테이블을 디스크에만 기록했습니다. OS 커널에는 즉시 반영하지 않았으므로, 운영체제가 새 파티션을 인식하게 하려면 디스크를 다시 연결하거나 OS 도구(예: partprobe)를 실행하세요.",
+    ),
+    ("Write complete", "쓰기 완료"),
+    ("Write failed", "쓰기 실패"),
+    ("↔ RESIZE", "↔ 크기변경"),
+    (
+        "Select an active partition row to resize.",
+        "크기를 바꿀 활성 파티션 행을 선택하세요.",
+    ),
+    ("Cannot resize partition", "파티션 크기를 바꿀 수 없습니다"),
+    ("Filesystem", "파일시스템"),
+    (
+        "Shrinking relocates tail data first; growing expands the table first.",
+        "축소는 뒤쪽 데이터를 먼저 옮기고, 확장은 파티션 표를 먼저 늘립니다.",
+    ),
+    (
+        "Target size (MiB/GiB/bytes/min/max)",
+        "목표 크기 (MiB/GiB/바이트/min/max)",
+    ),
+    ("Stage resize", "크기 변경 예약"),
+    ("Resize partition", "파티션 크기 변경"),
+    ("Staged resize for partition", "파티션 크기 변경 예약됨"),
+    ("Resize", "크기변경"),
 ];
 
 const HELP: &str = "\
@@ -802,14 +1052,16 @@ const HELP: &str = "\
   Tab 칸 옮기기      Enter 들어가기    Backspace 위 폴더
   스페이스·Insert 표시   + - 무늬로 표시·지우기   * 뒤집기
   n N 다음·이전 찾기     r 폴더와 디스크 다시 읽기
+  p 파티션 편집 (대상 화면, 디스크에만 기록)
 
 F키가 안 되면 Esc를 누른 뒤 숫자를 누르세요. Esc 5 = F5, Esc 0 = F10
 
 상태
+  정상    디스크에 현재 온전히 있는 파일 (삭제 안 됨)
   검증됨  삭제 기록, 디스크 블록, 파일 형식 검사를 모두 통과
   일부    다른 파일이 덮었거나 찾지 못한 구간이 있음
-  미확인  원래 내용이라고 확인할 근거가 모자람
-  0뿐     내용이 모두 0으로 읽힘. SSD가 지웠을 수 있음
+  미검증  원래 내용이라고 확인할 근거가 모자람
+  0채움   내용이 모두 0으로 읽힘. SSD가 지웠을 수 있음
 
 검증됨도 삭제 전 해시와 대조한 것은 아닙니다. 해시가 있으면 비교하세요.
 

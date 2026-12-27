@@ -36,9 +36,10 @@ def main(binary):
         result, counts = agent(binary, *quick)
         assert result["estimate"] is True and result["scan_kind"] == "quick"
         assert result["skipped"] == ["source_hash", "orphan_map", "free_block_sweep"]
-        assert result["not_examined"] == result["skipped"] and result["examined"] == ["journal"]
+        assert result["not_examined"] == result["skipped"] and result["examined"] == ["live_metadata", "journal"]
         # This fixture was unmounted cleanly, so there is nothing to replay.
         assert result["metadata_view"] == "clean" and result["replayed_blocks"] == 0
+        assert result["live_files"]["count"] == 0
         assert result["deleted_files"]["count"] == len(gold["files"])
         assert result["previous_versions"]["count"] == 0
         assert result["conclusion"] == "DELETED_FILES_IN_JOURNAL"

@@ -108,6 +108,16 @@ impl Container {
     /// Open an APFS container read-only, inspect all checkpoints, volumes, snapshots, and run a
     /// bounded orphan leaf scan on unallocated blocks.
     pub(crate) fn open(media: &mut impl Media, progress: &Progress) -> Result<Self> {
+        Self::open_with_options(media, progress, true)
+    }
+
+    /// Open an APFS container, optionally skipping the orphan B-tree leaf node sweep (used by
+    /// targeted `--only` scans).
+    pub(crate) fn open_with_options(
+        media: &mut impl Media,
+        progress: &Progress,
+        scan_orphans: bool,
+    ) -> Result<Self> {
         let warnings = Vec::new();
         let checkpoints = load_checkpoints(media)?;
         let latest = checkpoints
@@ -280,9 +290,32 @@ impl Container {
         }
 
         // Tier 3: Bounded orphan scan of unallocated container blocks for leftover FS-tree leaf nodes.
-        let mut orphan_phase = progress.phase("apfs_orphans", "Scanning leftover APFS nodes", 1)?;
-        c.collect_orphan_candidates(media, &live_file_ids, &mut seen_candidate_keys)?;
-        orphan_phase.set(1)?;
+        if scan_orphans {
+            let mut orphan_phase =
+                progress.phase("apfs_orphans", "Scanning leftover APFS nodes", 1)?;
+            c.collect_orphan_candidates(media, &live_file_ids, &mut seen_candidate_keys)?;
+            orphan_phase.set(1)?;
+        }
+
+        // Build live file plans across readable volumes so live and deleted files share one flow.
+        let live_entries = c.live_entries.clone();
+        for (vol_name, inode, path, tree, _) in &live_entries {
+            if let Some(plan) = c.build_plan(
+                media,
+                vol_name,
+                inode,
+                path,
+                tree,
+                0,
+                Engine::Live,
+                "LIVE",
+                None,
+                false,
+                false,
+            ) {
+                c.plans.push(plan);
+            }
+        }
 
         Ok(c)
     }
@@ -554,6 +587,12 @@ impl Container {
         let mut flags = Vec::new();
         let mut details = Vec::new();
         match engine {
+            Engine::Live => {
+                details.push(format!(
+                    "APFS live file in volume '{vol_name}' (inode {})",
+                    inode.id
+                ));
+            }
             Engine::Snapshot => {
                 details.push(format!(
                     "APFS snapshot '{}' (xid {source_xid}) in volume '{vol_name}'",
@@ -684,20 +723,28 @@ impl Container {
         })
     }
 
-    /// Build all candidate rows by streaming each recovered file once to hash and check reuse.
-    pub(crate) fn candidates(
+    /// Build candidate rows matching `only` (all rows when `only` is empty), avoiding reads of
+    /// non-matching files.
+    pub(crate) fn candidates_filtered(
         &self,
         media: &mut impl Media,
         progress: &Progress,
+        only: &[String],
     ) -> Result<Vec<Candidate>> {
+        let plans: Vec<&Plan> = self
+            .plans
+            .iter()
+            .filter(|p| crate::match_path::only_matches(only, &p.path, false))
+            .collect();
         let mut phase = progress.phase(
             "apfs_candidates",
             "Checking APFS candidates",
-            self.plans.len() as u64,
+            plans.len() as u64,
         )?;
-        progress.found(self.plans.len());
-        let mut rows = Vec::with_capacity(self.plans.len());
-        for p in &self.plans {
+        progress.found(plans.len());
+        let mut rows = Vec::with_capacity(plans.len());
+        for p in plans {
+            let is_live = p.engine == Engine::Live;
             let event = Event {
                 attributes: None,
                 ino: u32::try_from(p.file_id).ok(),
@@ -706,23 +753,33 @@ impl Container {
                 mtime: p.mtime,
                 uid: Some(p.uid),
                 deleted_at: None,
-                deleted_seq: u32::try_from(p.source_xid & 0xFFFF_FFFF).ok(),
+                deleted_seq: (!is_live)
+                    .then(|| u32::try_from(p.source_xid & 0xFFFF_FFFF).ok())
+                    .flatten(),
                 commit_time: None,
                 name: p.name.clone(),
                 path: p.path.clone(),
                 name_evidence: vec![p.path.clone()],
                 runs: p.runs.clone(),
-                kind: if p.is_prev_version {
+                kind: if is_live {
+                    "LIVE"
+                } else if p.is_prev_version {
                     "PREV_VERSION"
                 } else {
                     "DELETED"
                 }
                 .into(),
-                status: "UNVERIFIED".into(),
-                trusted: matches!(p.engine, Engine::Snapshot | Engine::Checkpoint),
+                status: if is_live { "LIVE" } else { "UNVERIFIED" }.into(),
+                trusted: matches!(
+                    p.engine,
+                    Engine::Live | Engine::Snapshot | Engine::Checkpoint
+                ),
                 evidence: Evidence {
                     engine: p.engine,
-                    name_status: if matches!(p.engine, Engine::Snapshot | Engine::Checkpoint) {
+                    name_status: if matches!(
+                        p.engine,
+                        Engine::Live | Engine::Snapshot | Engine::Checkpoint
+                    ) {
                         NameStatus::Verified
                     } else {
                         NameStatus::Estimated
@@ -756,7 +813,10 @@ impl Container {
         out: &mut dyn Write,
     ) -> Result<Candidate> {
         if let Some(plan) = self.plans.iter().find(|p| {
-            p.path == event.path && p.size == event.size && p.engine == event.evidence.engine
+            p.path == event.path
+                && p.size == event.size
+                && p.engine == event.evidence.engine
+                && (event.ino.is_none() || u32::try_from(p.file_id).ok() == event.ino)
         }) {
             return self.stream_plan(media, plan, event, out);
         }
@@ -771,6 +831,7 @@ impl Container {
         mut event: Event,
         out: &mut dyn Write,
     ) -> Result<Candidate> {
+        let is_live = event.is_live();
         if let Some((ref xattr, ref rsrc)) = plan.decmpfs_data {
             match decmpfs::decompress(xattr, rsrc.as_deref()) {
                 Ok(bytes) => {
@@ -778,7 +839,9 @@ impl Container {
                     let mut hash = Sha256::new();
                     hash.update(&bytes);
                     out.write_all(&bytes)?;
-                    event.status = if media.impaired() {
+                    event.status = if is_live {
+                        if media.impaired() { "PARTIAL" } else { "LIVE" }
+                    } else if media.impaired() {
                         "UNVERIFIED"
                     } else if !nonzero && !bytes.is_empty() {
                         "TRIMMED_SUSPECT"
@@ -790,7 +853,7 @@ impl Container {
                     .into();
                     return Ok(Candidate {
                         event,
-                        free_block_ratio: 1.0,
+                        free_block_ratio: if is_live { 0.0 } else { 1.0 },
                         damaged_ranges: Vec::new(),
                         content_sha256: format!("{:x}", hash.finalize()),
                     });
@@ -802,7 +865,7 @@ impl Container {
                         .details
                         .push(format!("decmpfs decompression failed: {e}"));
                     let size = event.size;
-                    event.status = "UNVERIFIED".into();
+                    event.status = if is_live { "PARTIAL" } else { "UNVERIFIED" }.into();
                     return Ok(Candidate {
                         event,
                         free_block_ratio: 0.0,
@@ -911,7 +974,19 @@ impl Container {
             event.evidence.reused_by = reused_by;
         }
 
-        event.status = if !damage.is_empty() {
+        let is_live = event.is_live();
+        let past_end = event
+            .evidence
+            .flags
+            .iter()
+            .any(|f| f == "RUN_PAST_VOLUME_END");
+        event.status = if is_live {
+            if !damage.is_empty() || media.impaired() || past_end {
+                "PARTIAL"
+            } else {
+                "LIVE"
+            }
+        } else if !damage.is_empty() {
             "PARTIAL"
         } else if media.impaired() {
             "UNVERIFIED"
@@ -927,7 +1002,7 @@ impl Container {
 
         Ok(Candidate {
             event,
-            free_block_ratio: if mapped_blocks == 0 {
+            free_block_ratio: if is_live || mapped_blocks == 0 {
                 0.0
             } else {
                 free_blocks as f64 / mapped_blocks as f64
@@ -1030,7 +1105,7 @@ impl Container {
             "volumes": self.volumes,
             "encrypted": self.all_encrypted,
             "journal": false,
-            "deleted_candidates": self.plans.len(),
+            "deleted_candidates": self.plans.iter().filter(|p| p.engine != Engine::Live).count(),
             "orphan_scan_limited": self.orphan_scan_limited,
         })
     }

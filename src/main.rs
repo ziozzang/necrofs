@@ -8,15 +8,20 @@ mod fs_ext;
 mod fs_fat;
 mod fs_mac;
 mod fs_ntfs;
+mod image;
 // The command-line entry for every operating system. It keeps its first name because
 // several branches of work touch it at once.
 mod linux_app;
+mod match_path;
+mod part;
+mod part_resize;
 mod progress;
 mod recover;
 mod safety;
 mod schema;
 mod tui;
 mod update;
+mod wipe;
 pub(crate) use linux_app::json;
 
 fn main() -> std::process::ExitCode {

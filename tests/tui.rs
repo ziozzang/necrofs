@@ -296,7 +296,7 @@ fn a_file_is_recovered_from_a_partition_of_a_whole_disk_image() {
         "a quick scan writes nothing"
     );
     t.send("\r");
-    t.see(&["빠른 검사(어림)", "지워진 파일: /study", "복구할 곳"]);
+    t.see(&["빠른 검사(어림)", "파일: /study", "복구할 곳"]);
 
     // Mark in the quick result, then move on to the full scan from the recovery key.
     t.see(&["analyze.py", "signal.m"]);
@@ -346,7 +346,11 @@ fn a_file_is_recovered_from_a_partition_of_a_whole_disk_image() {
     t.see(&["복구할 곳", "/study/analyze.py"]);
 
     t.send(F[5]);
-    t.see(&["파일 2 · 12,480 바이트", "쓸 수 있음", "recovered"]);
+    t.see(&[
+        "파일 2 (생존 0, 지워짐 2) · 12,480 바이트",
+        "쓸 수 있음",
+        "recovered",
+    ]);
     t.shot("09-recover");
     t.send("\r");
     // The path of the manifest wraps where the temporary folder's name is long. The file
@@ -442,7 +446,7 @@ fn english_is_the_default_and_results_do_not_depend_on_the_language() {
         );
         step("\r", "Quick scan finished", "빠른 검사 끝", "03-quick-done");
         step("\t\r", "Full scan finished", "전체 검사 끝", "04-full-done");
-        step("\r", "Deleted: /study", "지워진 파일: /study", "");
+        step("\r", "Files: /study", "파일: /study", "");
         step("+", "Mark by pattern", "이름 무늬로 표시", "");
         step("\x15*.py\r", "marked 1", "표시 1", "05-files");
         step(

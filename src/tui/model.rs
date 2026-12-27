@@ -15,8 +15,15 @@ use std::{
     sync::Arc,
 };
 
-pub(super) const STATES: [&str; 4] = ["VERIFIED", "PARTIAL", "UNVERIFIED", "TRIMMED_SUSPECT"];
-pub(super) const ENGINES: [Engine; 8] = [
+pub(super) const KINDS: [&str; 3] = ["LIVE", "DELETED", "PREV_VERSION"];
+pub(super) const STATES: [&str; 5] = [
+    "LIVE",
+    "VERIFIED",
+    "PARTIAL",
+    "UNVERIFIED",
+    "TRIMMED_SUSPECT",
+];
+pub(super) const ENGINES: [Engine; 9] = [
     Engine::Journal,
     Engine::Orphan,
     Engine::Carve,
@@ -25,6 +32,7 @@ pub(super) const ENGINES: [Engine; 8] = [
     Engine::Snapshot,
     Engine::Checkpoint,
     Engine::Mft,
+    Engine::Live,
 ];
 
 /// One committed or damaged journal transaction, without its block contents.
@@ -120,14 +128,18 @@ pub(super) struct Folder {
 }
 
 /// A quick look has no source digest and no catalog, so it cannot start a recovery.
+/// A targeted scan skips whole-disk hashing and carving, and extracts matching files directly.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Depth {
     Quick,
     Full,
+    Targeted,
 }
 
 pub(super) struct Findings {
     pub depth: Depth,
+    /// Patterns used when `depth == Depth::Targeted`.
+    pub only: Vec<String>,
     /// Shared with background jobs that read or export these files.
     pub rows: Arc<Vec<Candidate>>,
     pub warnings: Vec<String>,
@@ -226,6 +238,7 @@ impl Findings {
         let time_rank = ranks(&order);
         let mut found = Self {
             depth,
+            only: Vec::new(),
             resumed: false,
             limits: Vec::new(),
             warnings,
@@ -304,8 +317,9 @@ pub(super) struct Filter {
     pub before: Option<i64>,
     pub uid: Option<u32>,
     pub name: String,
-    pub states: [bool; 4],
-    pub engines: [bool; 8],
+    pub kinds: [bool; 3],
+    pub states: [bool; 5],
+    pub engines: [bool; 9],
 }
 
 impl Default for Filter {
@@ -315,8 +329,9 @@ impl Default for Filter {
             before: None,
             uid: None,
             name: String::new(),
-            states: [true; 4],
-            engines: [true; 8],
+            kinds: [true; 3],
+            states: [true; 5],
+            engines: [true; 9],
         }
     }
 }
@@ -325,9 +340,13 @@ impl Filter {
     pub(super) fn active(&self) -> bool {
         *self != Self::default()
     }
-    /// Time and owner use the engine's own predicate. Several states or engines may be accepted.
+    /// Time and owner use the engine's own predicate. Several kinds, states or engines may be accepted.
     fn accepts(&self, engine: &Scan, c: &Candidate, name: &str) -> bool {
         catalog::selected(engine, c)
+            && KINDS
+                .iter()
+                .zip(self.kinds)
+                .any(|(k, on)| on && *k == c.event.kind)
             && STATES
                 .iter()
                 .zip(self.states)
@@ -505,7 +524,7 @@ impl Listing {
 
     pub(super) fn arrange_times(&mut self, found: &Findings) {
         let mut order: Vec<usize> = (0..found.rows.len())
-            .filter(|&i| self.accepted[i])
+            .filter(|&i| self.accepted[i] && !found.rows[i].event.is_live())
             .collect();
         order.sort_by_key(|&i| found.time_rank[i]);
         let moment = |i: usize| {
@@ -647,17 +666,26 @@ pub(super) fn bytes_in(ranges: &[[u64; 2]]) -> u64 {
 /// Count results by what the engine confirmed in the manifest, not by what was requested.
 #[derive(Default, Debug, PartialEq, Eq, Clone)]
 pub(super) struct Tally {
+    pub live: usize,
     pub verified: usize,
     pub partial: usize,
     pub unverified: usize,
     pub zeros: usize,
+    pub deleted_kind: usize,
+    pub prev_kind: usize,
 }
 
 impl Tally {
     pub(super) fn of_manifest(manifest: &serde_json::Value) -> Self {
         let mut t = Self::default();
         for row in manifest["files"].as_array().into_iter().flatten() {
+            match row["kind"].as_str() {
+                Some("LIVE") => {}
+                Some("PREV_VERSION") => t.prev_kind += 1,
+                _ => t.deleted_kind += 1,
+            }
             match row["status"].as_str() {
+                Some("LIVE") if row["ok"] == true => t.live += 1,
                 Some("VERIFIED") if row["ok"] == true => t.verified += 1,
                 Some("PARTIAL") => t.partial += 1,
                 Some("TRIMMED_SUSPECT") => t.zeros += 1,
@@ -669,7 +697,13 @@ impl Tally {
     pub(super) fn of_rows<'a>(rows: impl Iterator<Item = &'a Candidate>) -> Self {
         let mut t = Self::default();
         for c in rows {
+            match c.event.kind.as_str() {
+                "LIVE" => {}
+                "PREV_VERSION" => t.prev_kind += 1,
+                _ => t.deleted_kind += 1,
+            }
             match c.event.status.as_str() {
+                "LIVE" => t.live += 1,
                 "VERIFIED" => t.verified += 1,
                 "PARTIAL" => t.partial += 1,
                 "TRIMMED_SUSPECT" => t.zeros += 1,
@@ -679,11 +713,39 @@ impl Tally {
         t
     }
     pub(super) fn total(&self) -> usize {
-        self.verified + self.partial + self.unverified + self.zeros
+        self.live + self.verified + self.partial + self.unverified + self.zeros
+    }
+    pub(super) fn intact(&self) -> usize {
+        self.live + self.verified
+    }
+    /// Live vs deleted breakdown for status bar, scan summary and F5 dialog.
+    pub(super) fn kind_counts(&self) -> (usize, usize, usize) {
+        let total = self.total();
+        let deleted = self.deleted_kind;
+        let prev = self.prev_kind;
+        let live = total.saturating_sub(deleted + prev);
+        (live, deleted, prev)
+    }
+    pub(super) fn kind_line(&self, l: Lang) -> String {
+        let (live, deleted, prev) = self.kind_counts();
+        let mut parts = vec![
+            format!("{} {live}", l.t("live")),
+            format!("{} {deleted}", l.t("deleted")),
+        ];
+        if prev > 0 {
+            parts.push(format!("{} {prev}", l.t("prev")));
+        }
+        parts.join(", ")
     }
     /// "검증됨 3 · 일부 1": zero counts are left out except for the verified ones.
     pub(super) fn line(&self, l: Lang) -> String {
-        let mut parts = vec![format!("{} {}", l.t("verified"), self.verified)];
+        let mut parts = Vec::new();
+        if self.live > 0 {
+            parts.push(format!("{} {}", l.t("ok"), self.live));
+        }
+        if self.verified > 0 || self.live == 0 {
+            parts.push(format!("{} {}", l.t("verified"), self.verified));
+        }
         for (n, label) in [
             (self.partial, l.t("partial")),
             (self.unverified, l.t("unverified")),

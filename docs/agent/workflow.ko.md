@@ -53,3 +53,44 @@ necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loo
 ```
 
 이미지와 장치 모두 첫 바이트에서 단일 Ext 파일시스템이 시작한다. 블록 장치는 만든 파일시스템 길이만큼 앞부분을 덮어쓰며 그 뒤의 바이트는 남는다. 더 큰 파일시스템은 `--size`로 지정한다. 이미지의 상위 폴더, 블록 복구의 경우 카탈로그의 상위 폴더에 이미지 예정 크기, 전체 복구 파일과 부가 자료, 같은 파일시스템에 새로 만들 카탈로그를 합친 여유 공간이 필요하다. 블록 장치는 임시 이미지를 검증한 뒤 쓰기 시작한다. 도중에 전원이 끊기면 대상 기록이 불완전할 수 있다. 종료 코드 0을 확인하고 부분 복구 여부는 매니페스트에서 확인한다. [옵션과 용량 계산](../SPEC.ko.md)
+
+### 가상 디스크 컨테이너와 이미지 복제
+
+지원하는 컨테이너 이미지(VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG)는 매직 바이트로 자동 판별되어 `devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`에서 그대로 읽힌다. 읽기 전용 원본 백업과 안전 복원은 다음과 같이 쓴다:
+
+```sh
+necrofs image create --source disk.img --out backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume
+necrofs image write --source backup.img --target dest.img --dry-run
+```
+
+`image write`는 실제 기록에 `--allow-write`와 `--i-understand-this-erases` 둘 다 필요하고, `whole_disk`와 `partition` 범위 일치(`SCOPE_MISMATCH`)를 검사하며, 기본으로 재읽기 SHA-256 검증을 수행한다. `--agent` 모드에서는 무조건 거부된다.
+
+### 생존·삭제 통합 목록과 지정 파일 빠른 검사 (`--only`)
+
+`scan`, `filter`, `dump`와 두 칸 화면은 Ext2/3/4, FAT12/16/32, exFAT, HFS+/HFSX, APFS, NTFS 모두에서 현재 살아 있는 파일(`LIVE`)과 삭제된 파일(`DELETED`), 이전 판(`PREV_VERSION`)을 함께 보여 준다. `--filter kind:live`, `--filter kind:deleted`, `--filter kind:prev`로 종류별로 바로 거를 수 있다.
+
+찾을 경로·파일 이름·무늬를 알고 있으면 `--only`로 전체 원본 해시와 빈 공간 탐색을 건너뛴다(`--catalog` 생략 가능):
+
+```sh
+necrofs scan --source copy.img --only /work/report.pdf --json
+necrofs dump --source copy.img --only '*.docx' --target /recovery/selected
+necrofs plan --source copy.img --only report.pdf --target /recovery/selected
+```
+
+맞는 파일이 없으면 `TARGETED_NO_MATCH` 경고를 낸다. 이름 없는 빈 공간 데이터는 `--full` 전체 검사가 필요하다.
+
+## 파티션 테이블 편집 및 오프라인 크기 변경 (읽기 전용 계획·디스크 전용 쓰기)
+
+raw 디스크나 raw `.img` 파일의 GPT/MBR 파티션 테이블과 지원 파일시스템(FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS는 정직하게 거부)을 조회·계획·크기 변경·복구·백업하려면 `part` 하위 명령을 쓴다:
+
+```sh
+necrofs part list --source copy.img --json
+necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
+necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
+necrofs part recover --source copy.img --dry-run
+necrofs part backup --source copy.img --out table.nfpart
+```
+
+에이전트는 `part list`, `part backup`, `--dry-run` 미리 보기, 원본을 `O_RDONLY`로 유지하는 `part resize --out-image`를 실행할 수 있으나 원본 쓰기 플래그(`--allow-write`, `--i-understand-this-erases`)는 무조건 `HUMAN_REQUIRED`(종료 22)로 거부된다. 사람이 직접 기록해도 OS 커널에는 통지하지 않고 디스크 섹터에만 쓴다(`kernel_notified: false`).

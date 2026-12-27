@@ -104,6 +104,25 @@ pub(crate) fn probe_head(head: &[u8]) -> Option<(MacKind, Option<String>)> {
     None
 }
 
+/// Recognize HFS+, HFSX (including HFS wrapper) or APFS and report its total size in bytes.
+pub(crate) fn probe_geometry(head: &[u8]) -> Option<(MacKind, u64)> {
+    if let Some((kind, embed_off)) = hfs::probe_head(head) {
+        let vh_off = usize::try_from(embed_off.checked_add(layout::hfs::VH_OFFSET)?).ok()?;
+        let vh = head.get(vh_off..vh_off.checked_add(layout::hfs::VH_SIZE)?)?;
+        let block_size = u64::from(be32(vh, layout::hfs::VH_BLOCK_SIZE)?);
+        let total_blocks = u64::from(be32(vh, layout::hfs::VH_TOTAL_BLOCKS)?);
+        let bytes = embed_off.checked_add(block_size.checked_mul(total_blocks)?)?;
+        return (bytes > 0).then_some((kind, bytes));
+    }
+    if apfs::probe_head(head) {
+        let bs = u64::from(le32(head, layout::apfs::NX_BLOCK_SIZE)?);
+        let count = le64(head, layout::apfs::NX_BLOCK_COUNT)?;
+        let bytes = bs.checked_mul(count)?;
+        return (bytes > 0).then_some((MacKind::Apfs, bytes));
+    }
+    None
+}
+
 /// Recognize HFS+, HFSX or APFS from an opened reader, including the HFS+ alternate volume
 /// header 1024 bytes before the end of the region.
 pub(crate) fn probe_reader(reader: &crate::safety::reader::BlockReader) -> Option<MacKind> {

@@ -42,7 +42,7 @@ impl Bits {
 
 /// How a chain ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stop {
+pub(crate) enum Stop {
     /// An end-of-chain mark.
     End,
     /// The next entry was free: the chain was cut.
@@ -71,7 +71,7 @@ impl Stop {
 }
 
 /// A followed chain as runs of consecutive clusters.
-pub(super) struct Chain {
+pub(crate) struct Chain {
     /// (first cluster, number of clusters)
     pub runs: Vec<(u32, u32)>,
     pub clusters: u64,
@@ -80,7 +80,7 @@ pub(super) struct Chain {
     pub disagree: bool,
 }
 
-pub(super) struct Table {
+pub(crate) struct Table {
     next: Vec<u32>,
     disagree: Bits,
     /// Entries whose copies differ.
@@ -151,7 +151,7 @@ impl Table {
     /// that clusters any copy still claims are never offered as free. Each such entry is
     /// counted and remembered, and chains through it are flagged. exFAT copies are not
     /// mirrors (TexFAT) and only the active one is read.
-    pub(super) fn read(media: &mut impl Media, g: &Geometry) -> Result<Self> {
+    pub(crate) fn read(media: &mut impl Media, g: &Geometry) -> Result<Self> {
         let entries = g.entries();
         let bytes_needed = match g.kind {
             Kind::Fat12 => (entries as u64 * 3).div_ceil(2),
@@ -279,7 +279,7 @@ impl Table {
     }
 
     /// True unless the merged FAT marks the cluster free.
-    pub(super) fn used(&self, cluster: u32) -> bool {
+    pub(crate) fn used(&self, cluster: u32) -> bool {
         self.get(cluster) != FREE
     }
 
@@ -288,7 +288,7 @@ impl Table {
     }
 
     /// Follow a chain from `first` for at most `limit` clusters.
-    pub(super) fn chain(&self, g: &Geometry, first: u32, limit: u64) -> Chain {
+    pub(crate) fn chain(&self, g: &Geometry, first: u32, limit: u64) -> Chain {
         let mut chain = Chain {
             runs: Vec::new(),
             clusters: 0,
@@ -331,14 +331,14 @@ impl Table {
 }
 
 /// exFAT allocation bitmap: bit 0 of byte 0 is cluster 2.
-pub(super) struct Bitmap(Vec<u8>);
+pub(crate) struct Bitmap(Vec<u8>);
 
 impl Bitmap {
-    pub(super) fn new(bytes: Vec<u8>) -> Self {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
         Self(bytes)
     }
     /// Out-of-range clusters count as used, so they are never offered as free.
-    pub(super) fn used(&self, cluster: u32) -> bool {
+    pub(crate) fn used(&self, cluster: u32) -> bool {
         let Some(i) = (cluster as usize).checked_sub(2) else {
             return true;
         };

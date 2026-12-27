@@ -18,8 +18,8 @@ fn candidate() -> Value {
             "ino":optional_number,"generation":optional_number,"uid":optional_number,"mtime":optional_number,
             "deleted_at":optional_number,"deleted_seq":optional_number,"commit_time":optional_number,
             "path":string,"name":string,"size":bytes,"kind":string,"trusted":{"type":"boolean"},
-            "engine":{"enum":["journal","orphan","carve","auxiliary"]},
-            "status":{"enum":["VERIFIED","UNVERIFIED","PARTIAL","TRIMMED_SUSPECT"]},
+            "engine":{"enum":["live","journal","orphan","carve","auxiliary","directory","snapshot","checkpoint","mft"]},
+            "status":{"enum":["LIVE","VERIFIED","UNVERIFIED","PARTIAL","TRIMMED_SUSPECT"]},
             "orphan_map":object(json!({"map_block":bytes,"journal_seq":optional_number,
                 "logical_start":bytes,"assumed_prefix_blocks":bytes}),
                 &["map_block","journal_seq","logical_start"]),
@@ -107,7 +107,7 @@ pub(crate) fn get(name: &str) -> Result<Value> {
             let mut entry = candidate();
             // Human directory exports can skip readback, leaving even VERIFIED rows ok=false.
             entry["if"] = json!({"properties":{"ok":{"const":true}}});
-            entry["then"] = json!({"properties":{"status":{"const":"VERIFIED"}}});
+            entry["then"] = json!({"properties":{"status":{"enum":["VERIFIED","LIVE"]}}});
             if let Some(required) = entry["required"].as_array_mut() {
                 required.extend([json!("output"), json!("ok")]);
             }

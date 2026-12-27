@@ -1,12 +1,12 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 0.5.0
+   File    Mark    View    Help                                   necrofs 0.6.0
  Target none yet. Choose a disk or an image file.
-╔═════════ Deleted: all files ═════════╗╔═══════ Recover to: /recovery ════════╗
-║ Name▼                     Size State ║║ ..                                 up║
-║ /╔════════════════════════════════ Filter ════════════════════════════════╗  ║
-║ /║                                                                        ║  ║
+╔══════════ Files: all files ══════════╗╔═══════ Recover to: /recovery ════════╗
+║ Name▼                Size Kind State ║║ ..                                 up║
+║ ~╔════════════════════════════════ Filter ════════════════════════════════╗  ║
+║ ~║                                                                        ║  ║
 ║ /║  Only files matching every condition are shown. Marks are kept.        ║  ║
 ║ /║  Dates: 2026-01-31 or 2026-01-31 _____                                 ║  ║
 ║ /║                                                                        ║  ║
@@ -14,14 +14,14 @@ source: src/tui/tests.rs
 ║  ║  Deleted before                                                        ║  ║
 ║  ║  Owner uid                                                             ║  ║
 ║  ║  Name                                                                  ║  ║
-║  ║  State          [x] verif [x] part [x] unver [x] zeros                 ║  ║
+║  ║  Kind           [x] live [x] del [x] prev                              ║  ║
+║  ║  State          [x] ok [x] verif [x] part [x] unver [x] zeros          ║  ║
 ║  ║  Found by       [x] journal [x] orphan [x] carved [x] Git/Vim          ║  ║
 ║  ║                                                                        ║  ║
 ║  ║                 [ Apply ]  [ Show all ]  [ Cancel ]                    ║  ║
-║  ║                                                                        ║  ║
-╟──╚════════════════════════════════════════════════════════════════════════╝──╢
-║ /photos/2023/제주.jpg                ║║ F5 creates a new folder here         ║
-║ 3.0M · __________ _____ deleted      ║║ Free 200G (214,748,364,800 B)        ║
+╟──║                                                                        ║──╢
+║ /╚════════════════════════════════════════════════════════════════════════╝  ║
+║ 3.0M · deleted file (recovery)       ║║ Free 200G (214,748,364,800 B)        ║
 ╚══════════════════════════════════════╝╚══════════════════════════════════════╝
- Full scan · files 5 · warnings 1 (w)
+ Full scan · files 5 (live 0, deleted 5) · warnings 1 (w)
 1Help   2Scan   3View   4Filter 5Rescue 6Time   7Find   8Unmark 9Menu   10Exit

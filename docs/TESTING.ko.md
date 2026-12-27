@@ -203,3 +203,62 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
 `cargo test --locked --test ntfs`(3개)는 PATH를 비운 채 실제 실행 파일로 MBR NTFS(`devices`, `inspect --live-tree`, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, `dump` 해시 대조 및 원본 불변), 예비 부트 섹터 대체·BitLocker 거부, GPT NTFS 파티션 인식을 확인한다. `cargo test --locked --bin necrofs tui::tests::an_ntfs`는 영어·한국어 화면 경로를 확인한다.
 
 하지 않은 것: Windows나 `mkntfs`가 실제로 포맷한 볼륨 시험.
+
+## 선택 제로필 (`wipe`)
+
+- `cargo test --locked --bin necrofs wipe::`(3개)는 모드 결정(기본 `--dry-run`, 한쪽 확인 옵션만 줬을 때 거부, `--agent` 거부, `--out-image` 충돌 거부), 읽기 전용 마운트까지 포함한 원본 직접 쓰기 거부(`LIVE_SOURCE`, 종료 코드 22), `**/`를 포함한 `O(p * t)` glob 일치를 확인한다.
+- `cargo test --locked --test wipe`(7개)는 PATH를 비운 채 실제 `necrofs` 실행 파일로 합성 이미지(`tests/common/{ext,fat,mac,ntfs}.rs`)와 실제 커널이 만든 Ext4 `F1/deleted.img.zst`의 임시 사본을 시험한다(`/dev`, `mount`, `losetup`, `mkfs`, `sudo` 미사용):
+  - 안전장치: 기본·명시 `--dry-run`(원본 SHA-256 무변경, 대상·저널 범위와 `SSD_WEAR_LEVELING_CAVEAT`), 한쪽 옵션만 줬을 때 거부, `--agent` NDJSON 거부(`HUMAN_REQUIRED`, 종료 코드 22) 및 `--agent --dry-run` 허용, `--out-image` 기존 파일·원본 별칭 거부.
+  - Ext4(`csum_v3`·`csum_v2` 및 실제 커널 `F1/deleted.img.zst` 사본): `--out-image`·원본 직접 소거, 공유 블록 건너뛰기로 `/live.txt` 보존, JBD2 `csum_ok: true` 유지, 다른 삭제 파일 SHA-256 보존, `--clear-journal`(슈퍼블록 `s_start = 0` 재설정, 링 블록 0 초기화).
+  - FAT32(VFAT LFN, 디렉터리 중간 연속 삭제 파일) 및 exFAT(`NoFatChain`+FAT 연결, 디렉터리 중간 `SetChecksum`): 클러스터 0 채우기, `scan`에서 대상 소멸, 다른 살아 있는·삭제된 파일 SHA-256 100% 보존.
+  - NTFS: 삭제된 resident 파일+ADS, non-resident 파일, 재사용 클러스터 건너뛰기, `$UsnJrnl:$J`·`$LogFile` 마스킹(`FIXUP_MISMATCH` 없음), 다른 살아 있는·삭제된 파일 SHA-256 100% 보존, `--clear-journal`.
+  - HFS+(저널 사용): `deleted.txt` 데이터·리소스 포크 블록 0 채우기, `reused.bin`의 공유 블록 16 건너뛰기 및 31번 0 채우기, 저널 `checksum_ok: true` 유지, 살아 있는·다른 삭제 파일(`live.txt`, `frag.bin`, `보고서.txt`) SHA-256 100% 보존, `--clear-journal`.
+  - APFS: `APFS_COW_UNSUPPORTED` 정직한 거부 및 원본 SHA-256 무변경.
+
+하지 않은 것: 실제 SSD·NVMe·USB 플래시 물리 셀 소거 검증(FTL 웨어 레벨링 때문에 보장 불가, `SSD_WEAR_LEVELING_CAVEAT`로 고지), 실제 `/dev` 블록 장치, FAT 체인이 이미 지워진 조각난 삭제 파일의 뒤쪽 클러스터 위치 복원.
+
+## 가상 디스크 컨테이너와 이미지 복제
+
+모든 컨테이너·복제 시험은 Rust 코드로 만든 합성 이미지(`tests/common/containers.rs`)와 임시 일반 파일만 사용한다. 실제 `/dev` 장치, `mount`, `losetup`, `sudo`, 외부 가상 머신 도구는 쓰지 않는다.
+
+- `cargo test --locked --bin necrofs -- disk::container image::`: 확장자 없는 VHD(고정/동적), VHDX(고정/동적), QCOW1, QCOW2(v2/v3 deflate·0 클러스터), VMDK(monolithicSparse·streamOptimized·단일 평면 서술 파일), VDI(고정/동적), DMG(raw/zero/zlib/LZFSE) 왕복 검증, 차분·backing·암호화·미지원 코덱·경로 이탈 정직 거부, `QCOW2_DIRTY` 경고, 60초 상한 무작위 손상 퍼징 300회, `image create` 불량 섹터·연결 끊김(`SOURCE_GONE`)·이어받기·구간 병합 단위 시험.
+- `cargo test --locked --test containers`: 실제 `necrofs` 실행 파일로 QCOW2 v3·VHD 고정 안의 Ext4, VHD 동적·VDI 동적·VMDK sparse 안의 FAT32, VHDX 동적·VMDK streamOptimized 안의 NTFS MBR, DMG(zlib+LZFSE) 안의 HFS+/APFS에 대해 `devices --source`, `inspect`, `scan`, `dump` SHA-256 일치와 원본 불변을 확인한다.
+- `cargo test --locked --test imaging`: `necrofs image create`(`whole_disk`, `partition`, 컨테이너 해제, 이어받기, 동일 저장소 종료 20 거부)와 `necrofs image write`(기본 dry-run, 확인 플래그 누락 종료 22 거부, `--agent` 무조건 `HUMAN_REQUIRED` 종료 22 거부, `SCOPE_MISMATCH` 종료 20 거부, 크기 초과 종료 20 거부, 컨테이너→raw 기록 및 재읽기 SHA-256 검증)를 확인한다.
+
+하지 않은 것: QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실제 컨테이너 파일 시험.
+
+## 살아 있는 파일·삭제 파일 통합 스캔과 지정 파일 빠른 스캔(`--only`)
+
+- `cargo test --locked --test live_and_targeted`는 합성 Ext4, FAT32/exFAT, HFS+, APFS(`decmpfs` 포함), NTFS(LZNT1·ADS 포함) 이미지에서 다음을 검증한다.
+  - `scan`이 `LIVE`와 `DELETED` 파일을 함께 반환하고 JSON의 `live_files`/`deleted_files`/`previous_versions` 집계와 CLI 텍스트의 `[LIVE]`/`[DELETED]` 표지를 정확히 낸다.
+  - `filter`가 `kind:live`, `kind:deleted`, `state:live`, `engine:live`, `status:LIVE` 조건을 올바르게 거른다.
+  - `dump`가 원본을 건드리지 않고 정상 `LIVE` 파일(`files/`, `ok: true`, `status: "LIVE"`)과 `DELETED` 파일을 모두 바이트 단위로 동일하게 추출한다.
+  - `scan --only`, `dump --only`, `plan --only`가 `--catalog` 없이 동작하며 `scan_kind: "targeted"`, `source_sha256: null`, `source_hash`·`free_block_sweep`을 담은 `not_examined`를 보고하고, HFS+/APFS 한글 NFC/NFD 이름을 일치시키며, 일치 항목이 없으면 `TARGETED_NO_MATCH` 경고를 낸다.
+
+## 파티션 테이블 편집기 (`necrofs part`·TUI)
+
+모든 파티션 편집기 시험은 임시 폴더의 합성 raw `.img` 파일만 사용한다(실제 `/dev`, `mount`, `losetup`, `mkfs`, `sudo` 미사용).
+
+- `cargo test --locked --test part_editor`(통합 시험 5개):
+  - `part init --scheme gpt|mbr`: 기본 dry-run 0바이트 기록, 확인 플래그 누락·불일치 종료 22 거부, `--agent` 쓰기 `HUMAN_REQUIRED`(종료 22) 거부 및 `list`/`--dry-run` 허용, GPT 보호 MBR + 주/백업 CRC32 검증과 `kernel_notified: false` 디스크 전용 안내, MBR 재초기화 시 LBA 1과 마지막 LBA의 옛 GPT 헤더 제거.
+  - GPT·MBR 전체 수명 주기(`add`, 겹침 거부, `edit`, 축소 거부, `grow`와 `resize2fs` 안내, `delete`, `necrofs devices --source` 파싱), 쓰기 전 자동 `.nfpart` 백업, `part restore-backup` 바이트 단위 원복, 손상된 백업 체크섬 거부.
+  - `part repair`: 손상된 주 GPT 헤더를 백업 GPT로 복구하고, 손상된 백업 GPT 헤더를 주 GPT로 복구.
+  - `part recover`: 파티션 표 섹터가 모두 0인 디스크에서 Ext4(`F1/deleted.img.zst`)와 FAT32를 다시 찾아 유효한 GPT를 재구성하고, 곧바로 `devices --source`와 `scan --quick --partition 1`으로 확인.
+  - `.qcow2`·`.vhd` 컨테이너에 대한 정직한 `READONLY_CONTAINER` 거부.
+- `src/tui/tests.rs`(`partition_editor_stages_undos_discards_and_writes_with_confirmation`): `p`로 열기, `init GPT` 예약 후 `Esc` 버리기 확인(0바이트 기록), `init GPT`·`add`·`delete`·`u` 되돌리기, 영어·한국어 렌더링, 잘못된 확인 문구 거부(0바이트 기록), 정확한 파일 이름 확인 후 기록(유효한 GPT·`.nfpart` 백업·커널 미통지 안내), 직후 `app.disk` 다시 읽기 확인.
+
+## 오프라인 파티션·파일시스템 크기 변경 (`necrofs part resize`·TUI `s`)
+
+- `src/part_resize/tests_{fat,ext,ntfs_hfs}.rs`(단위 시험 24개):
+  - **FAT16/FAT32·exFAT**(10개): 뒤쪽 파일·경계 걸친 조각 파일·뒤쪽 하위 디렉터리·불량 클러스터가 섞인 FAT32 루트 재배치, 앞쪽 빈 공간이 흩어진 환경의 exFAT `NoFatChain` -> FAT 연결 변환, 뒤쪽 Allocation Bitmap·Up-case Table 재배치, 비트맵 클러스터 확장, FAT16 65,536섹터 초과 확장, 0바이트 no-op·정직한 거부, Linux 실제 **`/sbin/fsck.vfat -n`**·**`/sbin/fsck.exfat -n`** 종료 0.
+  - **Ext2/Ext3/Ext4**(7개): 뒤쪽 그룹 데이터·디렉터리·htree·xattr·extent·간접 블록 재배치, extent `0 -> 1` 분할, 뒤쪽 그룹 inode·하위 디렉터리·하드링크 재배치와 `metadata_csum` CRC32C 재계산, 마지막 부분 그룹 확장·새 그룹 추가(예약 GDT 소비), 실제 커널 생성 `F1`·`F2` 사본, 정직한 0바이트 거부, Linux 실제 **`/sbin/e2fsck -fn`** 종료 0.
+  - **NTFS·HFS+/HFSX·APFS**(7개): 뒤쪽 구간·경계 걸친 파일·이름 있는 ADS·`$Bitmap` 재배치·USA 픽스업 재봉인·새 끝 섹터 백업 부트 섹터, HFS+/HFSX Catalog·Extents Overflow B-tree 데이터·리소스 포크·MSB Allocation File·`new_end - 1024` 백업 볼륨 헤더, 확장·no-op·`APFS_RESIZE_UNSUPPORTED` 포함 0바이트 거부.
+- `cargo test --locked --test part_resize`(GPT CLI 통합 시험 5개):
+  - FAT32 GPT 뒤쪽 축소(`--dry-run`, 원본 SHA-256 보존 `--out-image`, `.nfpart` 백업 포함 직접 축소, `necrofs scan`/`dump` 바이트 단위 SHA-256 일치, `/sbin/fsck.vfat -n` 종료 0) 및 `--size max` 확장(`/sbin/fsck.vfat -n` 종료 0).
+  - exFAT GPT 뒤쪽 축소(`NoFatChain` 변환, `/sbin/fsck.exfat -n` 종료 0) 및 `--size max` 확장(`/sbin/fsck.exfat -n` 종료 0).
+  - Ext4 GPT(`F2`) 축소(64 MiB -> 32 MiB) 및 확장(32 MiB -> 48 MiB), `inspect --live-tree` SHA-256 일치 및 `/sbin/e2fsck -fn` 종료 0.
+  - NTFS·HFS+ GPT 뒤쪽 축소·확장, 백업 부트 섹터·백업 볼륨 헤더 이동 및 `inspect --live-tree` SHA-256 일치.
+  - 안전장치와 정직한 거부: 확인 플래그 누락·불일치·`--agent` 쓰기(종료 22, 0바이트), `--agent --dry-run`(종료 0), `OVERLAPPING_PARTITION`, `INSUFFICIENT_SPACE`/`FAT_TYPE_BOUNDARY`, `DIRTY_FILESYSTEM`, `APFS_RESIZE_UNSUPPORTED`, `READONLY_CONTAINER`(종료 20, 0바이트).
+- `src/tui/tests.rs`(`partition_editor_resizes_ext4_partition_with_confirmation`): Ext4 `F2`를 담은 GPT `.img`를 열어 `p` -> `s`로 64 MiB -> 32 MiB 축소 예약(`↔ RESIZE`), 정확한 파일 이름 입력 확인 후 기록, `.nfpart` 백업·GPT 길이 32 MiB·슈퍼블록 32 MiB·생존 파일 SHA-256 100% 일치 확인.
+
+하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작, Windows/macOS 네이티브 `chkdsk`/`fsck_hfs` 검증.

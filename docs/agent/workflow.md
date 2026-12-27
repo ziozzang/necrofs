@@ -53,3 +53,44 @@ necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loo
 ```
 
 Both outputs contain a single Ext filesystem starting at byte zero. The block write replaces the leading filesystem-sized region. Bytes beyond that region remain on a larger device. Use `--size` to choose a larger filesystem. Reserve space for the planned image, the full recovery tree and any new catalog on the same filesystem on the image parent filesystem, or on the catalog parent filesystem for a block export. Block export prepares and checks a compact image there before opening the destination for writing. An interrupted device write can leave an incomplete target. Only exit 0 confirms readback. The manifest still distinguishes partial recoveries. [Options and capacity calculation](../SPEC.md#69-dump)
+
+### Virtual disk containers and imaging
+
+Any supported container image (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG) is detected by magic bytes and read transparently by `devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, and `tui`. To back up a disk or partition read-only or restore an image with safety checks:
+
+```sh
+necrofs image create --source disk.img --out backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume
+necrofs image write --source backup.img --target dest.img --dry-run
+```
+
+`image write` requires BOTH `--allow-write` and `--i-understand-this-erases` for actual writes, checks `whole_disk` vs `partition` scope (`SCOPE_MISMATCH`), verifies written bytes by reading back SHA-256 by default, and is unconditionally refused with `--agent`.
+
+### Unified live + deleted files and targeted fast scan (`--only`)
+
+`scan`, `filter`, `dump`, and the two-panel screen list currently existing (`LIVE`) files alongside deleted (`DELETED`) and earlier-version (`PREV_VERSION`) files across Ext2/3/4, FAT12/16/32, exFAT, HFS+/HFSX, APFS, and NTFS. Use `--filter kind:live`, `--filter kind:deleted`, or `--filter kind:prev` to select one lifecycle class.
+
+When you already know a filename, path, or glob, use `--only` to skip whole-disk SHA-256 hashing and free-space/orphan sweeps (`--catalog` is optional):
+
+```sh
+necrofs scan --source copy.img --only /work/report.pdf --json
+necrofs dump --source copy.img --only '*.docx' --target /recovery/selected
+necrofs plan --source copy.img --only report.pdf --target /recovery/selected
+```
+
+If nothing matches, `necrofs` emits `TARGETED_NO_MATCH`: unnamed carved data requires a full scan (`--full`).
+
+## Partition table editing and offline resizing (read-only planning and disk-only writes)
+
+Use the `part` subcommand to inspect, plan, resize, repair, recover, or back up GPT/MBR partition tables and supported filesystems (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused) on raw disks or raw `.img` files:
+
+```sh
+necrofs part list --source copy.img --json
+necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
+necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
+necrofs part recover --source copy.img --dry-run
+necrofs part backup --source copy.img --out table.nfpart
+```
+
+Agents can run `part list`, `part backup`, `--dry-run` previews, and `part resize --out-image` (keeping `--source` strictly `O_RDONLY`), but any in-place write flags (`--allow-write`, `--i-understand-this-erases`) are unconditionally refused with `HUMAN_REQUIRED` (exit 22). Human writes update disk sectors only without notifying the OS kernel (`kernel_notified: false`).

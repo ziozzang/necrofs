@@ -139,9 +139,28 @@ impl Lang {
         index.get(english).copied().unwrap_or(english)
     }
 
+    /// Column heading for file lifecycle kind (4 cols: EN `Kind`, KO `구분`).
+    pub(super) fn file_kind_header(self) -> &'static str {
+        if self.code() == "ko" {
+            "구분"
+        } else {
+            "Kind"
+        }
+    }
+
+    /// Up to four columns for file lifecycle kind in lists.
+    pub(super) fn kind_short(self, kind: &str) -> &'static str {
+        self.t(match kind {
+            "LIVE" => "LIVE",
+            "PREV_VERSION" => "PREV",
+            _ => "DEL",
+        })
+    }
+
     /// Up to six columns for the list.
     pub(super) fn state(self, status: &str) -> &'static str {
         self.t(match status {
+            "LIVE" => "ok",
             "VERIFIED" => "verif",
             "PARTIAL" => "part",
             "TRIMMED_SUSPECT" => "zeros",
@@ -151,6 +170,7 @@ impl Lang {
 
     pub(super) fn state_long(self, status: &str) -> &'static str {
         self.t(match status {
+            "LIVE" => "live: intact file currently present on the disk",
             "VERIFIED" => "verified: deletion record, blocks and format all pass",
             "PARTIAL" => "partial: some ranges were reused or not found",
             "TRIMMED_SUSPECT" => "zeros: every byte reads as zero, possibly trimmed",
@@ -168,6 +188,7 @@ impl Lang {
             Engine::Snapshot => self.t("APFS snapshot"),
             Engine::Checkpoint => self.t("APFS checkpoint"),
             Engine::Mft => self.t("NTFS MFT record"),
+            Engine::Live => self.t("live filesystem"),
         }
     }
 
@@ -319,6 +340,7 @@ mod tests {
             include_str!("view.rs"),
             include_str!("help.rs"),
             include_str!("model.rs"),
+            include_str!("part_ui.rs"),
         ]
         .map(|file| {
             file.split("#[cfg(test)]\nmod tests {")
@@ -343,9 +365,12 @@ mod tests {
                     .map(|e| e.1.to_owned()),
             );
         }
-        for status in ["VERIFIED", "PARTIAL", "TRIMMED_SUSPECT", ""] {
+        for status in ["LIVE", "VERIFIED", "PARTIAL", "TRIMMED_SUSPECT", ""] {
             used.insert(Lang::EN.state(status).to_owned());
             used.insert(Lang::EN.state_long(status).to_owned());
+        }
+        for kind in ["LIVE", "DELETED", "PREV_VERSION"] {
+            used.insert(Lang::EN.kind_short(kind).to_owned());
         }
         for language in LANGUAGES.iter().skip(1) {
             let table: std::collections::BTreeSet<_> =

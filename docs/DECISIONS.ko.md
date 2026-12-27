@@ -234,3 +234,43 @@ D116. `$UsnJrnl:$J`는 앞쪽 sparse 빈 구간을 읽지 않고 건너뛰며 `U
 D117. NTFS 압축 해제(LZNT1, MS-XCA §2.5.1)는 새 외부 크레이트 없이 안전한 순수 Rust(`src/fs_ntfs/lznt1.rs`)로 구현하며 청크 4 KiB·압축 단위 32 MiB 상한을 강제한다. BitLocker(`-FVE-FS-`) 볼륨은 정직하게 거부한다(`devices`에서 `FsKind::Encrypted`, 직접 열면 `BITLOCKER_ENCRYPTED`). EFS 암호화 속성(`FILE_ATTRIBUTE_ENCRYPTED`, `ATTR_FLAG_ENCRYPTED`, `$LOGGED_UTILITY_STREAM "$EFS"`)은 암호문을 평문인 것처럼 내놓지 않고 `NTFS_EFS_ENCRYPTED`·`ENCRYPT`·`EFS_ENCRYPTED`(그리고 `inspect --live-tree`의 `problem: "EFS_ENCRYPTED"`)로 알린다.
 
 D118. 모든 NTFS 해석 코드는 `src/fs_ntfs/`(위치 값은 `src/fs_ntfs/layout.rs`)에 두고 상한을 건다: MFT 기록 1,048,576개, 속성당 run 131,072개, 기록당 속성 256개, `$ATTRIBUTE_LIST` 확장 기록 1,024개(스트림 16 MiB), `$Bitmap` 64 MiB, 폴더 깊이 128단, 항목 1,000,000개, `INDX` 블록 65,536개, `$LogFile` 64 MiB, `$UsnJrnl:$J` 64 MiB·262,144개. 공개 NTFS 문서만 사용했고 GPL 소스(`ntfs`, `ntfs3`, `ntfs-3g`, `sleuthkit`)와 새 의존성은 쓰지 않았다. 기존 파일에는 연결 줄만 두고 `recover::stage`·`recover::publish`를 그대로 재사용한다.
+
+## 선택 제로필 (`wipe`)
+
+D119. 기존 명령(`devices`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`, `doctor`)의 `BlockReader`는 계속 엄격한 읽기 전용(`O_RDONLY`)으로 유지한다. 선택 소거는 전용 `necrofs wipe` 명령(`src/wipe/`)에만 둔다. `--out-image`나 두 쓰기 확인 옵션이 모두 없으면 기본으로 `--dry-run`(덮어쓸 바이트 구간, 저널 블록, 공유로 건너뛴 구간, 경고만 출력하고 0바이트도 쓰지 않음)으로 동작한다. 원본에 직접 쓰려면 `--dry-run` 없이 `--allow-write`와 `--i-understand-this-erases`를 모두 적어야 하며, 읽기 전용 마운트를 포함해 마운트된 모든 볼륨은 즉시 거부(`LIVE_SOURCE`, 종료 코드 22)하고 `read(true).write(true)`로 열기 직전 언마운트 상태를 다시 확인한다. `--agent` 모드에서는 `--allow-write`와 `--i-understand-this-erases`를 무조건 거부(`HUMAN_REQUIRED`, 종료 코드 22)한다.
+
+D120. `--out-image <새 파일>` 모드는 원본을 읽기 전용(`O_RDONLY`)으로만 열어 임시 사본을 만든 뒤, 선택 범위 안으로 경계 검증된 패치만 적용하고 `sync_all()` 및 `persist_noclobber`로 기존 파일을 덮어쓰지 않고 새 이미지를 만든다. 대상 경로가 이미 있거나 원본과 같은 장치·별칭이면 거부한다.
+
+D121. 모든 `wipe` 실행은 SSD·NVMe·USB 플래시의 FTL 웨어 레벨링 때문에 논리 블록을 0으로 덮어도 기존 물리 셀 잔존 데이터 완전 소거를 보장할 수 없다는 경고(`SSD_WEAR_LEVELING_CAVEAT`)를 낸다. APFS는 Copy-on-Write 스냅샷과 연쇄 Fletcher-64 체크섬 때문에 부분 제로필이 컨테이너 전체를 깨뜨릴 수 있으므로 `APFS_COW_UNSUPPORTED`로 정직하게 거부한다.
+
+D122. 다른 살아 있는 파일이나 지우지 않은 다른 삭제 파일이 공유·재사용하는 블록·클러스터는 절대 0으로 덮지 않고 `skipped`에 사유와 함께 기록한다. 살아남은 항목이 깨지지 않도록 파일시스템별 구조를 유지한다: Ext3/Ext4는 디렉터리 `rec_len`을 보존하고 `metadata_csum` 꼬리와 JBD2 `csum_v2`/`csum_v3` 태그·descriptor CRC32C를 재계산한다. FAT/exFAT은 디렉터리 중간 자리를 `0xE5`+0(FAT) 또는 `InUse=0` `0x05`/`0x40`/`0x41`+0 및 재계산된 `SetChecksum`(exFAT)으로 표시해 뒤 항목이 계속 읽히게 한다. NTFS는 MFT/`$INDEX_ROOT`/`INDX`/`$LogFile` 편집 전후에 USA 픽스업을 풀고 다시 봉인하며 `$UsnJrnl:$J`의 일치 기록을 8바이트 정렬을 유지해 0으로 채운다. HFS+/HFSX는 뒤쪽 오프셋 표를 남긴 채 카탈로그 리프 내용을 비우고 `block_list_header`와 `journal_header` 체크섬을 재계산한다. `--clear-journal`을 주면 저널 영역 전체를 명시적으로 0으로 초기화한다. 새 외부 크레이트는 추가하지 않았다.
+
+## 가상 디스크 컨테이너와 이미지 복제
+
+D123. 읽기 전용 가상 디스크 컨테이너 어댑터는 `src/disk/container/`에 두고 일반 파일(블록 장치 제외)에 한해 `safety::reader::BlockReader::open`에 바로 연결한다. 확장자가 아니라 매직 바이트만으로 자동 판별한다(단, 컨테이너 확장자가 아닌 파일에 `--offset`과 `--length`를 둘 다 준 경우에만 `Selection::open`이 `BlockReader::open_raw`를 써서 지정 구간 밖의 바이트를 한 바이트도 읽지 않는 규칙을 지킨다). 따라서 기존 명령(`devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`)이 VHD(고정/동적), VHDX(고정/동적, CRC-32C 검증), QCOW/QCOW2(v1/v2/v3, zlib deflate), VMDK(`KDMV` monolithicSparse·streamOptimized·안전한 단일 평면 서술 파일), VDI(고정/동적), DMG(UDIF `koly`/`blkx`/`mish`: raw·zero·zlib·LZFSE) 안의 GPT/MBR과 Ext·FAT/exFAT·HFS+/APFS·NTFS를 그대로 읽는다. 새 외부 크레이트는 추가하지 않았고 기존 `flate2`·`crc32c`·`sha2`·`serde_json`·`fs_mac::apfs::decmpfs::decode_lzfse`만 재사용한다. 차분 VHD/VHDX, 로그 재실행이 필요한 VHDX, backing/암호화/zstd QCOW2, 부모 참조·경로 이탈·다중 extent VMDK 서술 파일, 암호화/ADC/bzip2/LZMA DMG는 정직하게 거부한다.
+
+D124. `necrofs image create`는 `Selection::open`으로 원본을 `O_RDONLY`로 열고 `whole_disk`(GPT/MBR 또는 OS 디스크)와 `partition`(`--partition`/`--offset`+`--length`, 단일 파일시스템, 또는 OS 파티션) 범위를 구분한다. 섹터 단위 재시도·0 채움·병합된 `bad_ranges` 지도, 원자적 체크포인트/이어받기(`--map`, `--resume`), 스트리밍 SHA-256, 부가 메타데이터(`<OUT>.json`)를 기록하며 원본과 같은 저장소 출력은 거부한다(`UNSAFE_OUTPUT`, 종료 20).
+
+D125. `necrofs image write`는 raw `.img`나 지원하는 컨테이너 이미지(실시간 해제)를 마운트되지 않고 시스템 디스크나 원본 저장소와 겹치지 않는 대상에만 기록한다. 원본과 대상의 범위가 다르면 `--allow-scope-mismatch` 없이는 `SCOPE_MISMATCH`(종료 20)로 거부하고 크기 초과도 거부한다. 쓰기 플래그가 없거나 `--dry-run`이면 0바이트도 쓰지 않고 계획과 원본 SHA-256만 출력한다. 실제 기록은 `--allow-write`와 `--i-understand-this-erases` 둘 다 있어야 하며 `--agent` 모드에서는 무조건 거부한다(`HUMAN_REQUIRED`, 종료 22). 완료 뒤 다시 읽어 SHA-256을 검증하는 것이 기본이다(`--no-verify`로 생략 가능).
+
+## 생존·삭제 통합 모델과 지정 파일 빠른 검사 (`--only`)
+
+D126. Ext2/3/4, FAT12/16/32·exFAT, HFS+/HFSX, APFS, NTFS 다섯 파일시스템 가족 모두에서 현재 살아 있는 파일(`kind: "LIVE"`, 온전하면 `status: "LIVE"`·손상/읽기 오류면 `PARTIAL`, `engine: Engine::Live`, `free_block_ratio: 0.0`, `deleted_at: None`, `name_status: NameStatus::Verified`)을 삭제된 파일(`DELETED`)·이전 판(`PREV_VERSION`)과 같은 목록·필터·미리보기·추출 흐름으로 다룬다. 카탈로그 형식은 15에서 16으로 올리고 `kind TEXT` 열과 `PRIMARY KEY(kind, ino, generation)`(표준 SQLite `rowid` 유지)을 써서 같은 inode의 생존판과 과거판이 충돌하지 않게 한다. 각 파일시스템의 `stream()`은 생존 파일의 할당된 블록·클러스터를 재사용 손상이 아니라 정상 데이터로 읽고, 온전한 `LIVE` 파일은 `files/` 아래에 `ok: true`로 내보낸다(APFS `decmpfs`, NTFS LZNT1·ADS 포함). TUI와 CLI는 `생존`/`삭제`/`이전`(`LIVE`/`DEL`/`PREV`) 구분 열·태그와 분리된 개수, `F4`·`--filter kind:live|deleted|prev`(`state:*` 별칭) 거르기를 제공하며 `F6` 시간 순서는 `LIVE` 항목을 계속 제외한다.
+
+D127. 지정 파일 빠른 검사와 직접 추출(`--only <경로·무늬>`, `scan`·`filter`·`dump`·`plan`과 TUI `F2` 「지정 파일 빠르게 찾기」)은 공용 `O(p * t)` glob 매처를 `src/match_path.rs`로 옮기고 유니코드 NFC 정규화를 적용해 한글 NFD/NFC 경로를 일관되게 맞춘다. 지정 모드는 전체 원본 SHA-256 해시(`source_hash`)와 빈 공간·고아 블록 탐색(`orphan_map`, `free_block_sweep`)을 건너뛰고 `--catalog`를 선택 사항으로 두어(생략 시 메모리에서 바로 실행) 카탈로그 파일을 만들지 않는다. 보고서·매니페스트는 `scan_kind: "targeted"`, `only`, `not_examined`, `source_sha256: null`을 기록하고, 일치하는 파일이 없으면 이름 없는 빈 공간 데이터는 `--full`이 필요하다고 알리는 `TARGETED_NO_MATCH` 경고를 낸다.
+
+## 안전한 GPT/MBR 파티션 편집기 (`necrofs part`·TUI)
+
+D128. 파티션 테이블 읽기·대기 계획·초기화·편집·확장·GPT 복구·파일시스템 서명 복구·`.nfpart` 백업은 `src/part/`(`mod.rs`, `gpt.rs`, `mbr.rs`, `backup.rs`, `recover.rs`)에 둔다. GPT는 UEFI 명세 §5.3을 따르고 `crate::disk::crc32`를 재사용한다. MBR은 고전 16바이트 PC 배치를 따르며, MBR 초기화 시 OS가 옛 GPT 흔적을 혼동하지 않게 LBA 1과 마지막 LBA의 GPT 헤더를 지운다. RFC 4122 v4 GUID는 새 크레이트 없이 OS 시드 `RandomState`·시각·PID·카운터·(Unix의 `/dev/urandom`)을 SHA-256으로 섞어 만든다. GPL 소스는 읽지 않았고 의존성도 추가하지 않았다.
+
+D129. 파티션 테이블 쓰기는 **디스크·이미지 섹터에만 기록**하고(`sync_all()`), 사용자 결정에 따라 `BLKPG`·`BLKRRPART`·`IOCTL_DISK_UPDATE_PROPERTIES` 같은 OS 커널 라이브 반영 호출이나 마운트된 파티션의 라이브 확장을 수행하지 않는다. CLI(`kernel_notified: false`, `notice`)와 TUI 완료 안내 모두 영어·한국어로 운영체제에 새 레이아웃을 알리려면 디스크를 다시 연결하거나 OS 도구(`partprobe` 등)를 실행하라고 명시한다.
+
+D130. `PartPlan`은 CLI `--dry-run`과 TUI 대화형 파티션 편집기(`src/tui/part_ui.rs`, `p` 또는 `파일 -> 파티션 편집`)에서 같은 대기 모델을 쓴다. 모든 변경 CLI 명령은 기본 `--dry-run`이고 `--allow-write`와 `--i-understand-this-erases <정확한_원본_경로>` 둘 다 필요하며, 가상 디스크 컨테이너(`READONLY_CONTAINER`), 시스템 디스크(`SYSTEM_DISK`, 종료 22), 마운트된 대상(`LIVE_SOURCE`, 종료 22), `--agent` 쓰기(`HUMAN_REQUIRED`, 종료 22)를 거부한다. 기록 전 덮어쓰지 않는 SHA-256 검증 `.nfpart` 백업을 자동 생성해(`--no-backup`으로 생략 가능) `part restore-backup`으로 바이트 단위 원복을 보장한다. TUI에서는 `w` 시 대상 파일 이름을 직접 입력해야 기록되며 완료 즉시 `app.disk`를 다시 읽는다.
+
+## 오프라인 파티션·파일시스템 크기 변경 (`necrofs part resize`·TUI `s`)
+
+D131. 순수 Rust 오프라인 파일시스템 크기 변경 엔진은 새 외부 크레이트·GPL 소스 없이 `src/part_resize/`(`types.rs`, `fat.rs`, `exfat.rs`, `ext.rs`, `ntfs.rs`, `hfs.rs`, 통합 분배기 `mod.rs`)에 둔다. FAT16/FAT32, exFAT(앞쪽 빈 공간이 흩어진 경우 `NoFatChain` 파일을 FAT 연결 방식으로 변환), Ext2/Ext3/Ext4(데이터·디렉터리·htree·외부 xattr·간접 블록·extent 분할·뒤쪽 그룹 inode/하드링크 재배치·전체 `metadata_csum` CRC32C), NTFS(뒤쪽 구간·경계 걸친 실행 목록·이름 있는 ADS·`$Bitmap` 재배치·USA 픽스업 재봉인·새 끝 섹터 백업 부트 섹터), HFS+/HFSX(Catalog·Extents Overflow B-tree 데이터·리소스 포크·MSB Allocation File·`new_end - 1024` 백업 볼륨 헤더)의 확장과 뒤쪽 데이터 재배치 축소를 지원하며, APFS는 `APFS_RESIZE_UNSUPPORTED`(`diskutil apfs resizeContainer` 안내)로 정직하게 거부한다.
+
+D132. `part resize`와 TUI `s`(파티션 크기 변경)는 `PartPlan` 안에서 안전한 쓰기 순서를 강제한다. 축소는 뒤쪽 재배치·파일시스템 갱신·`sync_all()`을 끝낸 **뒤** GPT/MBR 끝 LBA를 줄이고 `sync_all()`하며, 확장은 GPT/MBR 끝 LBA를 늘리고 `sync_all()`한 **뒤** 파일시스템을 확장하고 `sync_all()`한다. 쓰기 전 자동 `.nfpart` 백업을 남기고(`--no-backup` 또는 `--backup` 없는 `--out-image` 제외), OS 커널에 통지하지 않으며(`kernel_notified: false`), `--size min|max`와 원본 `O_RDONLY` 사본 모드(`--out-image <NEW_FILE>`)를 지원한다. 거부 코드(`READONLY_CONTAINER`, `DIRTY_FILESYSTEM`, `INSUFFICIENT_SPACE`, `OVERLAPPING_PARTITION`, `APFS_RESIZE_UNSUPPORTED`, `ENCRYPTED_FILESYSTEM`, `UNSUPPORTED_RESIZE`, `UNSUPPORTED_FEATURE`, `FAT_TABLE_LIMIT`, `FAT_TYPE_BOUNDARY`, `EXT_GDT_LIMIT`, `EXT_JOURNAL_IN_TAIL`, `EXT_METADATA_IN_TAIL`, `NTFS_FIXED_METADATA_IN_TAIL`, `HFS_METADATA_IN_TAIL`)는 0바이트 기록 후 `Error::Output`(종료 20)으로 반환한다.
+
+D133. Ext4 리사이저 통합 중 `src/wipe/ext.rs`의 `dirblock_csum`이 `ext4_dir_entry_tail`의 4바이트가 아니라 전체 12바이트를 제외한 `&block[..tail]`을 해시하도록 수정해 Ext4 `metadata_csum` 규격과 리사이저의 `update_dirblock_csum`과 일치시켰다.

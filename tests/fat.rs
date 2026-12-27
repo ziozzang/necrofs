@@ -66,15 +66,22 @@ fn text(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-/// Check every manifest row: never ok, never VERIFIED, and the written bytes match.
+/// Check every manifest row: deleted rows are never ok/VERIFIED, live rows are LIVE, and bytes match.
 fn check_dump(target: &Path, expected: &[(&str, &[u8])]) -> Value {
     let manifest: Value =
         serde_json::from_slice(&fs::read(target.join("manifest.json")).unwrap()).unwrap();
     let rows = manifest["files"].as_array().unwrap();
-    assert!(
-        rows.iter()
-            .all(|r| r["ok"] == false && r["status"] != "VERIFIED")
-    );
+    for r in rows {
+        if r["kind"] == "LIVE" {
+            assert_eq!(r["engine"], "live");
+            assert_eq!(r["status"], "LIVE");
+            assert_eq!(r["ok"], true);
+        } else {
+            assert_eq!(r["ok"], false);
+            assert_ne!(r["status"], "VERIFIED");
+            assert_eq!(r["engine"], "directory");
+        }
+    }
     for (path, bytes) in expected {
         let row = rows
             .iter()
@@ -167,7 +174,9 @@ fn an_exfat_stick_is_listed_scanned_and_recovered() {
     .ok()
     .json();
     assert_eq!(quick["filesystem"], "exfat");
-    assert_eq!(quick["candidates"], 2);
+    assert_eq!(quick["candidates"], 3);
+    assert_eq!(quick["live_files"]["count"], 1);
+    assert_eq!(quick["deleted_files"]["count"], 2);
     assert!(!dir.path().join("c.sqlite").exists());
 
     let scan = necrofs(
@@ -185,7 +194,9 @@ fn an_exfat_stick_is_listed_scanned_and_recovered() {
     )
     .ok()
     .json();
-    assert_eq!(scan["candidates"], 2, "{scan}");
+    assert_eq!(scan["candidates"], 3, "{scan}");
+    assert_eq!(scan["live_files"], 1, "{scan}");
+    assert_eq!(scan["deleted_files"], 2, "{scan}");
     assert_eq!(scan["verified"], 0);
     assert_eq!(scan["journal"], false);
 
@@ -304,7 +315,9 @@ fn fat32_and_fat16_images_recover_deleted_files() {
         .ok()
         .json();
         assert_eq!(scan["filesystem"], format!("fat{bits}"));
-        assert_eq!(scan["candidates"], 2, "{scan}");
+        assert_eq!(scan["candidates"], 3, "{scan}");
+        assert_eq!(scan["live_files"], 1, "{scan}");
+        assert_eq!(scan["deleted_files"], 2, "{scan}");
         let target = dir.path().join("out");
         necrofs(
             dir.path(),

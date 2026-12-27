@@ -1,6 +1,6 @@
 //! Drawing and keys without a terminal, so that they run on every system. Rows are made up.
 use super::{
-    app::{Action, App, Dialog, Place, Side},
+    app::{Action, App, Place, Side},
     engine::{Disk, Exported, Preflight, Probe, Reply, Slice, Target, Task, Trouble},
     lang::Lang,
     link::{DiskRow, Match, Opened, Seen},
@@ -324,18 +324,19 @@ fn folders_filters_and_order() {
         KeyCode::Down,
         KeyCode::Down,
         KeyCode::Down,
+        KeyCode::Down,
         KeyCode::Char(' '),
+        KeyCode::Right,
+        KeyCode::Char(' '),
+        KeyCode::Right,
+        KeyCode::Right,
+        KeyCode::Char(' '),
+        KeyCode::Right,
+        KeyCode::Char(' '),
+        KeyCode::Enter,
     ] {
         press(&mut app, code);
     }
-    for _ in 0..2 {
-        press(&mut app, KeyCode::Right);
-        if let Some(Dialog::Form(_)) = app.dialogs.last() {}
-    }
-    press(&mut app, KeyCode::Char(' '));
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Char(' '));
-    press(&mut app, KeyCode::Enter);
     assert_eq!(list(&app), ["photos/ 1 1"]);
     assert_eq!(app.list.as_ref().unwrap().marked, 3);
     press(&mut app, KeyCode::F(8));
@@ -471,7 +472,7 @@ fn an_older_console_gets_plain_lines_but_keeps_hangul() {
     let mut app = browsing(Lang::KO);
     app.charset = Charset::PlainLines;
     let text = show(&mut app, 80, 24);
-    assert!(text.contains("지워진 파일") && text.contains("+---"));
+    assert!(text.contains("파일: /") && text.contains("+---"));
     assert!(
         !text.contains(['═', '║', '╔', '─', '·', '►', '█']),
         "{text}"
@@ -514,7 +515,7 @@ fn the_mouse_reaches_rows_keys_and_menus() {
     };
     click(&mut app, "work");
     click(&mut app, "work");
-    assert!(show(&mut app, 100, 24).contains("Deleted: /work"));
+    assert!(show(&mut app, 100, 24).contains("Files: /work"));
     click(&mut app, "Time");
     assert_eq!(app.place, Place::Times);
     click(&mut app, "View");
@@ -1004,7 +1005,7 @@ fn an_exfat_volume_is_scanned_previewed_and_explained() {
     let progress = crate::progress::Progress::new(false);
     let catalog = dir.path().join("c.sqlite");
     for depth in [Depth::Quick, Depth::Full] {
-        let scanned = super::link::scan(&image, None, &catalog, depth, &progress).unwrap();
+        let scanned = super::link::scan(&image, None, &catalog, depth, &[], &progress).unwrap();
         assert_eq!(scanned.rows.len(), 1);
         let row = &scanned.rows[0];
         assert_eq!(row.event.status, "UNVERIFIED");
@@ -1055,7 +1056,7 @@ fn an_ntfs_volume_is_scanned_previewed_and_explained() {
     let progress = crate::progress::Progress::new(false);
     let catalog = dir.path().join("ntfs.sqlite");
     for depth in [Depth::Quick, Depth::Full] {
-        let scanned = super::link::scan(&image, None, &catalog, depth, &progress).unwrap();
+        let scanned = super::link::scan(&image, None, &catalog, depth, &[], &progress).unwrap();
         assert_eq!(scanned.rows.len(), 1);
         let row = &scanned.rows[0];
         assert_eq!(row.event.evidence.confidence, "MFT_RESIDENT");
@@ -1082,4 +1083,283 @@ fn an_ntfs_volume_is_scanned_previewed_and_explained() {
         }
     }
     assert!(catalog.exists());
+}
+
+#[test]
+fn partition_editor_stages_undos_discards_and_writes_with_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("tui_part.img");
+    let size = 32 * MIB;
+    {
+        let f = std::fs::File::create(&img).unwrap();
+        f.set_len(size).unwrap();
+    }
+    let orig = std::fs::read(&img).unwrap();
+
+    let open_app = |lang: Lang| {
+        let mut a = app(lang);
+        a.reply(Reply::Opened(
+            img.clone(),
+            Ok(Disk {
+                path: img.clone(),
+                size,
+                regions: Vec::new(),
+                refused: Vec::new(),
+                notes: Vec::new(),
+                deep: false,
+            }),
+        ));
+        a.side = Side::Right;
+        a
+    };
+
+    // 1. Open with `p`, stage init GPT, press Esc -> DiscardConfirm -> discard leaves .img untouched.
+    let mut a = open_app(Lang::EN);
+    press(&mut a, KeyCode::Char('p'));
+    assert!(a.part_editor.is_some());
+    press(&mut a, KeyCode::Char('i'));
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 1);
+    press(&mut a, KeyCode::Esc); // opens DiscardConfirm (default button is Stay)
+    press(&mut a, KeyCode::Enter); // Stay keeps staged changes
+    assert!(a.part_editor.is_some());
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 1);
+    press(&mut a, KeyCode::Esc); // reopen DiscardConfirm
+    press(&mut a, KeyCode::Left); // select Discard
+    press(&mut a, KeyCode::Enter); // confirms Discard
+    assert!(a.part_editor.is_none());
+    assert_eq!(std::fs::read(&img).unwrap(), orig);
+
+    // 2. Stage init GPT -> add -> delete -> undo delete -> wrong confirm writes 0 bytes -> right confirm writes GPT + disk-only notice.
+    let mut a = open_app(Lang::EN);
+    press(&mut a, KeyCode::Char('p'));
+    press(&mut a, KeyCode::Char('i'));
+    press(&mut a, KeyCode::Enter); // init GPT
+    press(&mut a, KeyCode::Char('a'));
+    press(&mut a, KeyCode::Enter); // add default linux partition
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 2);
+    assert_eq!(
+        a.part_editor.as_ref().unwrap().plan.after.entries().len(),
+        1
+    );
+    // Row 0 is the 34..=2047 alignment gap; row 1 is the newly added 1 MiB-aligned partition.
+    press(&mut a, KeyCode::Home);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char('d')); // stage delete
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 3);
+    assert_eq!(
+        a.part_editor.as_ref().unwrap().plan.after.entries().len(),
+        0
+    );
+    press(&mut a, KeyCode::Char('u')); // undo delete
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 2);
+    assert_eq!(
+        a.part_editor.as_ref().unwrap().plan.after.entries().len(),
+        1
+    );
+
+    // Render one frame in English and Korean to ensure clean layout with no panics.
+    let mut scr = Screen::new(100, 30, Charset::Full);
+    view::draw(&mut a, &mut scr);
+    a.lang = Lang::KO;
+    let mut scr_ko = Screen::new(100, 30, Charset::Full);
+    view::draw(&mut a, &mut scr_ko);
+    a.lang = Lang::EN;
+
+    // Wrong confirmation string writes 0 bytes.
+    press(&mut a, KeyCode::Char('w'));
+    for ch in "wrong.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(std::fs::read(&img).unwrap(), orig);
+    press(&mut a, KeyCode::Enter); // dismiss error dialog
+
+    // Exact filename confirmation writes valid GPT, shows disk-only notice, and triggers reload.
+    press(&mut a, KeyCode::Char('w'));
+    for ch in "tui_part.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let written_bytes = std::fs::read(&img).unwrap();
+    assert_eq!(&written_bytes[510..512], &[0x55, 0xaa]);
+    assert_eq!(&written_bytes[512..520], b"EFI PART");
+    assert_eq!(
+        &written_bytes[written_bytes.len() - 512..written_bytes.len() - 504],
+        b"EFI PART"
+    );
+    // Draw Result dialog and confirm disk-only notice and backup path are shown.
+    let shown_en = show(&mut a, 100, 30);
+    assert!(
+        shown_en.contains("kernel was not") && shown_en.contains("notified; re-plug"),
+        "{shown_en}"
+    );
+    assert!(shown_en.contains(".nfpart"), "{shown_en}");
+    // Dismiss Result dialog -> editor closes cleanly and app.engine.job is reloading app.disk.
+    press(&mut a, KeyCode::Enter);
+    assert!(a.part_editor.is_none());
+    assert!(a.engine.job.is_some(), "reload job should have started");
+    let reply = a
+        .engine
+        .replies
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    a.reply(reply);
+    assert_eq!(a.disk.as_ref().unwrap().as_ref().unwrap().regions.len(), 1);
+}
+
+#[test]
+fn partition_editor_resizes_ext4_partition_with_confirmation() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("tui_resize.img");
+    let packed = std::fs::File::open(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/images/F2/before.img.zst"),
+    )
+    .unwrap();
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(packed).unwrap();
+    let mut f2_raw = Vec::new();
+    decoder.read_to_end(&mut f2_raw).unwrap();
+    let orig_part_len = f2_raw.len() as u64; // 64 MiB
+    let disk_size = 72 * MIB;
+
+    // Build a minimal valid GPT disk placing Ext4 F2 at offset 1 MiB.
+    {
+        let mut f = std::fs::File::create(&img).unwrap();
+        f.set_len(disk_size).unwrap();
+        f.seek(SeekFrom::Start(MIB)).unwrap();
+        f.write_all(&f2_raw).unwrap();
+        let last_lba = disk_size / 512 - 1;
+        let mut mbr = [0u8; 512];
+        mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
+        mbr[446 + 4] = 0xee;
+        mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+        mbr[446 + 12..446 + 16].copy_from_slice(&(last_lba as u32).to_le_bytes());
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&mbr).unwrap();
+        let mut entries = vec![0u8; 128 * 128];
+        let e = &mut entries[..128];
+        e[0..16]
+            .copy_from_slice(b"\xaf\x3d\xc6\x0f\x83\x84\x72\x47\x8e\x79\x3d\x69\xd8\x47\x7d\xe4");
+        e[16] = 1;
+        let start_lba = MIB / 512;
+        let end_lba = start_lba + orig_part_len / 512 - 1;
+        e[32..40].copy_from_slice(&start_lba.to_le_bytes());
+        e[40..48].copy_from_slice(&end_lba.to_le_bytes());
+        let crc = |b: &[u8]| {
+            let mut c = flate2::Crc::new();
+            c.update(b);
+            c.sum()
+        };
+        let ecrc = crc(&entries);
+        for (hdr_lba, alt_lba, tbl_lba) in [(1u64, last_lba, 2u64), (last_lba, 1u64, last_lba - 32)]
+        {
+            let mut h = [0u8; 512];
+            h[0..8].copy_from_slice(b"EFI PART");
+            h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+            h[12..16].copy_from_slice(&92u32.to_le_bytes());
+            h[24..32].copy_from_slice(&hdr_lba.to_le_bytes());
+            h[32..40].copy_from_slice(&alt_lba.to_le_bytes());
+            h[40..48].copy_from_slice(&34u64.to_le_bytes());
+            h[48..56].copy_from_slice(&(last_lba - 33).to_le_bytes());
+            h[56..72].copy_from_slice(&[9u8; 16]);
+            h[72..80].copy_from_slice(&tbl_lba.to_le_bytes());
+            h[80..84].copy_from_slice(&128u32.to_le_bytes());
+            h[84..88].copy_from_slice(&128u32.to_le_bytes());
+            h[88..92].copy_from_slice(&ecrc.to_le_bytes());
+            let hc = crc(&h[..92]);
+            h[16..20].copy_from_slice(&hc.to_le_bytes());
+            f.seek(SeekFrom::Start(hdr_lba * 512)).unwrap();
+            f.write_all(&h).unwrap();
+            f.seek(SeekFrom::Start(tbl_lba * 512)).unwrap();
+            f.write_all(&entries).unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+
+    let expected_json: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/images/F2/expected.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut a = app(Lang::EN);
+    a.reply(Reply::Opened(
+        img.clone(),
+        Ok(Disk {
+            path: img.clone(),
+            size: disk_size,
+            regions: Vec::new(),
+            refused: Vec::new(),
+            notes: Vec::new(),
+            deep: false,
+        }),
+    ));
+    a.side = Side::Right;
+
+    // Open Partition Editor with `p`, select partition 1 (row 1 after initial alignment gap), press `s`.
+    press(&mut a, KeyCode::Char('p'));
+    assert!(a.part_editor.is_some());
+    press(&mut a, KeyCode::Home);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char('s'));
+    // Clear prefilled size and type `32MiB`.
+    for _ in 0..20 {
+        press(&mut a, KeyCode::Backspace);
+    }
+    for ch in "32MiB".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let editor = a.part_editor.as_ref().unwrap();
+    assert_eq!(editor.plan.pending(), 1);
+    assert_eq!(editor.plan.pending_resizes.len(), 1);
+    assert_eq!(editor.plan.pending_resizes[0].plan.direction, "shrink");
+    assert_eq!(editor.plan.pending_resizes[0].target_len, 32 * MIB);
+
+    // Confirm write with exact filename.
+    let shown_stage = show(&mut a, 100, 30);
+    assert!(shown_stage.contains("RESIZE"), "{shown_stage}");
+    press(&mut a, KeyCode::Char('w'));
+    for ch in "tui_resize.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let shown_done = show(&mut a, 100, 30);
+    assert!(shown_done.contains(".nfpart"), "{shown_done}");
+
+    // Verify GPT partition 1 shrunk to 32 MiB and every live file matches F2 expected SHA-256.
+    let plan_after = crate::part::PartPlan::load(&img).unwrap();
+    assert_eq!(plan_after.before.entries()[0].len_bytes(512), 32 * MIB);
+    let meta = std::fs::metadata(&img).unwrap();
+    let mut reader = crate::safety::reader::BlockReader::open_raw(&img, &meta).unwrap();
+    reader.narrow(MIB, 32 * MIB).unwrap();
+    let sb = crate::fs_ext::superblock::Superblock::read(&mut reader).unwrap();
+    assert_eq!(sb.block_count * u64::from(sb.block_size), 32 * MIB);
+    let live_entries = crate::fs_ext::live::walk(&mut reader, &sb).unwrap();
+    let live_map: std::collections::BTreeMap<_, _> = live_entries
+        .into_iter()
+        .filter(|e| e.kind == "file")
+        .map(|e| (e.path, (e.sha256, e.size)))
+        .collect();
+    let rows = expected_json["files"]
+        .as_array()
+        .or_else(|| expected_json.as_array())
+        .unwrap();
+    for row in rows {
+        if row.get("kind").and_then(|v| v.as_str()) == Some("dir") {
+            continue;
+        }
+        if let (Some(p), Some(h)) = (
+            row.get("path").and_then(|v| v.as_str()),
+            row.get("sha256").and_then(|v| v.as_str()),
+        ) {
+            let (got_h, _) = live_map.get(p).unwrap_or_else(|| panic!("missing {p}"));
+            assert_eq!(got_h.as_deref(), Some(h), "hash mismatch for {p}");
+        }
+    }
 }

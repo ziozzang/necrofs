@@ -1,10 +1,19 @@
 # necrofs
 
-Ext3·Ext4 디스크, USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16, macOS의 HFS+·HFSX·비암호화 APFS 볼륨, 그리고 Windows NTFS 볼륨에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
+Ext3·Ext4 디스크, USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16, macOS의 HFS+·HFSX·비암호화 APFS 볼륨, 그리고 Windows NTFS 볼륨에서 지워진 파일을 이름과 함께 되살린다. 물리 디스크, 원시 `.img`, 가상 디스크 컨테이너(`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`)를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
 
 ![왼쪽은 지워진 파일, 오른쪽은 복구할 폴더](docs/images/files.ko.png)
 
 **먼저 그 디스크를 그만 쓴다.** 무엇이든 새로 쓰면 지워진 파일이 영영 사라질 수 있다. 마운트를 풀고, 되살린 파일은 다른 디스크에 저장한다.
+
+## 랜섬웨어 감염이나 불의의 디스크 사고로 파일을 잃었나요?
+
+전원을 끄고 감염·손상된 디스크를 부팅하거나 마운트하지 않은 채, 다른 컴퓨터에서 읽기 전용으로 바로 확인해 볼 수 있다.
+
+- **흔적이 덮이기 전에 지워진 원본 회수**: 많은 랜섬웨어는 암호화한 새 파일을 만들고 원본을 삭제하거나, 사고 직전의 스냅샷·저널 기록을 남긴다. necrofs는 마운트 없이 디스크와 이미지를 철저히 읽기 전용으로 읽으므로, 부팅이나 마운트로 저널이 덮이기 전에 **Ext3/Ext4 JBD2 저널**, **APFS 스냅샷·체크포인트**, **HFS+ 원형 저널**, **NTFS `$MFT` / `$UsnJrnl`**, **FAT/exFAT 디렉터리 항목**에서 지워진 원본을 꺼낼 수 있다.
+- **마운트 없는 교차 OS 긴급 복사**: 부팅되지 않는 디스크, 다른 운영체제에서 쓰던 USB 메모리, 가상 머신·디스크 컨테이너 이미지(`.img`, `.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`) 안의 Linux Ext, macOS HFS+/APFS(Linux·Windows에서 한글 NFD→NFC 자동 조합 포함), Windows NTFS, FAT/exFAT 파일을 운영체제에 상관없이 직접 읽고 꺼낸다.
+- **정적 실행 파일 하나로 사고 대응 전 과정 처리**: 상태가 나쁜 디스크를 불량 섹터 지도·이어받기와 함께 안전하게 복제하고(`necrofs image create`), 파일을 검사·추출하며(`necrofs scan`·`dump`·`tui`), 범위·SHA-256 검증을 거쳐 복원하거나(`necrofs image write`), 필요한 경우 특정 민감 파일과 저널 흔적만 골라 0으로 지울 수 있다(`necrofs wipe`, 쓰기 확인 가드 적용).
+- **정직한 한계**: 제자리(in-place) 바이트 덮어쓰기, SSD TRIM·플래시 웨어 레벨링으로 사라진 데이터, 잠긴 BitLocker 및 암호화된 APFS 볼륨은 되돌릴 수 없다.
 
 ## 설치
 
@@ -45,7 +54,9 @@ sudo ./necrofs                       # 화면: 디스크 고르기, 검사, 파�
 ```sh
 necrofs devices                                   # 어떤 디스크가 있나
 necrofs devices --source /dev/sdb                 # 그 디스크에 무엇이 있나
-necrofs scan --quick --source /dev/sdb --partition 2     # 몇 초: 저널이 기억하는 것
+necrofs scan --only '*.docx' --source /dev/sdb --partition 2   # 빠름: 전체 해시 없이 생존·삭제 파일 찾기
+necrofs dump --only /work/report.pdf --source /dev/sdb --partition 2 --target /other-disk/selected
+necrofs scan --quick --source /dev/sdb --partition 2     # 몇 초: 생존 파일 + 저널이 기억하는 것
 necrofs scan --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite    # 전부
 necrofs dump --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite --target /other-disk/recovered
 ```
@@ -110,6 +121,19 @@ necrofs는 NTFS 볼륨(주·예비 부트 섹터, MBR·GPT·원시 이미지)을
 - 엔진 `mft`(`--filter engine:mft`)와 정직한 근거 단계를 쓴다: MFT 내부 데이터는 `MFT_RESIDENT`, 보강된 외부 구간은 `RECORDED_RUN`, 미보강 구간은 `HEURISTIC`, 재사용 클러스터는 `PARTIAL`과 `reused_by`, 비-sparse 전부 0 파일은 `TRIMMED_SUSPECT`. Microsoft가 공개하지 않은 `$LogFile` redo/undo 전체 재실행은 시도하지 않으며 Ext 방식 `VERIFIED`는 붙이지 않는다.
 - BitLocker(`-FVE-FS-`)와 EFS 암호화 스트림은 짐작하지 않고 정직하게 알린다. 지금까지는 시험이 만든 그림 파일만 읽어 봤고 Windows나 `mkntfs`가 만든 볼륨은 아직 읽어 보지 않았다.
 
+## 가상 디스크 컨테이너와 이미지 복제
+
+necrofs는 파일 확장자가 아니라 매직 바이트로 **VHD**(고정/동적), **VHDX**(고정/동적, CRC-32C 검증), **QCOW / QCOW2**(v1/v2/v3, zlib deflate), **VMDK**(`KDMV` monolithicSparse·streamOptimized·안전한 단일 평면 서술 파일), **VDI**(고정/동적), **DMG**(Apple UDIF: raw·zero·zlib·LZFSE) 컨테이너를 읽기 전용으로 자동 판별한다. 기존 명령(`devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`)이 컨테이너 안의 파티션과 Ext·FAT/exFAT·HFS+/APFS·NTFS 볼륨을 그대로 읽는다. 차분·backing file·암호화·로그 재실행 필요·미지원 압축 컨테이너는 정직하게 거부한다.
+
+```sh
+necrofs image create --source /dev/sdb --out /다른디스크/backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out /다른디스크/part1.img --map /다른디스크/part1.map.json --resume
+necrofs image write --source /다른디스크/backup.img --target /dev/sdc --dry-run
+```
+
+- `necrofs image create`는 `whole_disk`와 `partition`을 구분해 읽기 전용으로 raw `.img`를 뜨며, 불량 섹터 재시도·0 채움·병합 `bad_ranges` 지도, 원자적 체크포인트/이어받기, 스트리밍 SHA-256, `<OUT>.json` 부가 메타데이터를 남긴다.
+- `necrofs image write`는 raw `.img`나 지원 컨테이너(실시간 해제)를 마운트되지 않고 시스템 디스크가 아닌 대상에 기록한다. `SCOPE_MISMATCH`와 크기 초과를 거부하며, 기본은 `--dry-run`, 실제 기록에는 `--allow-write`와 `--i-understand-this-erases` 둘 다 필수고 `--agent`에서는 무조건 거부한다(종료 22). 완료 뒤 재읽기 SHA-256 검증이 기본이다. 지금까지는 합성 이미지로만 시험했다.
+
 ## 화면으로 쓰기
 
 터미널에서 `necrofs`를 실행한다. 디스크나 이미지를 바로 열려면 `necrofs tui --source disk.img`를 쓴다.
@@ -165,3 +189,42 @@ necrofs dump --source copy.img --target restored.img --target-kind image
 ## 자동 복구 절차
 
 `necrofs agent-guide --ko`로 내장 안내를 읽는다. `necrofs --agent plan --source copy.img --target restored`는 파일을 만들지 않고 실행할 명령과 인자를 보여 준다. 에이전트는 표준 출력의 마지막 result와 복구 파일별 manifest 판정을 확인한다. `necrofs filter --source copy.img --filter status:partial`로 부분 복구 후보를 볼 수 있다.
+
+## 선택 제로필 (`wipe`)
+
+일반 명령은 모두 끝까지 원본 읽기 전용(`O_RDONLY`)이다. 다른 살아 있는 파일이나 삭제 파일은 건드리지 않고 특정 파일의 데이터 영역·메타데이터·저널 기록만 0으로 채워야 할 때는 전용 `necrofs wipe` 명령을 쓴다:
+
+```sh
+# 기본 드라이런: 덮어쓸 바이트 구간과 경고만 출력하고 0바이트도 쓰지 않음
+necrofs wipe --source copy.img --match "secret.txt" --json
+
+# 사본 정제 모드: 원본은 읽기 전용(O_RDONLY)으로만 읽고 새 이미지 작성
+necrofs wipe --source copy.img --match "secret.txt" --out-image sanitized.img
+
+# 원본 직접 소거(언마운트 필수, 두 옵션 모두 필수, --agent 모드에서는 무조건 거부)
+necrofs wipe --source copy.img --match "secret.txt" --allow-write --i-understand-this-erases
+```
+
+- 지원 형식: Ext3/Ext4(JBD2 `csum_v2`/`csum_v3` 체크섬 재계산 포함), FAT12/16/32·exFAT, NTFS(USA 픽스업 재봉인 및 `$UsnJrnl:$J`/`$LogFile` 마스킹), HFS+/HFSX(원형 저널 체크섬 재계산 포함). `--clear-journal`을 주면 저널 영역 전체를 0으로 초기화한다.
+- **APFS**는 CoW 스냅샷과 연쇄 Fletcher-64 체크섬 때문에 컨테이너를 깨뜨릴 수 있어 정직하게 거부한다(`APFS_COW_UNSUPPORTED`).
+- **물리적 한계(`SSD_WEAR_LEVELING_CAVEAT`)**: SSD·NVMe·USB 플래시에서는 논리 블록을 0으로 덮어도 FTL 웨어 레벨링 때문에 기존 물리 셀에 잔존 데이터가 남을 수 있다.
+
+## 파티션 테이블 편집기·오프라인 크기 변경 (`part`·TUI)
+
+raw 디스크나 raw `.img` 파일의 GPT/MBR 파티션 테이블을 조회·초기화·추가·수정·확장·**오프라인 크기 변경(파티션+파일시스템 동시)**·삭제하고, 손상된 GPT 사본을 복구하거나 파일시스템 서명(Ext2/3/4, FAT12/16/32/exFAT, NTFS, HFS+/HFSX, APFS)으로 잃어버린 파티션을 되살리며 `.nfpart` 백업·복원을 수행할 수 있다. CLI(`necrofs part ...`)와 TUI 대상 화면의 **`p`** 키(`파일 -> 파티션 편집`, 크기 변경은 **`s`** 키)에서 모두 지원한다.
+
+```sh
+# 읽기 전용 조회와 드라이런 미리 보기(기본값, 0바이트 기록)
+necrofs part list --source copy.img
+necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
+necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
+necrofs part recover --source copy.img --dry-run
+
+# 실제 디스크 쓰기(두 옵션 모두 필수, 자동 .nfpart 백업, --agent에서는 거부)
+necrofs part resize --source copy.img --partition 1 --size 32MiB --allow-write --i-understand-this-erases copy.img
+```
+
+- **오프라인 리사이저 엔진**: **FAT16/FAT32**, **exFAT**(앞쪽 빈 공간이 흩어지면 옮긴 `NoFatChain` 파일 변환), **Ext2/Ext3/Ext4**(데이터·디렉터리·extent 분할·뒤쪽 그룹 inode·하드링크·`metadata_csum` CRC32C), **NTFS**(실행 목록·ADS·`$Bitmap`·USA 픽스업·백업 부트 섹터), **HFS+/HFSX**(데이터·리소스 포크·백업 볼륨 헤더)의 확장과 뒤쪽 데이터 재배치 축소를 지원한다. **APFS**는 정직하게 거부한다(`APFS_RESIZE_UNSUPPORTED`, `diskutil apfs resizeContainer` 안내).
+- **안전한 순서와 디스크 전용 기록**: 축소는 뒤쪽 데이터를 옮기고 파일시스템을 동기화한 **뒤** 파티션 끝을 줄이고, 확장은 파티션 끝을 늘리고 동기화한 **뒤** 파일시스템을 확장한다. `necrofs`는 디스크·이미지 섹터에만 기록하고(`sync_all()`), OS 커널에는 알리지 않는다(`BLKPG`, `BLKRRPART`, `IOCTL_DISK_UPDATE_PROPERTIES` 미호출). OS가 새 배치를 인식하게 하려면 디스크를 다시 연결하거나 OS 도구(`partprobe` 등)를 실행하세요.
+- **안전장치**: 가상 디스크 컨테이너(`READONLY_CONTAINER`), 더러운 파일시스템(`DIRTY_FILESYSTEM`), 공간 부족(`INSUFFICIENT_SPACE`), 겹침 확장(`OVERLAPPING_PARTITION`), 시스템·부팅 디스크(`SYSTEM_DISK`, 종료 22), 마운트된 디스크·파티션(`LIVE_SOURCE`, 종료 22), `--agent` 원본 쓰기(`HUMAN_REQUIRED`, 종료 22)를 거부하며, 쓰기 전 검증된 `.nfpart` 백업을 자동 생성한다(`necrofs part restore-backup`으로 바이트 단위 원복 가능).

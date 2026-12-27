@@ -7,6 +7,7 @@ mod help;
 mod lang;
 mod link;
 mod model;
+mod part_ui;
 mod preview;
 mod region;
 mod screen;

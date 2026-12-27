@@ -173,19 +173,24 @@ pub(crate) fn quick_scan(
             .cmp(&a.event.size)
             .then_with(|| a.event.path.cmp(&b.event.path))
     });
-    let deleted = summary(&rows)?;
+    let (live_rows, deleted_rows): (Vec<_>, Vec<_>) =
+        rows.iter().partition(|c| c.event.kind == "LIVE");
+    let live = summary(&live_rows.into_iter().cloned().collect::<Vec<_>>())?;
+    let deleted = summary(&deleted_rows.into_iter().cloned().collect::<Vec<_>>())?;
     let conclusion = if deleted.count > 0 {
         "DELETED_ENTRIES_FOUND"
+    } else if live.count > 0 {
+        "LIVE_FILES_ONLY"
     } else {
         "NO_DELETED_ENTRIES"
     };
-    let advice = "A quick scan of FAT or exFAT reads the folders and the deleted files' clusters but does not hash the source or build a catalog. Run a full scan before recovering.";
+    let advice = "A quick scan of FAT or exFAT reads the folders and live/deleted entries without hashing the source or building a catalog. Run a full scan before recovering.";
     let full = full_command(opts);
     if opts.json || output.agent {
         let largest: Vec<_> = rows
             .iter()
             .take(5)
-            .map(|c| json!({"path":c.event.path, "size_bytes":c.event.size, "status":c.event.status, "kind":c.event.kind, "confidence":c.event.evidence.confidence}))
+            .map(|c| json!({"path":c.event.path, "size_bytes":c.event.size, "status":c.event.status, "kind":c.event.kind, "engine":c.event.evidence.engine, "confidence":c.event.evidence.confidence}))
             .collect();
         return output.report(&json!({
             "scan_kind":"quick", "estimate":true, "filesystem":kind.name(), "journal":false,
@@ -195,8 +200,8 @@ pub(crate) fn quick_scan(
             "metadata_view":"clean",
             "source_access":access.as_str(), "source_state":source.state(),
             "needs_recovery":false, "replayed_blocks":0,
-            "candidates":deleted.count, "named":deleted.named, "total_bytes":deleted.total_bytes,
-            "deleted_files":deleted, "previous_versions":Summary::default(),
+            "candidates":rows.len(), "named":live.named + deleted.named, "total_bytes":live.total_bytes + deleted.total_bytes,
+            "live_files":live, "deleted_files":deleted, "previous_versions":Summary::default(),
             "latest_deleted_at":null, "largest_files":largest,
             "warnings":warnings
         }));
@@ -207,8 +212,10 @@ pub(crate) fn quick_scan(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "Quick scan of a {} volume: folders and deleted entries. Not examined: source_hash.",
-        kind.name()
+        "Quick scan of a {} volume: folders and live/deleted entries. Not examined: source_hash. (live: {}, deleted: {})",
+        kind.name(),
+        live.count,
+        deleted.count
     )?;
     let statuses = deleted
         .by_status
@@ -231,8 +238,12 @@ pub(crate) fn quick_scan(
     for c in rows.iter().take(5) {
         writeln!(
             out,
-            "{} bytes  {}  {}  {}",
-            c.event.size, c.event.status, c.event.evidence.confidence, c.event.path
+            "{}  {} bytes  {}  {}  {}",
+            recover::kind_tag(&c.event.kind),
+            c.event.size,
+            c.event.status,
+            c.event.evidence.confidence,
+            c.event.path
         )?;
     }
     writeln!(out, "{advice}\nNext: {full}")?;
@@ -362,6 +373,42 @@ fn coverage(found: &Full) -> Value {
         "superblock_source":found.boot_source})
 }
 
+/// Targeted fast `scan --only` / `filter --only` on FAT or exFAT (no full-source hash).
+pub(crate) fn targeted_scan(
+    opts: &Scan,
+    output: Output,
+    list: bool,
+    (source, mut reader): (Source, BlockReader),
+) -> Result<()> {
+    let access = source.access()?;
+    let progress = Progress::new(output.agent);
+    let sentinel = watch(&source, &mut reader)?;
+    let volume = Volume::open(&mut reader, &progress)?;
+    sentinel.check(&mut reader)?;
+    let mut rows = volume.candidates_filtered(&mut reader, &progress, &opts.only)?;
+    sentinel.check(&mut reader)?;
+    let mut warnings = vec![NO_JOURNAL.to_owned()];
+    warnings.extend(volume.warnings.iter().cloned());
+    warnings.extend(source.warnings());
+    mark_read_errors(&reader, &mut rows, &mut warnings);
+    rows.retain(|c| catalog::selected(opts, c));
+    recover::push_no_match(&rows, &mut warnings);
+    recover::report_targeted(
+        opts,
+        output,
+        list,
+        volume.geometry.kind.name(),
+        false,
+        0,
+        access.as_str(),
+        source.state(),
+        volume.geometry.boot_source,
+        &["directory_entries"],
+        rows,
+        warnings,
+    )
+}
+
 /// `scan --full` and `filter` on a FAT or exFAT volume.
 pub(crate) fn scan(
     opts: &Scan,
@@ -378,6 +425,7 @@ pub(crate) fn scan(
             .filter(|c| c.event.status == status)
             .count()
     };
+    let (live_count, deleted_count, prev_count) = recover::split_kinds(&found.view.rows);
     let partial = count("PARTIAL");
     let cover = coverage(&found);
     let merge = |report: &mut Value| {
@@ -389,14 +437,14 @@ pub(crate) fn scan(
         found.view.rows.sort_by(|a, b| {
             (&a.event.path, &a.content_sha256).cmp(&(&b.event.path, &b.content_sha256))
         });
-        let mut report = json!({"metadata_view":"clean","files":found.view.rows,"warnings":found.view.warnings,"source_sha256":found.digest});
+        let mut report = json!({"metadata_view":"clean","live_files":live_count,"deleted_files":deleted_count,"previous_versions":prev_count,"files":found.view.rows,"warnings":found.view.warnings,"source_sha256":found.digest});
         merge(&mut report);
         return output.report(&report);
     }
     if opts.json || output.agent {
         let mut report = json!({"metadata_view":"clean","source_sha256":found.digest,
             "candidates":found.view.rows.len(),"verified":0,"partial":partial,
-            "deleted_files":found.view.rows.len(),"previous_versions":0,
+            "live_files":live_count,"deleted_files":deleted_count,"previous_versions":prev_count,
             "inferred_from_free_space":0,"needs_recovery":false,"replayed_blocks":0,
             "warnings":found.view.warnings});
         merge(&mut report);
@@ -408,10 +456,9 @@ pub(crate) fn scan(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "Full scan of a {} volume (no journal): {} deleted files, {} partial, none verified, in {}",
+        "Full scan of a {} volume (no journal): {} candidates (live: {live_count}, deleted: {deleted_count}), {partial} partial, in {}",
         found.kind.name(),
         found.view.rows.len(),
-        partial,
         opts.catalog.display()
     )?;
     if found.limited {
@@ -442,6 +489,64 @@ pub(crate) fn export(
     destination: Destination,
 ) -> Result<Option<Exported>> {
     let wanted = |c: &Candidate| picked.is_none_or(|p| p.contains(&Pick::of(c)));
+    if opts.scan.is_targeted() {
+        let (source, mut reader) = opened;
+        source.access()?;
+        let sentinel = watch(&source, &mut reader)?;
+        let volume = Volume::open(&mut reader, progress)?;
+        sentinel.check(&mut reader)?;
+        let mut rows = volume.candidates_filtered(&mut reader, progress, &opts.scan.only)?;
+        let mut warnings = vec![NO_JOURNAL.to_owned()];
+        warnings.extend(volume.warnings.iter().cloned());
+        warnings.extend(source.warnings());
+        mark_read_errors(&reader, &mut rows, &mut warnings);
+        rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
+        recover::push_no_match(&rows, &mut warnings);
+        let plan = destination.plan(opts, &mut rows.iter(), &warnings, 0)?;
+        if opts.dry_run {
+            return planned(&plan).map(|()| None);
+        }
+        if let Some(picked) = picked {
+            let present: BTreeSet<_> = rows.iter().map(Pick::of).collect();
+            if present != *picked {
+                return Err(Error::Invalid(
+                    "a marked file is missing from the targeted scan. Scan the source again".into(),
+                ));
+            }
+        }
+        let size_bytes = plan.size_bytes;
+        let view = Snapshot {
+            rows,
+            replayed: 0,
+            dirty: false,
+            warnings,
+            limits: opts.scan.limits(None),
+        };
+        let staged = recover::stage(
+            opts,
+            &destination,
+            &source,
+            Written {
+                digest: None,
+                view,
+                size_bytes,
+                limits_reached: Vec::new(),
+            },
+            progress,
+            &mut FatFiles {
+                volume: &volume,
+                reader: &mut reader,
+            },
+        )?;
+        return recover::publish_with_check(
+            staged,
+            &destination,
+            &source,
+            &mut reader,
+            Some(&sentinel),
+            progress,
+        );
+    }
     let catalog_existed = opts.scan.catalog.try_exists()?;
     let found = inventory(&opts.scan, opts.dry_run, progress, opened)?;
     let Full {
@@ -489,7 +594,7 @@ pub(crate) fn export(
         &destination,
         &source,
         Written {
-            digest,
+            digest: Some(digest),
             view,
             size_bytes,
             limits_reached,

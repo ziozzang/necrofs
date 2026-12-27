@@ -42,6 +42,12 @@ pub(super) fn draw(app: &mut App, s: &mut Screen) {
         p.draw(s, app.lang, app.theme, loading);
         target_bar(app, s);
         preview_keys(app, s);
+    } else if app.part_editor.is_some() {
+        menu_bar(app, s);
+        target_bar(app, s);
+        if let Some(editor) = &mut app.part_editor {
+            editor.draw(s, app.lang, app.theme);
+        }
     } else {
         menu_bar(app, s);
         target_bar(app, s);
@@ -177,6 +183,7 @@ fn title(app: &App, s: &mut Screen, r: Rect, side: Side, heading: &str, path: &s
 struct Row {
     cells: Vec<(String, usize)>,
     style: Style,
+    kind: Option<Style>,
     state: Option<Style>,
     marked: bool,
 }
@@ -197,7 +204,7 @@ fn list(
     let t = app.theme;
     let mut y = r.y + 1;
     if let Some(cells) = header {
-        cells_at(s, r.x + 1, y, cells, t.heading(), None);
+        cells_at(s, r.x + 1, y, cells, t.heading(), None, None);
         y += 1;
     }
     let bottom = r.y + r.h - 1 - footer;
@@ -219,7 +226,8 @@ fn list(
         };
         s.fill(Rect::new(r.x + 1, y, width, 1), " ", style);
         let state = line.state.filter(|_| !here && !line.marked);
-        cells_at(s, r.x + 1, y, &line.cells, style, state);
+        let kind = line.kind.filter(|_| !here && !line.marked);
+        cells_at(s, r.x + 1, y, &line.cells, style, kind, state);
         app.hits
             .push((Rect::new(r.x + 1, y, width, 1), Hit::Row(side, i)));
         y += 1;
@@ -239,10 +247,17 @@ fn cells_at(
     y: usize,
     cells: &[(String, usize)],
     style: Style,
+    kind: Option<Style>,
     last: Option<Style>,
 ) {
     for (i, (cell, width)) in cells.iter().enumerate() {
-        let style = last.filter(|_| i + 1 == cells.len()).unwrap_or(style);
+        let style = if i + 1 == cells.len() {
+            last.unwrap_or(style)
+        } else if i + 2 == cells.len() {
+            kind.unwrap_or(style)
+        } else {
+            style
+        };
         s.put(x, y, *width, cell, style);
         x += width + 1;
     }
@@ -289,6 +304,7 @@ fn disk_row(app: &App, d: &DiskRow, width: usize) -> Row {
             app.theme.panel()
         },
         state: None,
+        kind: None,
         marked: false,
     }
 }
@@ -322,6 +338,7 @@ fn disks(app: &mut App, s: &mut Screen, r: Rect) {
                 (label, _) => Row {
                     cells: vec![(label.copied().unwrap_or("").to_owned(), width)],
                     style: t.folder(),
+                    kind: None,
                     state: None,
                     marked: false,
                 },
@@ -397,6 +414,7 @@ fn images(app: &mut App, s: &mut Screen, r: Rect) {
             0 => Row {
                 cells: vec![(l.t(" [ Back to disks ]").to_owned(), width)],
                 style: t.folder(),
+                kind: None,
                 state: None,
                 marked: false,
             },
@@ -446,6 +464,7 @@ fn local_row(app: &App, e: &super::files::LocalFile, width: usize) -> Row {
             t.folder()
         },
         state: None,
+        kind: None,
         marked: false,
     }
 }
@@ -528,6 +547,7 @@ fn regions(app: &mut App, s: &mut Screen, r: Rect) {
                 return Row {
                     cells: Vec::new(),
                     style: t.panel(),
+                    kind: None,
                     state: None,
                     marked: false,
                 };
@@ -536,6 +556,7 @@ fn regions(app: &mut App, s: &mut Screen, r: Rect) {
                 Slot::Search => Row {
                     cells: vec![(l.t(" [ Search for unlisted ext ranges... ]").into(), width)],
                     style: t.folder(),
+                    kind: None,
                     state: None,
                     marked: false,
                 },
@@ -548,6 +569,7 @@ fn regions(app: &mut App, s: &mut Screen, r: Rect) {
                         (String::new(), 6),
                     ],
                     style: t.faint(),
+                    kind: None,
                     state: None,
                     marked: false,
                 },
@@ -576,6 +598,7 @@ fn regions(app: &mut App, s: &mut Screen, r: Rect) {
                         } else {
                             t.faint()
                         },
+                        kind: None,
                         state: None,
                         marked: false,
                     }
@@ -631,9 +654,17 @@ fn regions(app: &mut App, s: &mut Screen, r: Rect) {
 
 fn state_style(app: &App, status: &str) -> Style {
     match status {
-        "VERIFIED" => app.theme.good(),
+        "LIVE" | "VERIFIED" => app.theme.good(),
         "PARTIAL" | "TRIMMED_SUSPECT" => app.theme.damaged(),
         _ => app.theme.faint(),
+    }
+}
+
+fn kind_style(app: &App, kind: &str) -> Style {
+    match kind {
+        "LIVE" => app.theme.good(),
+        "PREV_VERSION" => app.theme.folder(),
+        _ => app.theme.damaged(),
     }
 }
 
@@ -666,8 +697,9 @@ fn file_row(
         found.names[row].clone()
     };
     let status = c.event.status.as_str();
+    let kind = c.event.kind.as_str();
     let mut cells = Vec::new();
-    let mut name = width.saturating_sub(5 + 6 + 2);
+    let mut name = width.saturating_sub(5 + 4 + 6 + 3);
     let wide = width >= 60;
     if wide {
         name = name.saturating_sub(17);
@@ -681,12 +713,19 @@ fn file_row(
     cells.push((format!("{mark}{label}"), name));
     cells.push((text::right(&short(c.event.size), 5), 5));
     if wide {
-        cells.push((moment(deleted(c), true), 16));
+        let ts = if c.event.is_live() {
+            c.event.mtime
+        } else {
+            deleted(c)
+        };
+        cells.push((moment(ts, true), 16));
     }
+    cells.push((l.kind_short(kind).to_owned(), 4));
     cells.push((l.state(status).to_owned(), 6));
     Row {
         cells,
         style: app.theme.panel(),
+        kind: Some(kind_style(app, kind)),
         state: Some(state_style(app, status)),
         marked,
     }
@@ -709,16 +748,47 @@ fn file_footer(app: &App, s: &mut Screen, r: Rect, y: usize) {
         Some(Item::File(row) | Item::Moment(row, _)) => {
             let c = &found.rows[*row];
             lines.push((text::tail(&found.path(*row), room), t.folder()));
-            let when = deleted(c).map_or_else(
-                || l.t("deletion time unknown").to_owned(),
-                |d| {
-                    let time = text::when(d);
-                    format!("{} {}", time.get(..16).unwrap_or(""), l.t("deleted"))
-                },
-            );
-            let mut line = format!("{} B · {when}", grouped(c.event.size));
+            let (role, when) = match c.event.kind.as_str() {
+                "LIVE" => {
+                    let role = l.t("live file (not deleted)");
+                    let when = c.event.mtime.map(|m| {
+                        let time = text::when(m);
+                        format!("{} {}", l.t("modified"), time.get(..16).unwrap_or(""))
+                    });
+                    (role, when)
+                }
+                "PREV_VERSION" => {
+                    let role = l.t("earlier version of existing file");
+                    let when = deleted(c).map(|d| {
+                        let time = text::when(d);
+                        time.get(..16).unwrap_or("").to_owned()
+                    });
+                    (role, when)
+                }
+                _ => {
+                    let role = l.t("deleted file (recovery)");
+                    let when = deleted(c).map_or_else(
+                        || l.t("deletion time unknown").to_owned(),
+                        |d| {
+                            let time = text::when(d);
+                            format!("{} {}", time.get(..16).unwrap_or(""), l.t("deleted"))
+                        },
+                    );
+                    (role, Some(when))
+                }
+            };
+            let mut line = match when.as_deref() {
+                Some(w) => format!("{} B · {role} · {w}", grouped(c.event.size)),
+                None => format!("{} B · {role}", grouped(c.event.size)),
+            };
             if text::width(&line) > room {
-                line = format!("{} · {when}", short(c.event.size));
+                line = match when.as_deref() {
+                    Some(w) => format!("{} · {role} · {w}", short(c.event.size)),
+                    None => format!("{} · {role}", short(c.event.size)),
+                };
+            }
+            if text::width(&line) > room {
+                line = format!("{} · {role}", short(c.event.size));
             }
             lines.push((line, t.panel()));
         }
@@ -777,15 +847,16 @@ fn file_header(l: Lang, width: usize, sort: &Listing) -> Vec<(String, usize)> {
         (true, true) => "▲",
     };
     let wide = width >= 60;
-    let name = width.saturating_sub(5 + 6 + 2 + if wide { 17 } else { 0 });
+    let name = width.saturating_sub(5 + 4 + 6 + 3 + if wide { 17 } else { 0 });
     let size = format!("{}{}", l.t("Size"), arrow(SortKey::Size));
     let mut cells = vec![
         (format!(" {}{}", l.t("Name"), arrow(SortKey::Name)), name),
         (text::right(&size, 5), 5),
     ];
     if wide {
-        cells.push((format!("{}{}", l.t("Deleted"), arrow(SortKey::Deleted)), 16));
+        cells.push((format!("{}{}", l.t("Time"), arrow(SortKey::Deleted)), 16));
     }
+    cells.push((l.file_kind_header().to_owned(), 4));
     cells.push((format!("{}{}", l.t("State"), arrow(SortKey::State)), 6));
     cells
 }
@@ -794,7 +865,7 @@ fn files(app: &mut App, s: &mut Screen, r: Rect) {
     let l = app.lang;
     let t = app.theme;
     let (Some(found), Some(listing)) = (app.found.take(), app.list.take()) else {
-        title(app, s, r, Side::Left, l.t("Deleted files"), "");
+        title(app, s, r, Side::Left, l.t("Files"), "");
         return empty(app, s, r);
     };
     let place = if listing.flat {
@@ -802,7 +873,7 @@ fn files(app: &mut App, s: &mut Screen, r: Rect) {
     } else {
         found.folder_path(listing.folder)
     };
-    title(app, s, r, Side::Left, l.t("Deleted:"), &place);
+    title(app, s, r, Side::Left, l.t("Files:"), &place);
     let width = r.w - 2;
     let header = file_header(l, width, &listing);
     let (cursor, bottom) = list(
@@ -836,6 +907,7 @@ fn files(app: &mut App, s: &mut Screen, r: Rect) {
                             (text::right(&f.count.to_string(), 6), 6),
                         ],
                         style: t.folder(),
+                        kind: None,
                         state: None,
                         marked,
                     }
@@ -843,6 +915,7 @@ fn files(app: &mut App, s: &mut Screen, r: Rect) {
                 Item::Up | Item::Moment(..) => Row {
                     cells: vec![(format!(" .. {}", l.t("up")), width)],
                     style: t.folder(),
+                    kind: None,
                     state: None,
                     marked: false,
                 },
@@ -894,6 +967,7 @@ fn times(app: &mut App, s: &mut Screen, r: Rect) {
                     Row {
                         cells: vec![(line, width)],
                         style: t.heading(),
+                        kind: None,
                         state: None,
                         marked: false,
                     }
@@ -910,6 +984,7 @@ fn times(app: &mut App, s: &mut Screen, r: Rect) {
                 Item::Up | Item::Folder(_) => Row {
                     cells: Vec::new(),
                     style: t.panel(),
+                    kind: None,
                     state: None,
                     marked: false,
                 },
@@ -948,6 +1023,7 @@ fn evidence(app: &mut App, s: &mut Screen, r: Rect) {
                 Tone::Bad => t.damaged(),
                 Tone::Link(_) => t.folder(),
             },
+            kind: None,
             state: None,
             marked: false,
         },
@@ -1018,13 +1094,20 @@ fn status(app: &App, s: &mut Screen) {
             .to_owned(),
         (Place::Pick, Some(_), _) => l.t("c back to results · Enter choose").to_owned(),
         (_, Some(found), Some(list)) => {
+            let tally = super::model::Tally::of_rows(found.rows.iter());
             let mut parts = vec![
                 match found.depth {
                     Depth::Quick => l.t("Quick scan (estimate)"),
                     Depth::Full => l.t("Full scan"),
+                    Depth::Targeted => l.t("Targeted scan"),
                 }
                 .to_owned(),
-                format!("{} {}", l.t("files"), found.rows.len()),
+                format!(
+                    "{} {} ({})",
+                    l.t("files"),
+                    found.rows.len(),
+                    tally.kind_line(l)
+                ),
             ];
             if list.filter.active() {
                 parts.push(format!(
@@ -1227,6 +1310,7 @@ fn progress(app: &App, s: &mut Screen) {
         Task::Probe => l.t("Checking the range"),
         Task::Scan(Depth::Quick) => l.t("Quick scan"),
         Task::Scan(Depth::Full) => l.t("Full scan"),
+        Task::Scan(Depth::Targeted) => l.t("Targeted scan"),
         Task::Export => l.t("Recovering"),
         Task::Read => return,
     };

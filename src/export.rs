@@ -89,7 +89,9 @@ impl Destination {
                 ));
             }
             let target = src.guard_block(&path)?;
-            target.guard_catalog(&catalog)?;
+            if !opts.scan.is_targeted() {
+                target.guard_catalog(&catalog)?;
+            }
             block = Some(target);
             catalog.parent()
         } else {
@@ -108,16 +110,18 @@ impl Destination {
             if let Some(target) = &block {
                 target.guard_image_parent(&anchored)?;
             }
-            let catalog_parent = catalog
-                .parent()
-                .ok_or_else(|| Error::Output("missing catalog parent".into()))?
-                .canonicalize()?;
-            src.guard_image_parent(&catalog_parent)?;
-            if kind == TargetKind::Image
-                && path.file_name() == catalog.file_name()
-                && parent == catalog_parent
-            {
-                return Err(Error::Output("catalog and image paths coincide".into()));
+            if !opts.scan.is_targeted() {
+                let catalog_parent = catalog
+                    .parent()
+                    .ok_or_else(|| Error::Output("missing catalog parent".into()))?
+                    .canonicalize()?;
+                src.guard_image_parent(&catalog_parent)?;
+                if kind == TargetKind::Image
+                    && path.file_name() == catalog.file_name()
+                    && parent == catalog_parent
+                {
+                    return Err(Error::Output("catalog and image paths coincide".into()));
+                }
             }
         } else {
             src.guard_staging_parent(&anchored)?;

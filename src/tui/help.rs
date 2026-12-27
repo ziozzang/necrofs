@@ -22,6 +22,7 @@ Keys
   Tab other panel    Enter open        Backspace parent folder
   Space, Insert mark    + - mark, unmark by pattern    * invert
   n N next, previous match    r reread folders and disks
+  p partition editor (on target screen, writes to disk only)
 
 Without function keys, press Esc and then a digit. Esc 5 = F5, Esc 0 = F10
 

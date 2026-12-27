@@ -101,7 +101,7 @@ def candidate_count(binary, folder):
     report = json.loads(run(binary, *args))
     assert "Inference incomplete: candidate count limit" in report["warnings"]
     with sqlite3.connect(catalog) as db:
-        assert db.execute("SELECT count(*) FROM candidates WHERE engine != 'journal'").fetchone()[0] == 4096
+        assert db.execute("SELECT count(*) FROM candidates WHERE engine NOT IN ('journal', 'live')").fetchone()[0] == 4096
     assert json.loads(run(binary, *args)) == report
     # A schema-5 cache predates the inference limits and must be recomputed.
     with sqlite3.connect(catalog) as db:
@@ -125,7 +125,7 @@ def damaged_group(binary, folder):
         oracle = json.loads((FIX / variant / "expected.json").read_text())["files"]
         expected = {f["path"]: f["sha256"] for f in oracle}
         assert {r["path"]: r["content_sha256"] for r in rows if r["engine"] == "journal"} == expected
-        assert all(r["ok"] != affected for r in rows)
+        assert all(r["ok"] != affected for r in rows if r["kind"] != "LIVE")
         with sqlite3.connect(case / "result/catalog") as db:
             warnings = json.loads(db.execute("SELECT warnings FROM source").fetchone()[0])
         if affected:

@@ -111,6 +111,9 @@ pub(crate) enum Cmd {
         /// Proposed directory on recovery storage. Defaults to ./recovered.
         #[arg(long)]
         target: Option<PathBuf>,
+        /// Targeted fast scan path, filename, or glob pattern to plan (repeatable).
+        #[arg(long = "only", value_name = "PATH_OR_GLOB")]
+        only: Vec<String>,
     },
     /// Explain a status, warning, exit code, engine, filter or manifest field.
     Explain { key: String },
@@ -129,6 +132,45 @@ pub(crate) enum Cmd {
     /// Replace this executable with a newer GitHub release verified against SHA256SUMS.
     #[command(visible_alias = "self-update")]
     Update(crate::update::UpdateArgs),
+    /// Selectively zero-fill matched file data, metadata and journal records (dry-run by default).
+    Wipe(WipeArgs),
+    /// Create a raw backup image or write an image to an unmounted target.
+    Image(crate::image::ImageArgs),
+    /// Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes).
+    Part(crate::part::PartArgs),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct WipeArgs {
+    /// Unmounted disk, partition or image. Opened read-only unless both --allow-write and --i-understand-this-erases are passed.
+    #[arg(long)]
+    pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
+    /// Path or glob pattern of files to selectively zero-fill (repeatable).
+    #[arg(long = "match", alias = "target-path", value_name = "PATH_OR_GLOB")]
+    pub matches: Vec<String>,
+    /// Repeatable alias for --match.
+    #[arg(long = "path", value_name = "PATH_OR_GLOB")]
+    pub paths: Vec<String>,
+    /// Read-only sanitized copy mode: keep --source O_RDONLY and write a new image with matched records zeroed.
+    #[arg(long, value_name = "NEW_FILE")]
+    pub out_image: Option<PathBuf>,
+    /// Zero the entire journal area cleanly (JBD2 on Ext3/Ext4, circular buffer on HFS+, $LogFile/$UsnJrnl:$J data on NTFS).
+    #[arg(long)]
+    pub clear_journal: bool,
+    /// Report planned byte ranges and warnings without writing any bytes (default unless --allow-write or --out-image is given).
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Human mode only: explicitly permit read-write selective zero-fill of --source. Requires --i-understand-this-erases.
+    #[arg(long, hide_short_help = true)]
+    pub allow_write: bool,
+    /// Human mode only: acknowledge that matched data, metadata and journal records will be permanently zeroed.
+    #[arg(long, hide_short_help = true)]
+    pub i_understand_this_erases: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(clap::Args)]
@@ -203,7 +245,7 @@ pub(crate) struct Scan {
     pub source: PathBuf,
     #[command(flatten)]
     pub region: Selection,
-    /// Persistent SQLite catalog bound to the source SHA-256.
+    /// Persistent SQLite catalog bound to the source SHA-256 (optional with --only).
     #[arg(long, default_value = "necrofs_catalog.sqlite")]
     pub catalog: PathBuf,
     /// Report results as JSON.
@@ -221,11 +263,14 @@ pub(crate) struct Scan {
     /// Select paths beginning with this prefix.
     #[arg(long)]
     pub path_prefix: Option<String>,
+    /// Targeted fast scan: inspect only files matching this path, filename, or glob (repeatable). Skips full-source hashing and free-space carving.
+    #[arg(long = "only", value_name = "PATH_OR_GLOB")]
+    pub only: Vec<String>,
     /// Require a predicate (repeat for AND). See agent-guide filters for grammar.
     #[arg(
         long = "filter",
         value_name = "EXPR",
-        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell."
+        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell."
     )]
     pub predicates: Vec<Predicate>,
     /// Most files a full scan infers from free space before it stops looking (default 4096).
@@ -257,6 +302,11 @@ impl Scan {
             files: self.max_inferred_files.unwrap_or(base.files),
             bytes: self.max_inferred_bytes.unwrap_or(base.bytes),
         }
+    }
+
+    /// True when targeted `--only` mode was requested.
+    pub(crate) fn is_targeted(&self) -> bool {
+        !self.only.is_empty()
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
@@ -337,6 +387,7 @@ pub(crate) enum Predicate {
     Prefix(String),
     Engine(crate::fs_ext::history::Engine),
     Status(String),
+    Kind(String),
 }
 
 impl std::str::FromStr for Predicate {
@@ -360,6 +411,12 @@ impl std::str::FromStr for Predicate {
                 .map(Self::Uid)
                 .map_err(|_| "expected numeric uid".into()),
             "path-prefix" => Ok(Self::Prefix(value.into())),
+            "kind" | "state" => match value.to_ascii_lowercase().as_str() {
+                "live" => Ok(Self::Kind("LIVE".into())),
+                "deleted" | "del" => Ok(Self::Kind("DELETED".into())),
+                "prev" | "prev_version" | "previous" => Ok(Self::Kind("PREV_VERSION".into())),
+                _ => Err("unknown file kind (expected live, deleted, or prev)".into()),
+            },
             "engine" => match value.to_ascii_lowercase().as_str() {
                 "journal" => Ok(Self::Engine(Engine::Journal)),
                 "orphan" => Ok(Self::Engine(Engine::Orphan)),
@@ -369,10 +426,11 @@ impl std::str::FromStr for Predicate {
                 "snapshot" => Ok(Self::Engine(Engine::Snapshot)),
                 "checkpoint" => Ok(Self::Engine(Engine::Checkpoint)),
                 "mft" => Ok(Self::Engine(Engine::Mft)),
+                "live" => Ok(Self::Engine(Engine::Live)),
                 _ => Err("unknown recovery engine".into()),
             },
             "status" => match value.to_ascii_uppercase().as_str() {
-                v @ ("VERIFIED" | "PARTIAL" | "UNVERIFIED" | "TRIMMED_SUSPECT") => {
+                v @ ("LIVE" | "VERIFIED" | "PARTIAL" | "UNVERIFIED" | "TRIMMED_SUSPECT") => {
                     Ok(Self::Status(v.into()))
                 }
                 _ => Err("unknown recovery status".into()),
@@ -506,6 +564,30 @@ const HELP: &[ManualEntry] = &[
         "--check",
         "",
         "--version v0.4.0 --force"
+    ),
+    entry!(
+        "wipe",
+        "Plans or performs selective zero-fill of matched file data, metadata and journal records (Ext3/Ext4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX; APFS is honestly refused with APFS_COW_UNSUPPORTED). Default mode is read-only --dry-run. In-place writes require BOTH --allow-write and --i-understand-this-erases, refuse any mounted source (exit 22), and are unconditionally refused in --agent mode (exit 22, HUMAN_REQUIRED). Pass --out-image NEW_FILE to keep --source strictly O_RDONLY and produce a sanitized copy. Always emits SSD_WEAR_LEVELING_CAVEAT.",
+        "safety",
+        "--source copy.img --match /secret.txt --dry-run",
+        "--source copy.img --match /secret.txt --out-image sanitized.img",
+        "--source copy.img --match /secret.txt --allow-write --i-understand-this-erases"
+    ),
+    entry!(
+        "image",
+        "Creates raw .img backups from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume, and SHA-256 sidecar metadata), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "outputs",
+        "create --source disk.img --out backup.img",
+        "create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume",
+        "write --source backup.img --target /dev/sdX --dry-run"
+    ),
+    entry!(
+        "part",
+        "Inspects or safely edits GPT/MBR partition tables and resizes supported filesystems offline (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused with APFS_RESIZE_UNSUPPORTED) on raw disks or raw .img files (refuses virtual disk containers with READONLY_CONTAINER). Mutating subcommands including `part resize` default to --dry-run (0 bytes written), save an automatic .nfpart backup before writing, write strictly to disk sectors only without notifying the OS kernel, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE for read-only copy resize), refuse mounted/system disks (exit 22), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED).",
+        "safety",
+        "list --source disk.img",
+        "init --source disk.img --scheme gpt --dry-run",
+        "resize --source disk.img --partition 1 --size 16MiB --dry-run"
     ),
 ];
 

@@ -24,6 +24,9 @@ Options:
       --target <TARGET>
           Proposed directory on recovery storage. Defaults to ./recovered
 
+      --only <PATH_OR_GLOB>
+          Targeted fast scan path, filename, or glob pattern to plan (repeatable)
+
   -h, --help
           Print help (see a summary with '-h')
 

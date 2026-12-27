@@ -95,6 +95,11 @@ pub(super) fn in_use(disk: &Path) -> bool {
     matches!(allowed(disk, None), Err(Error::Live(_)))
 }
 
+/// Open a disk or raw image read-only and load its partition table into a staged [`crate::part::PartPlan`].
+pub(super) fn load_part_plan(path: &Path) -> Result<crate::part::PartPlan> {
+    crate::part::PartPlan::load(path)
+}
+
 /// Ask the engine whether a range is free to scan, looking at every use of the whole disk.
 fn allowed(disk: &Path, range: Range) -> Result<()> {
     let mut source = Source::resolve(disk)?;
@@ -114,6 +119,16 @@ fn selection(range: Range) -> Selection {
 
 /// Options that select every candidate in one range of a source.
 pub(super) fn everything(source: &Path, range: Range, catalog: &Path) -> Scan {
+    everything_only(source, range, catalog, Vec::new())
+}
+
+/// Options that select candidates matching `only` (or all when `only` is empty).
+pub(super) fn everything_only(
+    source: &Path,
+    range: Range,
+    catalog: &Path,
+    only: Vec<String>,
+) -> Scan {
     Scan {
         source: source.into(),
         catalog: catalog.into(),
@@ -122,6 +137,7 @@ pub(super) fn everything(source: &Path, range: Range, catalog: &Path) -> Scan {
         deleted_before: None,
         uid: None,
         path_prefix: None,
+        only,
         predicates: Vec::new(),
         region: selection(range),
         max_inferred_files: None,
@@ -275,10 +291,76 @@ pub(super) fn scan(
     range: Range,
     catalog: &Path,
     depth: Depth,
+    only: &[String],
     progress: &Progress,
 ) -> Result<Scanned> {
-    let options = everything(path, range, catalog);
+    let options = everything_only(path, range, catalog, only.to_vec());
     let (source, mut reader) = options.region.open(path)?;
+    if depth == Depth::Targeted {
+        if crate::fs_fat::app::is_fat(&reader) {
+            source.access()?;
+            let volume = crate::fs_fat::Volume::open(&mut reader, progress)?;
+            let mut rows = volume.candidates_filtered(&mut reader, progress, only)?;
+            let mut warnings = vec![crate::fs_fat::app::NO_JOURNAL.to_owned()];
+            warnings.extend(volume.warnings);
+            warnings.extend(source.warnings());
+            recover::push_no_match(&rows, &mut warnings);
+            if reader.impaired() {
+                for r in &mut rows {
+                    r.event.mark_read_error();
+                }
+            }
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        if crate::fs_mac::app::is_mac(&reader) {
+            source.access()?;
+            let (rows, warnings) =
+                crate::fs_mac::app::targeted_rows(&source, &mut reader, only, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        if crate::fs_ntfs::app::is_ntfs(&reader) {
+            source.access()?;
+            let volume = crate::fs_ntfs::Volume::open(&mut reader, progress)?;
+            let mut rows = volume.candidates_filtered(&mut reader, progress, only)?;
+            let mut warnings = vec![crate::fs_ntfs::app::NTFS_NOTICE.to_owned()];
+            warnings.extend(volume.warnings);
+            warnings.extend(source.warnings());
+            recover::push_no_match(&rows, &mut warnings);
+            if reader.impaired() {
+                for r in &mut rows {
+                    r.event.mark_read_error();
+                }
+            }
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        let mut quick = recover::targeted_evidence(source, reader, only, progress)?;
+        recover::push_no_match(&quick.rows, &mut quick.history.journal.warnings);
+        return Ok(Scanned {
+            trace: Trace::collect(&quick.history),
+            rows: quick.rows,
+            warnings: quick.history.journal.warnings,
+            resumed: false,
+            limits: Vec::new(),
+        });
+    }
     if crate::fs_fat::app::is_fat(&reader) {
         // No journal: the trace panel has no transactions to show.
         if depth == Depth::Quick {
@@ -416,7 +498,9 @@ pub(super) fn preflight(
 ) -> Result<(u64, u64)> {
     let (source, _) = options.scan.region.open(&options.scan.source)?;
     source.access()?;
-    source.guard_catalog(&options.scan.catalog)?;
+    if !options.scan.is_targeted() {
+        source.guard_catalog(&options.scan.catalog)?;
+    }
     let destination = Destination::check(options, &source)?;
     if !platform::output::can_write_dir(&destination.parent)? {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());

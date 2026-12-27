@@ -117,13 +117,22 @@ enum OpenedMac {
 
 impl OpenedMac {
     fn open(kind: MacKind, reader: &mut BlockReader, progress: &Progress) -> Result<Self> {
+        Self::open_with_options(kind, reader, progress, true)
+    }
+
+    fn open_with_options(
+        kind: MacKind,
+        reader: &mut BlockReader,
+        progress: &Progress,
+        scan_orphans: bool,
+    ) -> Result<Self> {
         match kind {
             MacKind::HfsPlus | MacKind::HfsX => Ok(Self::Hfs(Box::new(hfs::volume::Volume::open(
                 reader, progress,
             )?))),
-            MacKind::Apfs => Ok(Self::Apfs(Box::new(apfs::volume::Container::open(
-                reader, progress,
-            )?))),
+            MacKind::Apfs => Ok(Self::Apfs(Box::new(
+                apfs::volume::Container::open_with_options(reader, progress, scan_orphans)?,
+            ))),
         }
     }
 
@@ -143,9 +152,18 @@ impl OpenedMac {
     }
 
     fn candidates(&self, reader: &mut BlockReader, progress: &Progress) -> Result<Vec<Candidate>> {
+        self.candidates_filtered(reader, progress, &[])
+    }
+
+    fn candidates_filtered(
+        &self,
+        reader: &mut BlockReader,
+        progress: &Progress,
+        only: &[String],
+    ) -> Result<Vec<Candidate>> {
         match self {
-            Self::Hfs(v) => v.candidates(reader, progress),
-            Self::Apfs(c) => c.candidates(reader, progress),
+            Self::Hfs(v) => v.candidates_filtered(reader, progress, only),
+            Self::Apfs(c) => c.candidates_filtered(reader, progress, only),
         }
     }
 
@@ -212,6 +230,30 @@ pub(crate) fn quick_rows(
     Ok((rows, warnings, mac_kind))
 }
 
+/// Read only live/deleted macOS files matching `only`, skipping source hash and APFS orphan sweep.
+pub(crate) fn targeted_rows(
+    source: &Source,
+    reader: &mut BlockReader,
+    only: &[String],
+    progress: &Progress,
+) -> Result<(Vec<Candidate>, Vec<String>)> {
+    source.access()?;
+    let mac_kind = kind(reader).ok_or_else(|| Error::Invalid("not a macOS volume".into()))?;
+    let sentinel = watch(source, reader)?;
+    let opened = OpenedMac::open_with_options(mac_kind, reader, progress, false)?;
+    if opened.all_encrypted() {
+        return Err(Error::Invalid(apfs::volume::ENCRYPTED_APFS_MSG.into()));
+    }
+    sentinel.check(reader)?;
+    let mut rows = opened.candidates_filtered(reader, progress, only)?;
+    sentinel.check(reader)?;
+    let mut warnings = opened.warnings().to_vec();
+    warnings.extend(source.warnings());
+    mark_read_errors(reader, &mut rows, &mut warnings);
+    recover::push_no_match(&rows, &mut warnings);
+    Ok((rows, warnings))
+}
+
 /// `scan --quick` on an HFS+, HFSX or APFS volume.
 pub(crate) fn quick_scan(
     opts: &Scan,
@@ -228,18 +270,26 @@ pub(crate) fn quick_scan(
             .cmp(&a.event.size)
             .then_with(|| a.event.path.cmp(&b.event.path))
     });
-    let deleted = summary(&rows)?;
-    let conclusion = if deleted.count > 0 {
+    let (live_rows, rest): (Vec<_>, Vec<_>) = rows.iter().partition(|c| c.event.kind == "LIVE");
+    let (prev_rows, del_rows): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|c| c.event.kind == "PREV_VERSION");
+    let live = summary(&live_rows.into_iter().cloned().collect::<Vec<_>>())?;
+    let deleted = summary(&del_rows.into_iter().cloned().collect::<Vec<_>>())?;
+    let previous = summary(&prev_rows.into_iter().cloned().collect::<Vec<_>>())?;
+    let conclusion = if deleted.count > 0 || previous.count > 0 {
         "DELETED_ENTRIES_FOUND"
+    } else if live.count > 0 {
+        "LIVE_FILES_ONLY"
     } else {
         "NO_DELETED_ENTRIES"
     };
     let advice = match mac_kind {
         MacKind::Apfs => {
-            "A quick scan of APFS reads snapshots, prior checkpoints, and leftover B-tree nodes without hashing the source or writing a catalog. Run a full scan before recovering."
+            "A quick scan of APFS reads live files, snapshots, prior checkpoints, and leftover B-tree nodes without hashing the source or writing a catalog. Run a full scan before recovering."
         }
         _ => {
-            "A quick scan of HFS+/HFSX reads the catalog and journal without hashing the source or writing a catalog. Run a full scan before recovering."
+            "A quick scan of HFS+/HFSX reads the catalog (live files) and journal without hashing the source or writing a catalog. Run a full scan before recovering."
         }
     };
     let full = full_command(opts);
@@ -253,6 +303,7 @@ pub(crate) fn quick_scan(
                     "size_bytes": c.event.size,
                     "status": c.event.status,
                     "kind": c.event.kind,
+                    "engine": c.event.evidence.engine,
                     "confidence": c.event.evidence.confidence
                 })
             })
@@ -263,7 +314,7 @@ pub(crate) fn quick_scan(
             "filesystem": mac_kind.name(),
             "journal": mac_kind != MacKind::Apfs,
             "examined": if mac_kind == MacKind::Apfs {
-                json!(["snapshots", "checkpoints", "orphan_btree_nodes"])
+                json!(["fs_tree", "snapshots", "checkpoints", "orphan_btree_nodes"])
             } else {
                 json!(["catalog", "journal"])
             },
@@ -277,11 +328,12 @@ pub(crate) fn quick_scan(
             "source_state": source.state(),
             "needs_recovery": warnings.iter().any(|w| w.starts_with("NEEDS_RECOVERY")),
             "replayed_blocks": 0,
-            "candidates": deleted.count,
-            "named": deleted.named,
-            "total_bytes": deleted.total_bytes,
+            "candidates": rows.len(),
+            "named": live.named + deleted.named + previous.named,
+            "total_bytes": live.total_bytes + deleted.total_bytes + previous.total_bytes,
+            "live_files": live,
             "deleted_files": deleted,
-            "previous_versions": Summary::default(),
+            "previous_versions": previous,
             "latest_deleted_at": null,
             "largest_files": largest,
             "warnings": warnings,
@@ -293,28 +345,21 @@ pub(crate) fn quick_scan(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "Quick scan of a {} volume. Not examined: source_hash.",
-        mac_kind.name()
-    )?;
-    let statuses = deleted
-        .by_status
-        .iter()
-        .map(|(s, n)| format!("{n} {s}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    writeln!(
-        out,
-        "Candidates: {} ({} with verified names, {} bytes{}{statuses})",
+        "Quick scan of a {} volume. Not examined: source_hash. (live: {}, deleted: {}, previous: {})",
+        mac_kind.name(),
+        live.count,
         deleted.count,
-        deleted.named,
-        deleted.total_bytes,
-        if statuses.is_empty() { "" } else { "; " }
+        previous.count
     )?;
     for c in rows.iter().take(5) {
         writeln!(
             out,
-            "{} bytes  {}  {}  {}",
-            c.event.size, c.event.status, c.event.evidence.confidence, c.event.path
+            "{}  {} bytes  {}  {}  {}",
+            recover::kind_tag(&c.event.kind),
+            c.event.size,
+            c.event.status,
+            c.event.evidence.confidence,
+            c.event.path
         )?;
     }
     writeln!(out, "{advice}\nNext: {full}")?;
@@ -469,6 +514,51 @@ fn coverage(found: &Full) -> Value {
     })
 }
 
+/// Targeted fast `scan --only` / `filter --only` on HFS+/HFSX/APFS (no full-source hash,
+/// skips APFS orphan B-tree leaf node sweep).
+pub(crate) fn targeted_scan(
+    opts: &Scan,
+    output: Output,
+    list: bool,
+    (source, mut reader): (Source, BlockReader),
+) -> Result<()> {
+    let access = source.access()?;
+    let progress = Progress::new(output.agent);
+    let mac_kind = kind(&reader).ok_or_else(|| Error::Invalid("not a macOS volume".into()))?;
+    let sentinel = watch(&source, &mut reader)?;
+    let opened = OpenedMac::open_with_options(mac_kind, &mut reader, &progress, false)?;
+    if opened.all_encrypted() {
+        return Err(Error::Invalid(apfs::volume::ENCRYPTED_APFS_MSG.into()));
+    }
+    sentinel.check(&mut reader)?;
+    let mut rows = opened.candidates_filtered(&mut reader, &progress, &opts.only)?;
+    sentinel.check(&mut reader)?;
+    let mut warnings = opened.warnings().to_vec();
+    warnings.extend(source.warnings());
+    mark_read_errors(&reader, &mut rows, &mut warnings);
+    rows.retain(|c| catalog::selected(opts, c));
+    recover::push_no_match(&rows, &mut warnings);
+    let examined: &[&str] = match mac_kind {
+        MacKind::Apfs => &["fs_tree", "snapshots", "checkpoints"],
+        _ => &["catalog", "journal"],
+    };
+    let dirty = warnings.iter().any(|w| w.starts_with("NEEDS_RECOVERY"));
+    recover::report_targeted(
+        opts,
+        output,
+        list,
+        mac_kind.name(),
+        dirty,
+        0,
+        access.as_str(),
+        source.state(),
+        opened.superblock_source(),
+        examined,
+        rows,
+        warnings,
+    )
+}
+
 /// `scan --full` and `filter` on an HFS+, HFSX or APFS volume.
 pub(crate) fn scan(
     opts: &Scan,
@@ -487,18 +577,7 @@ pub(crate) fn scan(
     };
     let verified = count("VERIFIED");
     let partial = count("PARTIAL");
-    let deleted = found
-        .view
-        .rows
-        .iter()
-        .filter(|c| c.event.kind == "DELETED")
-        .count();
-    let prev = found
-        .view
-        .rows
-        .iter()
-        .filter(|c| c.event.kind == "PREV_VERSION")
-        .count();
+    let (live_count, deleted, prev) = recover::split_kinds(&found.view.rows);
     let cover = coverage(&found);
     let merge = |report: &mut Value| {
         if let (Some(r), Value::Object(extra)) = (report.as_object_mut(), cover.clone()) {
@@ -511,6 +590,9 @@ pub(crate) fn scan(
         });
         let mut report = json!({
             "metadata_view": if found.view.dirty { "dirty" } else { "clean" },
+            "live_files": live_count,
+            "deleted_files": deleted,
+            "previous_versions": prev,
             "files": found.view.rows,
             "warnings": found.view.warnings,
             "source_sha256": found.digest,
@@ -525,6 +607,7 @@ pub(crate) fn scan(
             "candidates": found.view.rows.len(),
             "verified": verified,
             "partial": partial,
+            "live_files": live_count,
             "deleted_files": deleted,
             "previous_versions": prev,
             "inferred_from_free_space": found.view.rows.iter().filter(|c| c.event.evidence.engine == crate::fs_ext::history::Engine::Orphan).count(),
@@ -541,11 +624,9 @@ pub(crate) fn scan(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "Full scan of a {} volume: {} candidates ({} verified, {} partial), in {}",
+        "Full scan of a {} volume: {} candidates (live: {live_count}, deleted: {deleted}, previous: {prev}; {verified} verified, {partial} partial), in {}",
         found.kind.name(),
         found.view.rows.len(),
-        verified,
-        partial,
         opts.catalog.display()
     )?;
     if found.limited {
@@ -575,6 +656,68 @@ pub(crate) fn export(
     destination: Destination,
 ) -> Result<Option<Exported>> {
     let wanted = |c: &Candidate| picked.is_none_or(|p| p.contains(&Pick::of(c)));
+    if opts.scan.is_targeted() {
+        let (source, mut reader) = opened;
+        source.access()?;
+        let mac_kind = kind(&reader).ok_or_else(|| Error::Invalid("not a macOS volume".into()))?;
+        let sentinel = watch(&source, &mut reader)?;
+        let mac = OpenedMac::open_with_options(mac_kind, &mut reader, progress, false)?;
+        if mac.all_encrypted() {
+            return Err(Error::Invalid(apfs::volume::ENCRYPTED_APFS_MSG.into()));
+        }
+        sentinel.check(&mut reader)?;
+        let mut rows = mac.candidates_filtered(&mut reader, progress, &opts.scan.only)?;
+        let mut warnings = mac.warnings().to_vec();
+        warnings.extend(source.warnings());
+        mark_read_errors(&reader, &mut rows, &mut warnings);
+        rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
+        recover::push_no_match(&rows, &mut warnings);
+        let plan = destination.plan(opts, &mut rows.iter(), &warnings, 0)?;
+        if opts.dry_run {
+            return planned(&plan).map(|()| None);
+        }
+        if let Some(picked) = picked {
+            let present: BTreeSet<_> = rows.iter().map(Pick::of).collect();
+            if present != *picked {
+                return Err(Error::Invalid(
+                    "a marked file is missing from the targeted scan. Scan the source again".into(),
+                ));
+            }
+        }
+        let size_bytes = plan.size_bytes;
+        let dirty = warnings.iter().any(|w| w.starts_with("NEEDS_RECOVERY"));
+        let view = Snapshot {
+            rows,
+            replayed: 0,
+            dirty,
+            warnings,
+            limits: opts.scan.limits(None),
+        };
+        let staged = recover::stage(
+            opts,
+            &destination,
+            &source,
+            Written {
+                digest: None,
+                view,
+                size_bytes,
+                limits_reached: Vec::new(),
+            },
+            progress,
+            &mut MacFiles {
+                opened: &mac,
+                reader: &mut reader,
+            },
+        )?;
+        return recover::publish_with_check(
+            staged,
+            &destination,
+            &source,
+            &mut reader,
+            Some(&sentinel),
+            progress,
+        );
+    }
     let catalog_existed = opts.scan.catalog.try_exists()?;
     let found = inventory(&opts.scan, opts.dry_run, progress, opened)?;
     let Full {
@@ -623,7 +766,7 @@ pub(crate) fn export(
         &destination,
         &source,
         Written {
-            digest,
+            digest: Some(digest),
             view,
             size_bytes,
             limits_reached,
@@ -866,7 +1009,8 @@ pub(crate) fn timeline(
     if opened.all_encrypted() {
         return Err(Error::Invalid(apfs::volume::ENCRYPTED_APFS_MSG.into()));
     }
-    let rows = opened.candidates(&mut reader, &progress)?;
+    let mut rows = opened.candidates(&mut reader, &progress)?;
+    rows.retain(|c| !c.event.is_live());
     for w in opened.warnings() {
         output.warning(w)?;
     }

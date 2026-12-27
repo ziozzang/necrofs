@@ -20,6 +20,9 @@ Commands:
   schema       Print a JSON Schema for a report or protocol message
   doctor       Inspect source access, mount state, target space and optional export tools
   update       Replace this executable with a newer GitHub release verified against SHA256SUMS [alias: self-update]
+  wipe         Selectively zero-fill matched file data, metadata and journal records (dry-run by default)
+  image        Create a raw backup image or write an image to an unmounted target
+  part         Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes)
   help         Print this message or the help of the given subcommand(s)
 
 Options:

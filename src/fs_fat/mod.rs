@@ -12,13 +12,13 @@
 //! and each deleted entry becomes a candidate in the same form as the Ext engines produce.
 //! Every length and offset taken from the disk is checked before it is used.
 
-mod boot;
-mod content;
-mod dir;
-mod exfat;
+pub(crate) mod boot;
+pub(crate) mod content;
+pub(crate) mod dir;
+pub(crate) mod exfat;
 pub(crate) mod layout;
-mod table;
-mod walk;
+pub(crate) mod table;
+pub(crate) mod walk;
 
 pub(crate) mod app;
 #[cfg(test)]
@@ -83,6 +83,11 @@ impl Media for crate::safety::reader::BlockReader {
 /// MBR, an NTFS boot sector or anything else.
 pub(crate) fn probe(first: &[u8]) -> Option<(Kind, Option<String>)> {
     boot::recognize(first).map(|b| (b.kind, b.label))
+}
+
+/// Recognize a FAT or exFAT boot sector and also report its volume length in bytes.
+pub(crate) fn probe_geometry(first: &[u8]) -> Option<(Kind, u64, Option<String>)> {
+    boot::recognize(first).map(|b| (b.kind, b.geometry.volume_bytes, b.label))
 }
 
 /// Like `probe`, but also looks where FAT32 (sector 6) and exFAT (sector 12) keep their

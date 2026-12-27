@@ -148,6 +148,9 @@ impl ReadOnlyInput for Input {
             _ => Fault::Other,
         }
     }
+    fn is_device(&self) -> bool {
+        self.device
+    }
     fn present(&self) -> bool {
         use std::os::fd::AsRawFd;
         // A regular image file is always present.

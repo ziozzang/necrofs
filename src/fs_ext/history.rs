@@ -65,6 +65,8 @@ pub(crate) enum Engine {
     Snapshot,
     /// An earlier APFS container checkpoint (crate::fs_mac::apfs). High evidence tier.
     Checkpoint,
+    /// Currently existing (non-deleted) regular file read directly without mounting.
+    Live,
     /// An NTFS MFT record (crate::fs_ntfs), optionally corroborated by $UsnJrnl or $LogFile.
     Mft,
 }
@@ -132,6 +134,10 @@ pub(crate) struct Event {
     pub evidence: Evidence,
 }
 impl Event {
+    /// True when this event describes a currently existing (non-deleted) file.
+    pub(crate) fn is_live(&self) -> bool {
+        self.kind == "LIVE" || self.evidence.engine == Engine::Live
+    }
     /// Require a trusted journal identity and deletion interval before checking file bytes.
     pub(crate) fn has_verified_provenance(&self) -> bool {
         self.evidence.engine == Engine::Journal
@@ -148,7 +154,9 @@ impl Event {
         if self.evidence.name_status == NameStatus::Verified {
             self.evidence.name_status = NameStatus::Estimated;
         }
-        if self.status != "PARTIAL" {
+        if self.is_live() {
+            self.status = "PARTIAL".into();
+        } else if self.status != "PARTIAL" {
             self.status = "UNVERIFIED".into();
         }
     }
@@ -166,14 +174,151 @@ fn size(b: &[u8]) -> Result<u64> {
     Ok((u64::from(le32(b, I_SIZE_HI)?) << 32) | u64::from(le32(b, I_SIZE_LO)?))
 }
 
+fn live_event_from_inode(
+    vol: &mut Volume<'_>,
+    ino: u32,
+    path: String,
+    b: &[u8],
+    warnings: &mut Vec<String>,
+) -> Result<Option<Event>> {
+    let mode = le16(b, I_MODE)?;
+    let links = le16(b, I_LINKS)?;
+    if mode & 0xf000 != 0x8000 || links == 0 {
+        return Ok(None);
+    }
+    let flags = le32(b, I_FLAGS)?;
+    if flags & (0x10000000 | 0x800 | 4) != 0 {
+        warnings.push(format!("UNSUPPORTED_INODE {ino}"));
+        return Ok(None);
+    }
+    let file_size = size(b)?;
+    let runs = if file_size > 0 {
+        match mapping::runs(vol, b, file_size, flags) {
+            Ok(runs) => runs,
+            Err(crate::error::Error::Invalid(why)) => {
+                warnings.push(format!("EXTENT_TREE_INCOMPLETE {ino}: {why}"));
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        Vec::new()
+    };
+    let name = path.rsplit('/').next().unwrap_or("").to_string();
+    Ok(Some(Event {
+        attributes: Some(Attributes::read(b)?),
+        ino: Some(ino),
+        generation: Some(le32(b, I_GENERATION)?),
+        size: file_size,
+        mtime: Some(timestamp(b, I_MTIME, I_MTIME_EXTRA)?),
+        uid: Some(u32::from(le16(b, I_UID)?) | (u32::from(le16(b, I_UID_HI)?) << 16)),
+        deleted_at: None,
+        deleted_seq: None,
+        commit_time: None,
+        name,
+        name_evidence: vec![path.clone()],
+        path,
+        runs,
+        kind: "LIVE".into(),
+        status: "LIVE".into(),
+        trusted: true,
+        evidence: Evidence {
+            engine: Engine::Live,
+            name_status: NameStatus::Verified,
+            git_oid: None,
+            name_hypotheses: Vec::new(),
+            duplicate_group: None,
+            orphan_map: None,
+            confidence: "LIVE".into(),
+            flags: Vec::new(),
+            size_known: true,
+            size_exact: true,
+            variables: Vec::new(),
+            details: Vec::new(),
+            reused_by: Vec::new(),
+        },
+    }))
+}
+
+fn lookup_exact_live(
+    vol: &mut Volume<'_>,
+    only: &[String],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Event>> {
+    let mut out = Vec::new();
+    let mut seen_inos = BTreeSet::new();
+    let typed = vol.fs.incompat & 2 != 0;
+    for raw in only {
+        let norm = crate::match_path::normalize_path(raw);
+        let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let mut cur_ino = 2u32;
+        let mut matched = true;
+        let mut last_record = Vec::new();
+        let mut resolved = String::new();
+        for (depth, part) in parts.iter().enumerate() {
+            let dir_rec = vol.inode(cur_ino)?;
+            if le16(&dir_rec, I_MODE)? & 0xf000 != 0x4000 {
+                matched = false;
+                break;
+            }
+            let dir_size = size(&dir_rec)?;
+            let dir_flags = le32(&dir_rec, I_FLAGS)?;
+            let mut found = None;
+            let part_nfc = crate::fs_mac::compose_unicode_nfc(part);
+            'runs: for r in mapping::runs(vol, &dir_rec, dir_size, dir_flags)? {
+                if r.unwritten {
+                    continue;
+                }
+                for n in r.physical..r.physical + r.length {
+                    let bytes = vol.block(n)?;
+                    let entries =
+                        dirent::typed_entries(&bytes, vol.fs.block_size, typed, vol.fs.inodes)?;
+                    for (child, name, _) in entries {
+                        if name == *part
+                            || (!part.is_ascii()
+                                && crate::fs_mac::compose_unicode_nfc(&name) == part_nfc)
+                        {
+                            found = Some((child, name));
+                            break 'runs;
+                        }
+                    }
+                }
+            }
+            let Some((child, name)) = found else {
+                matched = false;
+                break;
+            };
+            resolved.push('/');
+            resolved.push_str(&name);
+            let record = vol.inode(child)?;
+            cur_ino = child;
+            if depth + 1 == parts.len() {
+                last_record = record;
+            }
+        }
+        if matched
+            && seen_inos.insert(cur_ino)
+            && let Some(ev) = live_event_from_inode(vol, cur_ino, resolved, &last_record, warnings)?
+        {
+            out.push(ev);
+        }
+    }
+    Ok(out)
+}
+
 fn current_dirs(
     vol: &mut Volume<'_>,
     clues: &mut super::naming::Clues,
     scan_names: bool,
     warnings: &mut Vec<String>,
+    mut collect_live: Option<(&[String], &mut Vec<Event>)>,
 ) -> Result<(BTreeMap<u32, String>, BTreeMap<u64, u32>)> {
     let mut paths = BTreeMap::new();
     let mut owners = BTreeMap::new();
+    let mut seen_live = BTreeSet::new();
     let mut queue = VecDeque::from([(2u32, String::new())]);
     while let Some((ino, path)) = queue.pop_front() {
         if paths.insert(ino, path.clone()).is_some() {
@@ -206,25 +351,41 @@ fn current_dirs(
                 for (child, name, _) in entries {
                     let record = vol.inode(child)?;
                     let mode = le16(&record, I_MODE)? & 0xf000;
-                    if scan_names && mode == 0x8000 && super::naming::interesting(&name) {
-                        let flags = le32(&record, I_FLAGS)?;
-                        let size = size(&record)?;
-                        if flags & (0x10000000 | 0x800 | 4) == 0
-                            && size <= 65536
-                            && size > 0
-                            && clues.reserve_trace(&name, size)
+                    let full_path = format!("{path}/{name}");
+                    if mode == 0x8000 {
+                        if let Some((only, ref mut live_out)) = collect_live
+                            && seen_live.insert(child)
+                            && crate::match_path::only_matches(only, &full_path, false)
+                            && let Some(ev) = live_event_from_inode(
+                                vol,
+                                child,
+                                full_path.clone(),
+                                &record,
+                                warnings,
+                            )?
                         {
-                            let trace = mapping::runs(vol, &record, size, flags)
-                                .and_then(|runs| super::naming::sample(vol, &runs, size, true));
-                            if let Some(bytes) = super::naming::optional_trace(trace, || {
-                                warnings.push(format!("UNREADABLE_NAME_TRACE {child}"));
-                            })? {
-                                clues.trace(&format!("{path}/{name}"), &bytes, size);
+                            live_out.push(ev);
+                        }
+                        if scan_names && super::naming::interesting(&name) {
+                            let flags = le32(&record, I_FLAGS)?;
+                            let size = size(&record)?;
+                            if flags & (0x10000000 | 0x800 | 4) == 0
+                                && size <= 65536
+                                && size > 0
+                                && clues.reserve_trace(&name, size)
+                            {
+                                let trace = mapping::runs(vol, &record, size, flags)
+                                    .and_then(|runs| super::naming::sample(vol, &runs, size, true));
+                                if let Some(bytes) = super::naming::optional_trace(trace, || {
+                                    warnings.push(format!("UNREADABLE_NAME_TRACE {child}"));
+                                })? {
+                                    clues.trace(&full_path, &bytes, size);
+                                }
                             }
                         }
                     }
                     if mode == 0x4000 {
-                        queue.push_back((child, format!("{path}/{name}")))
+                        queue.push_back((child, full_path))
                     }
                 }
             }
@@ -571,12 +732,34 @@ pub(crate) fn read(
 }
 
 /// Resolve journal events against the replayed metadata and optionally collect inference clues.
-/// A quick read stops when the journal holds no committed transaction.
+/// Also collects currently existing (`LIVE`) regular files so listing and recovery handle both.
 pub(crate) fn read_with_names(
     reader: &mut BlockReader,
     fs: &Superblock,
     scan_names: bool,
     effort: super::Effort,
+    progress: &crate::progress::Progress,
+) -> Result<History> {
+    read_filtered(reader, fs, scan_names, effort, &[], progress)
+}
+
+/// Targeted fast metadata + JBD2 journal read matching only `only` patterns.
+/// Exact paths use direct component lookup when no committed journal transactions need walking.
+pub(crate) fn read_targeted(
+    reader: &mut BlockReader,
+    fs: &Superblock,
+    only: &[String],
+    progress: &crate::progress::Progress,
+) -> Result<History> {
+    read_filtered(reader, fs, false, super::Effort::Quick, only, progress)
+}
+
+fn read_filtered(
+    reader: &mut BlockReader,
+    fs: &Superblock,
+    scan_names: bool,
+    effort: super::Effort,
+    only: &[String],
     progress: &crate::progress::Progress,
 ) -> Result<History> {
     let mut vol = Volume::bootstrap(reader, fs)?;
@@ -585,12 +768,34 @@ pub(crate) fn read_with_names(
     } else {
         jbd2::scan(&mut vol, effort, progress)?
     };
+    let mut live_events = Vec::new();
+    let mut warnings = Vec::new();
     if effort == super::Effort::Quick && !journal.transactions.iter().any(|t| t.committed) {
-        // No committed records can yield a candidate. Avoid walking unrelated directories.
+        let replayed_blocks = super::install_replay(&mut vol, &journal)?;
+        if !only.is_empty() && only.iter().all(|p| crate::match_path::is_exact_path(p)) {
+            live_events = lookup_exact_live(&mut vol, only, &mut warnings)?;
+        } else {
+            let mut clues = super::naming::Clues::default();
+            current_dirs(
+                &mut vol,
+                &mut clues,
+                false,
+                &mut warnings,
+                Some((only, &mut live_events)),
+            )?;
+        }
+        journal.warnings.extend(vol.take_notes());
+        journal.warnings.extend(warnings);
+        if vol.has_read_errors() {
+            for event in &mut live_events {
+                event.mark_read_error();
+            }
+            journal.note_read_error();
+        }
         return Ok(History {
             journal,
-            replayed_blocks: 0,
-            events: Vec::new(),
+            replayed_blocks,
+            events: live_events,
             names: Vec::new(),
             versions: Vec::new(),
             clues: Default::default(),
@@ -616,8 +821,13 @@ pub(crate) fn read_with_names(
     // Every descriptor was read once. Report the backup copies that stood in for damage.
     journal.warnings.extend(vol.take_notes());
     let mut clues = super::naming::Clues::default();
-    let mut warnings = Vec::new();
-    let (current, owners) = current_dirs(&mut vol, &mut clues, scan_names, &mut warnings)?;
+    let (current, owners) = current_dirs(
+        &mut vol,
+        &mut clues,
+        scan_names,
+        &mut warnings,
+        Some((only, &mut live_events)),
+    )?;
     let mut copies = Copies::new();
     for (order, tx) in journal
         .transactions
@@ -729,6 +939,10 @@ pub(crate) fn read_with_names(
         &current,
         &mut warnings,
     )?;
+    if !only.is_empty() {
+        events.retain(|e| crate::match_path::only_matches(only, &e.path, false));
+    }
+    events.extend(live_events);
     journal.warnings.extend(warnings);
     journal.warnings.sort();
     journal.warnings.dedup();
@@ -842,7 +1056,7 @@ mod tests {
         vol.install(BTreeMap::from([(descriptor, bytes)]));
         let mut warnings = Vec::new();
         let (paths, _) =
-            current_dirs(&mut vol, &mut Default::default(), true, &mut warnings).unwrap();
+            current_dirs(&mut vol, &mut Default::default(), true, &mut warnings, None).unwrap();
         assert!(paths.values().any(|p| p == "/study"));
         assert!(
             warnings

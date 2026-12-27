@@ -90,3 +90,18 @@ NTFS_USN_UNREADABLE	Part of $UsnJrnl:$J could not be read.
 NTFS_USN_LIMITED	$UsnJrnl:$J scanning reached the safety cap; older entries were skipped.
 NTFS_LOGFILE_LIMITED	$LogFile exceeded the scan cap; later pages were not inspected.
 NTFS_LOGFILE_NO_RESTART	No valid RSTR restart page was found in $LogFile.
+SSD_WEAR_LEVELING_CAVEAT	Zero-filling logical blocks on SSD, NVMe, or USB flash storage cannot guarantee physical cell erasure because of FTL wear leveling, spare blocks, and controller remapping.
+APFS_COW_UNSUPPORTED	APFS uses copy-on-write snapshots and chained Fletcher-64 checksums across container objects; partial zero-filling is honestly refused to avoid breaking container integrity.
+CONTAINER_DIRTY	The QCOW2 v3 container image has its dirty flag set; refcounts may be stale, so data is read as stored.
+SCOPE_METADATA_DIFFERS	The image sidecar metadata scope disagrees with the partition table or filesystem signature in the image bytes.
+TARGETED_NO_MATCH	No live or deleted file matched --only. Unnamed carved data in free space is not searched by --only; run a full scan with --full to search free space.
+SYSTEM_DISK	The target belongs to the running operating system's system or boot disk and cannot be modified.
+READONLY_CONTAINER	The target is a virtual disk container (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, or DMG), which necrofs opens read-only. Convert it to a raw .img file with necrofs image create before editing partitions.
+DIRTY_FILESYSTEM	The filesystem inside the partition is dirty or has an unrecovered journal; run the OS filesystem checker (fsck/chkdsk) before resizing.
+INSUFFICIENT_SPACE	The target partition size is smaller than the data and metadata that must remain; choose a size at or above the reported min_bytes.
+OVERLAPPING_PARTITION	Growing to the requested size would overlap the next partition or exceed the usable end of the disk.
+APFS_RESIZE_UNSUPPORTED	Offline APFS container and volume resizing is not supported; use diskutil apfs resizeContainer on macOS.
+ENCRYPTED_FILESYSTEM	The partition uses volume encryption (such as BitLocker) and cannot be resized offline.
+UNSUPPORTED_RESIZE	Offline resizing is not supported for this filesystem format or unformatted partition.
+FAT_TABLE_LIMIT	Growing past this size would exceed the existing FAT table capacity and require shifting the data area.
+EXT_GDT_LIMIT	Growing past this size would exceed existing/reserved Ext group descriptor table blocks.

@@ -92,7 +92,12 @@ def kinds_are_reported_apart(binary, tmp):
     quick = report(binary, "scan", "--quick", "--source", image)
     assert quick["deleted_files"]["count"] == 0
     assert quick["deleted_files"]["suspected_damage_ratio"] is None
-    assert quick["previous_versions"]["count"] == quick["candidates"] > 0
+    assert quick["live_files"]["count"] > 0
+    assert quick["previous_versions"]["count"] > 0
+    assert (
+        quick["candidates"]
+        == quick["live_files"]["count"] + quick["previous_versions"]["count"]
+    )
     assert quick["conclusion"] == "NO_DELETED_FILES_IN_JOURNAL"
     text = call(binary, "scan", "--quick", "--source", image).stdout.decode()
     assert "Deleted files: 0" in text and "Previous versions of existing files: 4" in text

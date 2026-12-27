@@ -63,6 +63,7 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         .transpose()?;
     let attached = src.warnings();
     let mut warnings = fs.warnings();
+    warnings.extend(reader.container_warnings().iter().map(String::as_str));
     warnings.extend(attached.iter().map(String::as_str));
     if src.discard == Some(true) {
         warnings.push("DISCARD_SUPPORTED");
@@ -314,20 +315,24 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
             options,
             quick: true,
             ..
-        } => recover::quick_scan(options, output),
-        // --full names the default and is rejected together with --quick by the parser.
+        } if !options.is_targeted() => recover::quick_scan(options, output),
         Cmd::Scan {
             options,
-            quick: false,
+            full: true,
             ..
-        } => recover::scan(options, output, false),
+        } if options.is_targeted() => Err(Error::Usage(
+            "--only cannot be combined with --full; omit --full for targeted scan".into(),
+        )),
+        // --full names the default and is rejected together with --quick by the parser.
+        Cmd::Scan { options, .. } => recover::scan(options, output, false),
         Cmd::Filter(o) => recover::scan(o, output, true),
         Cmd::Dump(o) => recover::dump(o, output),
         Cmd::Plan {
             source,
             region,
             target,
-        } => output.report(&agent::plan(&source, &region, target.as_deref())?),
+            only,
+        } => output.report(&agent::plan(&source, &region, target.as_deref(), &only)?),
         Cmd::Doctor {
             source,
             region,
@@ -346,6 +351,9 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         ),
         Cmd::Schema { name } => output.report(&schema::get(&name)?),
         Cmd::Update(args) => crate::update::run(args, output),
+        Cmd::Wipe(args) => crate::wipe::run(args, output),
+        Cmd::Image(args) => crate::image::run(args, output),
+        Cmd::Part(args) => crate::part::run(args, output),
     }
 }
 
@@ -382,6 +390,8 @@ pub(crate) fn run() -> ExitCode {
                             | b"--allow-same-device"
                             | b"--no-verify-hash"
                             | b"--i-understand-this-erases"
+                            | b"--allow-write"
+                            | b"--allow-scope-mismatch"
                     )
                 )
             })
