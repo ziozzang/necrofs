@@ -1686,6 +1686,35 @@ pub mod image {
     }
 }
 
+/// Filesystem-aware multi-pass bad-sector rescue imaging (`necrofs image rescue`).
+pub mod rescue {
+    use super::*;
+
+    pub use crate::rescue::{
+        BlockReaderSource, BlockStatus, EngineConfig, EngineOutcome, MAPFILE_MAGIC, MapRange,
+        MapStats, PriorityMode, PriorityPlan, PriorityRange, PriorityTier, RescueConfig, RescueMap,
+        RescueReport, RescueSource, plan_with_reader, run_engine,
+    };
+
+    /// Rescue a failing disk, partition, or image strictly read-only into `out_path` with an
+    /// atomic GNU-ddrescue-compatible mapfile at `mapfile_path`.
+    pub fn rescue_image(
+        source_path: impl AsRef<Path>,
+        out_path: impl AsRef<Path>,
+        mapfile_path: impl AsRef<Path>,
+        config: &RescueConfig,
+    ) -> Result<RescueReport> {
+        let region = make_selection(config.partition, config.offset, config.length);
+        crate::rescue::execute_rescue(
+            source_path.as_ref(),
+            out_path.as_ref(),
+            mapfile_path.as_ref(),
+            &region,
+            config,
+        )
+    }
+}
+
 /// Strictly read-only two-image forensic diff across all 8 supported filesystem families.
 pub mod diff {
     use super::*;

@@ -68,6 +68,7 @@ pub mod part_resize;
 mod progress;
 mod recover;
 pub mod report;
+pub(crate) mod rescue;
 mod safety;
 mod schema;
 mod serve;
