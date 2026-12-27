@@ -402,12 +402,16 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
             deep_search,
             same_as,
             members,
+            http_headers,
+            http_token_file,
             ..
         } => output.report(&disk::report::regions(
             &source,
             deep_search,
             same_as.as_deref(),
             &members,
+            &http_headers,
+            http_token_file.as_deref(),
         )?),
         Cmd::Devices {
             usb, watch: true, ..
@@ -466,6 +470,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Clone(args) => crate::clone::run(args, output),
         Cmd::Diff(args) => crate::diff::run(args, output),
         Cmd::Artifacts(args) => crate::artifacts::run(args, output),
+        Cmd::Serve(args) => crate::serve::run(args, output),
     }
 }
 

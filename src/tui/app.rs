@@ -70,6 +70,9 @@ pub(super) enum Action {
     Health,
     Check,
     Image,
+    Unlock,
+    Diff,
+    Artifacts,
     Forensic,
 }
 
@@ -98,6 +101,9 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
             (Action::Health, "Disk health", "h"),
             (Action::Check, "Check integrity", "k"),
             (Action::Image, "Image or clone", "g"),
+            (Action::Unlock, "Unlock encrypted volume", "U"),
+            (Action::Diff, "Diff against image", "D"),
+            (Action::Artifacts, "Forensic artifacts", "A"),
             (Action::Scan, "Scan", "F2"),
             (Action::Recover, "Recover", "F5"),
             (Action::Refresh, "Refresh", "r"),
@@ -254,6 +260,9 @@ pub(super) struct App {
     pub clone_order: Option<CloneOrder>,
     /// The clone plan awaiting its typed confirmation.
     pub clone_plan: Option<serde_json::Value>,
+    pub unlock_target: Option<Target>,
+    pub unlock_bitlocker: bool,
+    pub diff_target: Option<Target>,
     /// The file list shows entropy, MIME type, flags and hashes.
     pub forensic: bool,
     /// The left panel shows local folders instead of disks, to open an image file.
@@ -274,7 +283,7 @@ pub(super) struct App {
     pub file_cursor: Cursor,
     pub time_cursor: Cursor,
     pub trace: Vec<trace::Line>,
-    traced: Option<(usize, usize, Lang)>,
+    pub traced: Option<(usize, usize, Lang)>,
     pub trace_cursor: Cursor,
     pub folder: Folder,
     pub catalog: PathBuf,
@@ -358,6 +367,9 @@ impl App {
             wizard: None,
             clone_order: None,
             clone_plan: None,
+            unlock_target: None,
+            unlock_bitlocker: false,
+            diff_target: None,
             forensic: false,
             browsing: false,
             images: Folder::open(home),
@@ -986,10 +998,7 @@ impl App {
                     let title = self.lang.t("Range not available");
                     self.trouble(title, &t);
                 } else if self.usable(slot) {
-                    let target = Target {
-                        path: disk.path.clone(),
-                        region: disk.regions[i].clone(),
-                    };
+                    let target = Target::new(disk.path.clone(), disk.regions[i].clone());
                     self.engine.probe(target);
                 } else {
                     self.say(
@@ -1000,7 +1009,7 @@ impl App {
         }
     }
 
-    fn default_catalog(&self, target: &Target) -> PathBuf {
+    pub(super) fn default_catalog(&self, target: &Target) -> PathBuf {
         let name = target.path.file_name().unwrap_or("source".as_ref());
         let suffix = match target.region.origin {
             Origin::Whole => String::new(),
@@ -1040,7 +1049,7 @@ impl App {
         )));
     }
 
-    fn scan_form(&mut self) {
+    pub(super) fn scan_form(&mut self) {
         let Some(probe) = &self.probe else {
             self.say("Choose a target first.");
             self.place = Place::Pick;
@@ -2051,6 +2060,9 @@ impl App {
             Action::Health => self.health_dialog(),
             Action::Check => self.start_check(),
             Action::Image => self.wizard_form(),
+            Action::Unlock => self.unlock_dialog(),
+            Action::Diff => self.diff_dialog(),
+            Action::Artifacts => self.start_artifacts(),
             Action::Forensic => {
                 self.forensic = !self.forensic;
                 if self.forensic {
@@ -2144,10 +2156,13 @@ impl App {
                         }
                         Task::Open
                         | Task::Probe
+                        | Task::Unlock
                         | Task::Read
                         | Task::Recognize
                         | Task::Check
-                        | Task::Clone(false) => {
+                        | Task::Clone(false)
+                        | Task::Diff
+                        | Task::Artifacts => {
                             if let Some(job) = &self.engine.job {
                                 job.monitor.stop();
                             }
@@ -2247,6 +2262,9 @@ impl App {
                     'p' if self.place == Place::Pick => Action::PartEditor,
                     'k' => Action::Check,
                     'g' => Action::Image,
+                    'U' if self.place == Place::Pick => Action::Unlock,
+                    'D' if self.place == Place::Pick => Action::Diff,
+                    'A' => Action::Artifacts,
                     'i' => Action::Forensic,
                     'P' if self.place == Place::Files => {
                         self.copy_to_disk_form();
@@ -2550,6 +2568,10 @@ impl App {
             (FormId::CloneSetup, 0) => self.plan_clone(form),
             (FormId::CloneConfirm, 0) => self.confirm_clone(form.input(0)),
             (FormId::CloneConfirm, _) => (self.clone_order, self.clone_plan) = (None, None),
+            (FormId::Unlock, 0) => self.start_unlock(form),
+            (FormId::Unlock, _) => self.unlock_target = None,
+            (FormId::Diff, 0) => self.start_diff(form),
+            (FormId::Diff, _) => self.diff_target = None,
             _ => {}
         }
     }
@@ -2679,6 +2701,9 @@ impl App {
                 Err(t) => self.trouble(l.t("Imaging failed"), &t),
             },
             Reply::Cloned(written, result) => self.cloned(written, *result),
+            Reply::Unlocked(target, result) => self.unlocked_reply(*target, *result),
+            Reply::Diffed(result) => self.diff_reply(*result),
+            Reply::Artifacts(result) => self.artifacts_reply(*result),
             Reply::Recognized(path, result) => self.recognized(path, result),
             // A disk that went away while it was being read gives no usable result.
             Reply::Scanned(_) if self.lost.is_some() => {}

@@ -65,6 +65,7 @@ mod progress;
 mod recover;
 mod safety;
 mod schema;
+mod serve;
 pub mod smart;
 #[cfg(feature = "tui")]
 mod tui;

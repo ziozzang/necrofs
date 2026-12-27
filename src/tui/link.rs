@@ -109,18 +109,41 @@ fn allowed(disk: &Path, range: Range) -> Result<()> {
     source.access().map(|_| ())
 }
 
-fn selection(range: Range) -> Selection {
+pub(super) fn selection(
+    range: Range,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
+) -> Selection {
     Selection {
         partition: None,
         offset: range.map(|r| r.0),
         length: range.map(|r| r.1),
-        unlock: Default::default(),
+        unlock: unlock.cloned().unwrap_or_default(),
+        http_headers: Vec::new(),
+        http_token_file: None,
     }
+}
+
+/// Detect whether an encrypted region is `"luks1"`, `"luks2"`, or `"bitlocker"` without requiring keys.
+pub(super) fn encrypted_kind(path: &Path, range: Range) -> Option<&'static str> {
+    let (_, mut reader) = Selection::open_all(path).ok()?;
+    if let Some((start, len)) = range {
+        reader.narrow(start, len).ok()?;
+    }
+    if let Some(ver) = crate::disk::volmgr::luks::probe(&reader) {
+        return Some(match ver {
+            crate::disk::volmgr::luks::LuksVersion::V1 => "luks1",
+            crate::disk::volmgr::luks::LuksVersion::V2 => "luks2",
+        });
+    }
+    if crate::disk::volmgr::bitlocker::probe(&reader).is_some() {
+        return Some("bitlocker");
+    }
+    None
 }
 
 /// Options that select every candidate in one range of a source.
 pub(super) fn everything(source: &Path, range: Range, catalog: &Path) -> Scan {
-    everything_only(source, range, catalog, Vec::new())
+    everything_only(source, range, catalog, Vec::new(), None)
 }
 
 /// Options that select candidates matching `only` (or all when `only` is empty).
@@ -129,6 +152,7 @@ pub(super) fn everything_only(
     range: Range,
     catalog: &Path,
     only: Vec<String>,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
 ) -> Scan {
     Scan {
         source: source.into(),
@@ -144,7 +168,7 @@ pub(super) fn everything_only(
         grep: None,
         grep_ignore_case: false,
         predicates: Vec::new(),
-        region: selection(range),
+        region: selection(range, unlock),
         max_inferred_files: None,
         max_inferred_bytes: None,
     }
@@ -199,8 +223,12 @@ pub(super) fn look(path: &Path, range: Range) -> Result<Seen> {
 }
 
 /// Open a range for reading only, through the same door as the commands.
-fn evidence(path: &Path, range: Range) -> Result<Evidence> {
-    let (source, reader) = selection(range).open(path)?;
+fn evidence(
+    path: &Path,
+    range: Range,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
+) -> Result<Evidence> {
+    let (source, reader) = selection(range, unlock).open(path)?;
     Evidence::open(source, reader)
 }
 
@@ -229,9 +257,51 @@ impl Storage {
     }
 }
 
-pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
+pub(super) fn open(
+    path: &Path,
+    range: Range,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
+) -> Result<Opened> {
     allowed(path, range)?;
-    let (source, mut reader) = selection(range).open(path)?;
+    let (source, reader) = selection(range, unlock).open(path)?;
+    open_inner(source, reader)
+}
+
+/// Unlock an encrypted range read-only, classify the inner filesystem, and verify it can be opened.
+pub(super) fn open_unlocked(
+    path: &Path,
+    range: Range,
+    unlock: &crate::disk::volmgr::UnlockOptions,
+    orig_region: &Region,
+) -> Result<(Opened, Region)> {
+    allowed(path, range)?;
+    let (source, reader) = selection(range, Some(unlock)).open(path)?;
+    let tables_only = disk::Options {
+        search_bytes: 0,
+        ..disk::Options::default()
+    };
+    let inner_layout = disk::layout(&reader, &tables_only, &mut |_, _| Ok(()))?;
+    let whole = inner_layout
+        .regions
+        .iter()
+        .find(|r| r.origin == Origin::Whole)
+        .or_else(|| inner_layout.regions.first());
+    let (fs, label) = match whole {
+        Some(r) => (r.fs, r.label.clone()),
+        None => (FsKind::Unknown, None),
+    };
+    let unlocked_region = Region {
+        start: orig_region.start,
+        len: orig_region.len,
+        origin: orig_region.origin,
+        label: label.or_else(|| orig_region.label.clone()),
+        fs,
+    };
+    let opened = open_inner(source, reader)?;
+    Ok((opened, unlocked_region))
+}
+
+fn open_inner(source: Source, mut reader: crate::safety::reader::BlockReader) -> Result<Opened> {
     if crate::fs_fat::app::is_fat(&reader) {
         let (block_size, mut warnings) = crate::fs_fat::app::opened(&source, &mut reader)?;
         warnings.extend(source.warnings());
@@ -330,9 +400,10 @@ pub(super) fn scan(
     catalog: &Path,
     depth: Depth,
     only: &[String],
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
     progress: &Progress,
 ) -> Result<Scanned> {
-    let options = everything_only(path, range, catalog, only.to_vec());
+    let options = everything_only(path, range, catalog, only.to_vec(), unlock);
     let (source, mut reader) = options.region.open(path)?;
     if depth == Depth::Targeted {
         if crate::fs_fat::app::is_fat(&reader) {
@@ -576,7 +647,7 @@ pub(super) fn scan(
     let trace = match full.note {
         Some(trace) => trace,
         None => {
-            let mut e = evidence(path, range)?;
+            let mut e = evidence(path, range, unlock)?;
             Trace::collect(&history::read(&mut e.reader, &e.fs, progress)?)
         }
     };
@@ -607,9 +678,10 @@ pub(super) fn stream(
     range: Range,
     event: Event,
     out: &mut impl Write,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
     progress: &Progress,
 ) -> Result<String> {
-    let (source, mut reader) = selection(range).open(path)?;
+    let (source, mut reader) = selection(range, unlock).open(path)?;
     if crate::fs_fat::app::is_fat(&reader) {
         return crate::fs_fat::app::stream(&mut reader, event, &mut progress.watch(out), progress);
     }
@@ -638,6 +710,50 @@ pub(super) fn stream(
     Ok(recovery
         .stream(event, &mut progress.watch(out))?
         .content_sha256)
+}
+
+/// Compare a "before" image against the selected "after" target strictly read-only.
+pub(super) fn diff(
+    before: &Path,
+    after: &Path,
+    after_origin: Origin,
+    range: Range,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
+) -> Result<crate::diff::DiffReport> {
+    let (partition, offset, length) = match (after_origin, range) {
+        (Origin::Mbr(n) | Origin::Gpt(n), _) => (Some(n), None, None),
+        (_, Some((start, len))) => (None, Some(start), Some(len)),
+        _ => (None, None, None),
+    };
+    let region = Selection {
+        partition,
+        offset,
+        length,
+        unlock: unlock.cloned().unwrap_or_default(),
+        http_headers: Vec::new(),
+        http_token_file: None,
+    };
+    crate::api::diff::diff_images_with_selection(
+        before,
+        after,
+        &region,
+        false,
+        crate::diff::DEFAULT_BLOCK_SIZE,
+    )
+}
+
+/// Extract forensic OS artifacts strictly read-only from the selected target.
+pub(super) fn artifacts(
+    path: &Path,
+    range: Range,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
+) -> Result<crate::artifacts::ArtifactsReport> {
+    let region = selection(range, unlock);
+    crate::artifacts::extract_artifacts_with_selection(
+        path,
+        &region,
+        crate::artifacts::ArtifactKind::All,
+    )
 }
 
 /// Bytes an export needs and bytes free at its destination. Creates nothing.

@@ -192,8 +192,19 @@ pub fn extract_artifacts(
         offset: opts.offset,
         length: opts.length,
         unlock: Default::default(),
+        http_headers: Vec::new(),
+        http_token_file: None,
     };
-    let (source, mut reader) = region.open(path.as_ref())?;
+    extract_artifacts_with_selection(path.as_ref(), &region, opts.kind)
+}
+
+/// Internal variant preserving HTTP auth headers and unlock options from [`crate::disk::Selection`].
+pub(crate) fn extract_artifacts_with_selection(
+    path: &Path,
+    region: &crate::disk::Selection,
+    kind: ArtifactKind,
+) -> Result<ArtifactsReport> {
+    let (source, mut reader) = region.open(path)?;
     source.access()?;
     let progress = Progress::new(false);
     let mut warnings = reader.container_warnings().to_vec();
@@ -235,7 +246,7 @@ pub fn extract_artifacts(
         "ext".to_owned()
     };
 
-    let patterns = opts.kind.candidate_patterns();
+    let patterns = kind.candidate_patterns();
     let mut sqlite_out = Vec::new();
     let mut lnk_out = Vec::new();
     let mut prefetch_out = Vec::new();
@@ -247,7 +258,7 @@ pub fn extract_artifacts(
     let mut seen_quarantine: BTreeSet<(String, bool, String)> = BTreeSet::new();
 
     // 1. Direct filesystem-native provenance extraction (NTFS ADS, APFS/HFS+ xattrs).
-    if is_ntfs && opts.kind.wants_zone() {
+    if is_ntfs && kind.wants_zone() {
         let vol = crate::fs_ntfs::Volume::open(&mut reader, &progress)?;
         for (ads_path, deleted, bytes) in vol.extract_zone_identifiers(&mut reader) {
             if let Some(parsed) = provenance::parse_zone_identifier(&ads_path, deleted, &bytes)
@@ -259,7 +270,7 @@ pub fn extract_artifacts(
     }
 
     if let Some(mk) = mac_kind
-        && opts.kind.wants_quarantine()
+        && kind.wants_quarantine()
     {
         match mk {
             crate::fs_mac::MacKind::Apfs => {
@@ -409,7 +420,7 @@ pub fn extract_artifacts(
                 continue;
             }
 
-            if opts.kind.wants_sqlite() && is_sqlite_name(&lower) {
+            if kind.wants_sqlite() && is_sqlite_name(&lower) {
                 if let Some(db_bytes) = read_candidate(&mut reader, cand) {
                     let wal_key = format!("{lower}-wal");
                     let wal_loaded = wal_by_lower.get(&wal_key).and_then(|wc| {
@@ -423,7 +434,7 @@ pub fn extract_artifacts(
                 continue;
             }
 
-            if opts.kind.wants_lnk() && lower.ends_with(".lnk") {
+            if kind.wants_lnk() && lower.ends_with(".lnk") {
                 if let Some(bytes) = read_candidate(&mut reader, cand)
                     && let Some(parsed) = lnk::parse(path, deleted, &bytes)
                 {
@@ -432,7 +443,7 @@ pub fn extract_artifacts(
                 continue;
             }
 
-            if opts.kind.wants_prefetch() && lower.ends_with(".pf") {
+            if kind.wants_prefetch() && lower.ends_with(".pf") {
                 if let Some(bytes) = read_candidate(&mut reader, cand)
                     && let Some(parsed) = prefetch::parse(path, deleted, &bytes)
                 {
@@ -441,7 +452,7 @@ pub fn extract_artifacts(
                 continue;
             }
 
-            if opts.kind.wants_evtx() && lower.ends_with(".evtx") {
+            if kind.wants_evtx() && lower.ends_with(".evtx") {
                 if let Some(bytes) = read_candidate(&mut reader, cand)
                     && let Some(parsed) = evtx::parse(path, deleted, &bytes)
                 {
@@ -450,7 +461,7 @@ pub fn extract_artifacts(
                 continue;
             }
 
-            if opts.kind.wants_registry() && is_registry_name(&lower) {
+            if kind.wants_registry() && is_registry_name(&lower) {
                 if let Some(bytes) = read_candidate(&mut reader, cand)
                     && let Some(parsed) = registry::parse(path, deleted, &bytes)
                 {
@@ -459,7 +470,7 @@ pub fn extract_artifacts(
                 continue;
             }
 
-            if opts.kind.wants_zone()
+            if kind.wants_zone()
                 && (lower.ends_with(":zone.identifier") || lower.ends_with(".zone.identifier"))
                 && let Some(bytes) = read_candidate(&mut reader, cand)
                 && let Some(parsed) = provenance::parse_zone_identifier(path, deleted, &bytes)
@@ -472,7 +483,7 @@ pub fn extract_artifacts(
 
     Ok(ArtifactsReport {
         filesystem,
-        kind: opts.kind,
+        kind,
         sqlite: sqlite_out,
         lnk: lnk_out,
         prefetch: prefetch_out,
@@ -511,13 +522,7 @@ fn is_registry_name(lower: &str) -> bool {
 /// CLI handler for `necrofs artifacts` (strictly read-only; permitted in `--agent` mode).
 #[cfg(feature = "cli")]
 pub(crate) fn run(args: ArtifactsArgs, output: crate::agent::Output) -> Result<()> {
-    let opts = ArtifactOptions {
-        partition: args.region.partition,
-        offset: args.region.offset,
-        length: args.region.length,
-        kind: args.kind,
-    };
-    let report = extract_artifacts(&args.source, &opts)?;
+    let report = extract_artifacts_with_selection(&args.source, &args.region, args.kind)?;
     if args.json || output.agent {
         return output.report(&report);
     }

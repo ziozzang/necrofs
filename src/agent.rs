@@ -119,6 +119,10 @@ impl Output {
                 "outputs",
                 "Review extracted OS artifacts, deleted SQLite record provenance (FREELIST/UNALLOCATED_CELL/WAL_FRAME), Run/RunOnce persistence entries, and Zone.Identifier/quarantine URLs.",
             ),
+            "serve" => (
+                "safety",
+                "The server is strictly read-only and rejects mutating HTTP methods with 405. Use Bearer auth when exposing beyond loopback.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.

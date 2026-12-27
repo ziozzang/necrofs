@@ -88,6 +88,28 @@ pub(crate) enum Cmd {
             arg(long = "member", value_name = "PATH", requires = "source")
         )]
         members: Vec<PathBuf>,
+        /// Extra HTTP header for remote evidence URLs (repeatable, "Name: Value"). Never echoed.
+        #[cfg_attr(
+            feature = "cli",
+            arg(
+                long = "http-header",
+                value_name = "NAME:VALUE",
+                requires = "source",
+                hide_short_help = true
+            )
+        )]
+        http_headers: Vec<crate::disk::remote::SecretHeader>,
+        /// Read a Bearer token for remote HTTP/HTTPS evidence URLs from this file (with --source).
+        #[cfg_attr(
+            feature = "cli",
+            arg(
+                long = "http-token-file",
+                value_name = "FILE",
+                requires = "source",
+                hide_short_help = true
+            )
+        )]
+        http_token_file: Option<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -170,6 +192,8 @@ pub(crate) enum Cmd {
     Diff(crate::diff::DiffArgs),
     /// Extract forensic OS artifacts (SQLite deleted rows, .lnk, .pf, .evtx, Registry, Zone.Identifier, com.apple.quarantine) strictly read-only.
     Artifacts(crate::artifacts::ArtifactsArgs),
+    /// Serve a disk, partition, raw image, or container strictly read-only over HTTP/1.1 byte ranges.
+    Serve(crate::serve::ServeArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -802,6 +826,14 @@ const HELP: &[ManualEntry] = &[
         "--source disk.img --json",
         "--source disk.img --partition 1 --kind sqlite --json",
         "--source http://127.0.0.1:8080/disk.img --partition 1 --kind all"
+    ),
+    entry!(
+        "serve",
+        "Serves a disk, partition, raw image, or supported container strictly read-only over HTTP/1.1 HEAD and GET byte-range requests. Rejects PUT/POST/DELETE with 405 Method Not Allowed. Optional Bearer auth (--token, --token-file, or NECROFS_SERVE_TOKEN) is checked in constant time and never echoed. Refuses binding non-loopback addresses without authentication unless --allow-unauthenticated is explicitly passed.",
+        "safety",
+        "--source disk.img --bind 127.0.0.1:8787 --read-only",
+        "--source disk.img --bind 127.0.0.1:0 --token-file token.txt --json",
+        "--source disk.img --bind 0.0.0.0:8787 --token-file token.txt"
     ),
 ];
 

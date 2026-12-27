@@ -102,6 +102,8 @@ impl BlockReader {
             offset,
             length,
             unlock: Default::default(),
+            http_headers: Vec::new(),
+            http_token_file: None,
         }
         .open(path.as_ref())
         .map(|(_, reader)| reader)
@@ -150,8 +152,11 @@ impl BlockReader {
 
     /// Open a remote HTTP/HTTPS URL strictly read-only via byte-range requests and LRU caching.
     /// Supported virtual/forensic containers are detected transparently from magic bytes.
-    pub(crate) fn open_remote(url: &str) -> Result<Self> {
-        let remote = RemoteReader::open(url)?;
+    pub(crate) fn open_remote_with_headers(
+        url: &str,
+        headers: &[crate::disk::remote::SecretHeader],
+    ) -> Result<Self> {
+        let remote = RemoteReader::open_with_headers(url, headers)?;
         let raw_length = remote.size();
         let file = Backing::Remote(remote);
         let container =

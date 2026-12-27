@@ -215,6 +215,17 @@ fn savings(r: &Value, l: Lang) -> String {
     )
 }
 
+fn push_wrapped(lines: &mut Vec<String>, text: String, width: usize, cont: &str) {
+    let wrapped = text::wrap(&text, width);
+    for (idx, line) in wrapped.into_iter().enumerate() {
+        if idx == 0 {
+            lines.push(line);
+        } else {
+            lines.push(format!("{cont}{line}"));
+        }
+    }
+}
+
 fn warnings_of(r: &Value) -> Vec<String> {
     r["warnings"]
         .as_array()
@@ -324,10 +335,9 @@ impl App {
             return None;
         };
         match self.slots().get(self.slot_cursor.at) {
-            Some(Slot::Region(i)) if self.side == Side::Right => Some(Target {
-                path: disk.path.clone(),
-                region: disk.regions[*i].clone(),
-            }),
+            Some(Slot::Region(i)) if self.side == Side::Right => {
+                Some(Target::new(disk.path.clone(), disk.regions[*i].clone()))
+            }
             _ => None,
         }
     }
@@ -609,10 +619,7 @@ impl App {
             && let Some(Slot::Region(i)) = self.slots().get(self.slot_cursor.at)
             && disk.regions[*i].origin != Origin::Whole
         {
-            let target = Target {
-                path: disk.path.clone(),
-                region: disk.regions[*i].clone(),
-            };
+            let target = Target::new(disk.path.clone(), disk.regions[*i].clone());
             wizard.range = target.range();
             wizard.label = target_line(&target, l);
             let suffix = match target.region.origin {
@@ -1031,5 +1038,604 @@ impl App {
         }
         let order = order.clone();
         self.engine.clone_disk(order, true);
+    }
+
+    // ---- unlock encrypted volumes (U) ----
+
+    fn selected_encrypted_target(&self) -> Option<Target> {
+        if self.place != Place::Pick {
+            return None;
+        }
+        let Some(Ok(disk)) = &self.disk else {
+            return None;
+        };
+        let Slot::Region(i) = *self.slots().get(self.slot_cursor.at)? else {
+            return None;
+        };
+        let region = disk.regions.get(i)?;
+        if region.fs != link::FsKind::Encrypted || disk.refused[i].is_some() {
+            return None;
+        }
+        Some(Target::new(disk.path.clone(), region.clone()))
+    }
+
+    pub(super) fn unlock_dialog(&mut self) {
+        let Some(target) = self.selected_encrypted_target() else {
+            return self.say("Choose an encrypted region on the right first, then press U.");
+        };
+        let is_bitlocker = link::encrypted_kind(&target.path, target.range()) == Some("bitlocker");
+        self.unlock_bitlocker = is_bitlocker;
+        self.unlock_target = Some(target.clone());
+        let form = self.build_unlock_form(&target, is_bitlocker, None);
+        self.dialogs.push(Dialog::Form(form));
+    }
+
+    fn build_unlock_form(&self, target: &Target, is_bitlocker: bool, error: Option<&str>) -> Form {
+        let l = self.lang;
+        let mut fields = Vec::new();
+        if let Some(msg) = error {
+            fields.push(Field::Strong(msg.to_owned()));
+            fields.push(Field::Gap);
+        }
+        let (prompt, label) = if is_bitlocker {
+            (
+                l.t("Enter the 48-digit BitLocker recovery password."),
+                l.t("Recovery key"),
+            )
+        } else {
+            (l.t("Enter the LUKS passphrase."), l.t("Passphrase"))
+        };
+        fields.extend([
+            Field::Strong(target_line(target, l)),
+            Field::Note(
+                l.t("Read-only unlock in memory. Your key is masked and never saved or logged.")
+                    .into(),
+            ),
+            Field::Note(prompt.into()),
+            Field::Gap,
+            Field::Secret {
+                label: label.into(),
+                input: Input::default(),
+            },
+            Field::Gap,
+            Field::Buttons {
+                labels: vec![l.t("Unlock").into(), l.t("Cancel").into()],
+                at: 0,
+            },
+        ]);
+        let mut form = Form::new(FormId::Unlock, l.t("Unlock encrypted volume"), fields);
+        form.alert = error.is_some();
+        form
+    }
+
+    pub(super) fn start_unlock(&mut self, mut form: Form) {
+        let secret = form.take_secret(0);
+        let Some(target) = self.unlock_target.clone() else {
+            return;
+        };
+        let is_bitlocker = self.unlock_bitlocker;
+        if secret.as_bytes().is_empty() {
+            let msg = self.lang.t("Type a passphrase or recovery key.");
+            let retry = self.build_unlock_form(&target, is_bitlocker, Some(msg));
+            self.dialogs.push(Dialog::Form(retry));
+            return;
+        }
+        let unlock = if is_bitlocker {
+            crate::disk::volmgr::UnlockOptions {
+                recovery_key: Some(secret),
+                ..Default::default()
+            }
+        } else {
+            crate::disk::volmgr::UnlockOptions {
+                passphrase: Some(secret),
+                ..Default::default()
+            }
+        };
+        self.engine.unlock(target, unlock);
+    }
+
+    pub(super) fn unlocked_reply(
+        &mut self,
+        retry_target: Target,
+        result: Result<super::engine::Probe, Trouble>,
+    ) {
+        match result {
+            Ok(probe) => {
+                self.unlock_target = None;
+                self.catalog = self.default_catalog(&probe.target);
+                (self.found, self.list, self.traced) = (None, None, None);
+                self.storage = link::Storage::of(&probe.target.path, probe.target.range()).ok();
+                self.writable_fs = None;
+                self.probe = Some(probe);
+                self.scan_form();
+            }
+            Err(_) => {
+                let msg = self.lang.t("Unlock failed. Check your key and try again.");
+                let retry = self.build_unlock_form(&retry_target, self.unlock_bitlocker, Some(msg));
+                self.unlock_target = Some(retry_target);
+                self.dialogs.push(Dialog::Form(retry));
+            }
+        }
+    }
+
+    // ---- diff against another image (D) ----
+
+    fn active_target(&self) -> Option<Target> {
+        if self.place != Place::Pick {
+            return self.probe.as_ref().map(|p| p.target.clone());
+        }
+        if self.side == Side::Right
+            && let Some(Ok(disk)) = &self.disk
+            && let Some(Slot::Region(i)) = self.slots().get(self.slot_cursor.at)
+            && let Some(region) = disk.regions.get(*i)
+        {
+            return Some(Target::new(disk.path.clone(), region.clone()));
+        }
+        if let Some(d) = self.chosen_disk() {
+            return Some(Target::new(
+                d.path.clone(),
+                link::Region {
+                    start: 0,
+                    len: d.size,
+                    origin: Origin::Whole,
+                    label: None,
+                    fs: link::FsKind::Unknown,
+                },
+            ));
+        }
+        if let Some(Ok(disk)) = &self.disk {
+            return Some(Target::new(
+                disk.path.clone(),
+                link::Region {
+                    start: 0,
+                    len: disk.size,
+                    origin: Origin::Whole,
+                    label: None,
+                    fs: link::FsKind::Unknown,
+                },
+            ));
+        }
+        None
+    }
+
+    pub(super) fn diff_dialog(&mut self) {
+        let l = self.lang;
+        let Some(after) = self.active_target() else {
+            return self.say("Open a disk or image first.");
+        };
+        let label = format!("{}: {}", l.t("After (current)"), shown(&after.path));
+        self.diff_target = Some(after);
+        let fields = vec![
+            Field::Strong(label),
+            Field::Note(
+                l.t("Enter the path of the earlier (before) disk or image. Both are opened read-only.")
+                    .into(),
+            ),
+            Field::Gap,
+            Field::Text {
+                label: l.t("Before image").into(),
+                input: Input::default(),
+            },
+            Field::Gap,
+            Field::Buttons {
+                labels: vec![l.t("Compare").into(), l.t("Cancel").into()],
+                at: 0,
+            },
+        ];
+        self.dialogs.push(Dialog::Form(Form::new(
+            FormId::Diff,
+            l.t("Diff against earlier image"),
+            fields,
+        )));
+    }
+
+    pub(super) fn start_diff(&mut self, mut form: Form) {
+        let typed = form.input(0).trim().to_owned();
+        if typed.is_empty() {
+            form.fields[1] =
+                Field::Strong(self.lang.t("Type the path of the before image.").into());
+            self.dialogs.push(Dialog::Form(form));
+            return;
+        }
+        let Some(after) = self.diff_target.take() else {
+            return;
+        };
+        self.engine.diff(PathBuf::from(typed), after);
+    }
+
+    pub(super) fn diff_reply(&mut self, result: Result<crate::diff::DiffReport, Trouble>) {
+        let l = self.lang;
+        let report = match result {
+            Ok(r) => r,
+            Err(t) => return self.trouble(l.t("Diff failed"), &t),
+        };
+        let clean = |s: &str| text::show(s.as_bytes());
+        let ent = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |e| format!("{e:.2}"));
+        let mut lines = vec![
+            format!(
+                "{}: {} [{} | {}]",
+                l.t("Before"),
+                clean(&report.before),
+                clean(&report.before_filesystem),
+                short(report.before_source_size)
+            ),
+            format!(
+                "{}: {} [{} | {}]",
+                l.t("After"),
+                clean(&report.after),
+                clean(&report.after_filesystem),
+                short(report.after_source_size)
+            ),
+            format!(
+                "  +{} -{} ~{} R{} ={} !{}",
+                report.created.len(),
+                report.deleted.len(),
+                report.modified.len(),
+                report.renamed.len(),
+                report.unchanged_count,
+                report.ransomware_suspect.len()
+            ),
+        ];
+        if report.created.is_empty()
+            && report.deleted.is_empty()
+            && report.modified.is_empty()
+            && report.renamed.is_empty()
+            && report.ransomware_suspect.is_empty()
+        {
+            lines.push(String::new());
+            lines.push(format!("  {}", l.t("No file differences found.")));
+        }
+        if !report.ransomware_suspect.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("Ransomware suspect"),
+                report.ransomware_suspect.len()
+            ));
+            for s in &report.ransomware_suspect {
+                let delta = s
+                    .entropy_delta
+                    .map_or_else(|| "-".to_owned(), |d| format!("{d:+.2}"));
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  [{}] {} -> {} (ent {} -> {}, {})",
+                        clean(&s.reason),
+                        clean(&s.before_path),
+                        clean(&s.after_path),
+                        ent(s.before_entropy),
+                        ent(s.after_entropy),
+                        delta
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.created.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("{} ({})", l.t("Created"), report.created.len()));
+            for f in &report.created {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  + {} ({} B, ent {})",
+                        clean(&f.path),
+                        grouped(f.size),
+                        ent(f.entropy)
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.deleted.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("{} ({})", l.t("Deleted"), report.deleted.len()));
+            for f in &report.deleted {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  - {} ({} B, ent {})",
+                        clean(&f.path),
+                        grouped(f.size),
+                        ent(f.entropy)
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.modified.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("{} ({})", l.t("Modified"), report.modified.len()));
+            for m in &report.modified {
+                let tag = if m.ransomware_suspect {
+                    " [SUSPECT]"
+                } else {
+                    ""
+                };
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  ~ {}{} ({} -> {} B, ent {} -> {})",
+                        clean(&m.path),
+                        tag,
+                        grouped(m.before_size),
+                        grouped(m.after_size),
+                        ent(m.before_entropy),
+                        ent(m.after_entropy)
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.renamed.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("{} ({})", l.t("Renamed"), report.renamed.len()));
+            for r in &report.renamed {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  R {} -> {} ({} B)",
+                        clean(&r.before_path),
+                        clean(&r.after_path),
+                        grouped(r.size)
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.warnings.is_empty() {
+            lines.push(String::new());
+            lines.push(l.t("Warnings").into());
+            for w in &report.warnings {
+                push_wrapped(&mut lines, format!("  {}", clean(w)), 72, "    ");
+            }
+        }
+        self.dialogs.push(Dialog::Page(super::app::Page {
+            title: l.t("Diff report").into(),
+            lines,
+            top: 0,
+        }));
+    }
+
+    // ---- forensic OS artifacts (A) ----
+
+    pub(super) fn start_artifacts(&mut self) {
+        let Some(target) = self.active_target() else {
+            return self.say("Open a disk or image first.");
+        };
+        self.engine.artifacts(target);
+    }
+
+    pub(super) fn artifacts_reply(
+        &mut self,
+        result: Result<crate::artifacts::ArtifactsReport, Trouble>,
+    ) {
+        let l = self.lang;
+        let report = match result {
+            Ok(r) => r,
+            Err(t) => return self.trouble(l.t("Artifact extraction failed"), &t),
+        };
+        let clean = |s: &str| text::show(s.as_bytes());
+        let mut lines = vec![format!(
+            "{} · sqlite={} lnk={} pf={} evtx={} reg={} zone={} quar={}",
+            clean(&report.filesystem),
+            report.sqlite.len(),
+            report.lnk.len(),
+            report.prefetch.len(),
+            report.evtx.len(),
+            report.registry.len(),
+            report.zone_identifier.len(),
+            report.quarantine.len()
+        )];
+        let any = !report.sqlite.is_empty()
+            || !report.lnk.is_empty()
+            || !report.prefetch.is_empty()
+            || !report.evtx.is_empty()
+            || !report.registry.is_empty()
+            || !report.zone_identifier.is_empty()
+            || !report.quarantine.is_empty();
+        if !any {
+            lines.push(String::new());
+            lines.push(format!("  {}", l.t("No forensic OS artifacts were found.")));
+        }
+        if !report.sqlite.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("SQLite databases"),
+                report.sqlite.len()
+            ));
+            for db in &report.sqlite {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  {} (wal={}, recovered={})",
+                        clean(&db.path),
+                        db.wal_present,
+                        db.recovered_records.len()
+                    ),
+                    72,
+                    "    ",
+                );
+                for rec in &db.recovered_records {
+                    let vals = serde_json::to_string(&rec.values).unwrap_or_default();
+                    push_wrapped(
+                        &mut lines,
+                        format!(
+                            "    [{}] {} p{} {}",
+                            clean(rec.provenance.as_str()),
+                            clean(rec.table.as_deref().unwrap_or("?")),
+                            rec.page_number,
+                            clean(&vals)
+                        ),
+                        72,
+                        "      ",
+                    );
+                }
+            }
+        }
+        if !report.lnk.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("Windows shortcuts (.lnk)"),
+                report.lnk.len()
+            ));
+            for item in &report.lnk {
+                let target = item
+                    .local_base_path
+                    .as_deref()
+                    .or(item.network_share.as_deref())
+                    .or(item.relative_path.as_deref())
+                    .unwrap_or("-");
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  {} -> {} {}",
+                        clean(&item.path),
+                        clean(target),
+                        clean(item.arguments.as_deref().unwrap_or(""))
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.prefetch.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("Windows Prefetch (.pf)"),
+                report.prefetch.len()
+            ));
+            for pf in &report.prefetch {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  {} exe={} runs={}",
+                        clean(&pf.path),
+                        clean(pf.executable.as_deref().unwrap_or("-")),
+                        pf.run_count
+                            .map_or_else(|| "-".to_owned(), |n| n.to_string())
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.evtx.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("Windows Event Logs (.evtx)"),
+                report.evtx.len()
+            ));
+            for ev in &report.evtx {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  {} chunks={} records={}",
+                        clean(&ev.path),
+                        ev.chunks_parsed,
+                        ev.record_count
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.registry.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("Registry hives"),
+                report.registry.len()
+            ));
+            for hive in &report.registry {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  {} hive={} run_keys={}",
+                        clean(&hive.path),
+                        clean(hive.hive_name.as_deref().unwrap_or("-")),
+                        hive.run_keys.len()
+                    ),
+                    72,
+                    "    ",
+                );
+                for rk in &hive.run_keys {
+                    push_wrapped(
+                        &mut lines,
+                        format!(
+                            "    RUN {}\\{} = {}",
+                            clean(&rk.key_path),
+                            clean(&rk.name),
+                            clean(&rk.value)
+                        ),
+                        72,
+                        "      ",
+                    );
+                }
+            }
+        }
+        if !report.zone_identifier.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("Zone.Identifier (mark-of-the-web)"),
+                report.zone_identifier.len()
+            ));
+            for z in &report.zone_identifier {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  {} zone={} url={}",
+                        clean(&z.path),
+                        z.zone_id.map_or_else(|| "-".to_owned(), |n| n.to_string()),
+                        clean(z.host_url.as_deref().unwrap_or("-"))
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.quarantine.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("macOS com.apple.quarantine"),
+                report.quarantine.len()
+            ));
+            for q in &report.quarantine {
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  {} agent={} time={}",
+                        clean(&q.path),
+                        clean(q.agent.as_deref().unwrap_or("-")),
+                        clean(q.timestamp.as_deref().unwrap_or("-"))
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.warnings.is_empty() {
+            lines.push(String::new());
+            lines.push(l.t("Warnings").into());
+            for w in &report.warnings {
+                push_wrapped(&mut lines, format!("  {}", clean(w)), 72, "    ");
+            }
+        }
+        self.dialogs.push(Dialog::Page(super::app::Page {
+            title: l.t("Forensic artifacts").into(),
+            lines,
+            top: 0,
+        }));
     }
 }

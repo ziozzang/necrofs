@@ -54,6 +54,22 @@ pub struct Selection {
     /// Optional volume-manager (LVM2/mdadm) and user-key decryption (LUKS1/2, BitLocker) options.
     #[cfg_attr(feature = "cli", command(flatten))]
     pub unlock: super::volmgr::UnlockOptions,
+    /// Extra HTTP header for remote evidence URLs (repeatable, "Name: Value"). Never echoed.
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long = "http-header",
+            value_name = "NAME:VALUE",
+            hide_short_help = true
+        )
+    )]
+    pub http_headers: Vec<super::remote::SecretHeader>,
+    /// Read a Bearer token for remote HTTP/HTTPS evidence URLs from this file (strips one trailing newline).
+    #[cfg_attr(
+        feature = "cli",
+        arg(long = "http-token-file", value_name = "FILE", hide_short_help = true)
+    )]
+    pub http_token_file: Option<std::path::PathBuf>,
 }
 
 fn describe(region: &Region) -> String {
@@ -82,12 +98,17 @@ fn not_readable(what: &str, fs: FsKind) -> Error {
 }
 
 impl Selection {
-    /// True when the caller asked for a part of the source or volume-manager/unlock options.
+    /// True when the caller asked for a part of the source, unlock, or remote HTTP auth options.
     pub fn is_set(&self) -> bool {
-        self.partition.is_some() || self.offset.is_some() || self.unlock.is_set()
+        self.partition.is_some()
+            || self.offset.is_some()
+            || self.unlock.is_set()
+            || !self.http_headers.is_empty()
+            || self.http_token_file.is_some()
     }
 
     /// The same choice as command-line arguments, for commands suggested to the user.
+    /// Secret `--http-header` values are NEVER emitted.
     pub fn args(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (flag, value) in [
@@ -100,6 +121,12 @@ impl Selection {
             }
         }
         out.extend(self.unlock.safe_args());
+        if let Some(p) = &self.http_token_file {
+            out.extend([
+                "--http-token-file".to_owned(),
+                p.to_string_lossy().into_owned(),
+            ]);
+        }
         out
     }
 
@@ -208,12 +235,23 @@ impl Selection {
     /// the reader is narrowed to that part, so offsets found by looking at it are the
     /// offsets [`Selection::open`] takes for the same path.
     pub fn open_all(path: &Path) -> Result<(Source, BlockReader)> {
+        Self::open_all_remote(path, &[], None)
+    }
+
+    /// Same as [`Selection::open_all`], passing optional HTTP custom headers or Bearer token file
+    /// (plus `NECROFS_HTTP_TOKEN` env fallback) when `path` is an HTTP/HTTPS URL.
+    pub fn open_all_remote(
+        path: &Path,
+        http_headers: &[super::remote::SecretHeader],
+        http_token_file: Option<&Path>,
+    ) -> Result<(Source, BlockReader)> {
         if super::remote::is_remote_url(path) {
             let url = path
                 .to_str()
                 .ok_or_else(|| Error::Usage("remote URL must be valid UTF-8".into()))?;
+            let headers = super::remote::build_http_headers(http_headers, http_token_file)?;
             let source = Source::resolve_remote(url);
-            let reader = BlockReader::open_remote(url)?;
+            let reader = BlockReader::open_remote_with_headers(url, &headers)?;
             return Ok((source, reader));
         }
         let source = Source::resolve(path)?;
@@ -229,7 +267,8 @@ impl Selection {
     /// `BlockReader::open` and [`Selection::locate`] do.
     pub fn open(&self, path: &Path) -> Result<(Source, BlockReader)> {
         if super::remote::is_remote_url(path) {
-            let (mut source, mut reader) = Self::open_all(path)?;
+            let (mut source, mut reader) =
+                Self::open_all_remote(path, &self.http_headers, self.http_token_file.as_deref())?;
             if let Some((start, len)) = self.locate(&reader)? {
                 source.select(start, len)?;
                 reader.narrow(start, len)?;
