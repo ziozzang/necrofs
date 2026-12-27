@@ -51,7 +51,7 @@ pub(crate) struct ImageArgs {
 #[cfg_attr(feature = "cli", derive(Subcommand))]
 pub(crate) enum ImageCmd {
     /// Copy a whole disk, partition, or container image read-only into raw, E01 (EWF v1), or AFF4 v1.0 format with SHA-256 metadata.
-    Create(CreateArgs),
+    Create(Box<CreateArgs>),
     /// Restore a raw or container image to an unmounted target device or file (defaults to --dry-run; refuses --agent).
     Write(WriteArgs),
 }
@@ -338,7 +338,7 @@ struct SidecarMeta {
 /// Dispatch `necrofs image <create|write>`.
 pub(crate) fn run(args: ImageArgs, output: Output) -> Result<()> {
     match args.command {
-        ImageCmd::Create(create_args) => create(create_args, output),
+        ImageCmd::Create(create_args) => create(*create_args, output),
         ImageCmd::Write(write_args) => write(write_args, output),
     }
 }

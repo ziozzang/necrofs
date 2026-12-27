@@ -129,3 +129,10 @@ SMART_CHECKSUM_BAD	The ATA SMART data or thresholds 512-byte page failed its two
 BITMAP_UNAVAILABLE_FULL_COPY	No trustworthy allocation bitmap could be read for this partition (unknown, APFS, encrypted, dirty, damaged, or unsupported features); all bytes in the partition were copied verbatim.
 AUTO_EXPAND_SKIPPED	The target drive is larger than the source drive, so Backup GPT was relocated, but the last partition could not be expanded automatically.
 clone	Clones a disk, partition, raw image, or supported container directly onto an unmounted raw disk or pre-sized image file. Defaults to --dry-run, supports --smart, --auto-expand, --auto-shrink, --new-uuids, and --no-verify, requires both --allow-write and --i-understand-this-erases <EXACT_TARGET>, refuses --agent (HUMAN_REQUIRED), and writes strictly to disk without notifying the OS kernel.
+RAID_DEGRADED	Linux mdadm RAID array was assembled read-only with one missing member (RAID1 single-member mirror or RAID5 XOR parity reconstruction). Review recovered hashes carefully.
+LVM2_LABEL_CHECKSUM_BAD	The LVM2 PV label CRC-32 failed verification; metadata was parsed cautiously.
+LVM2_MDA_CHECKSUM_BAD	The LVM2 MDA0 metadata area header CRC-32 failed verification.
+LVM2_TEXT_CHECKSUM_BAD	The LVM2 metadata text CRC-32 failed verification.
+RAID_SUPERBLOCK_CHECKSUM_BAD	An mdadm v1.x member superblock failed sb_csum verification.
+RAID_MEMBER_SKIPPED	A supplied mdadm member was marked spare or faulty and was ignored during assembly.
+LUKS2_HEADER_CHECKSUM_BAD	A LUKS2 binary+JSON header failed its checksum; check whether the backup header was intact.

@@ -686,6 +686,12 @@ pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
     } else {
         Selection::open_all(&opts.source)?
     };
+    if mode == Mode::InPlace && reader.volume_format().is_some() {
+        return Err(Error::Output(
+            "READONLY_CONTAINER: cannot repair an encrypted, LVM2, or mdadm RAID volume in place"
+                .into(),
+        ));
+    }
     let access = src.access()?;
     if mode == Mode::InPlace && (access != Access::Unmounted || src.mounted()) {
         return Err(Error::Live(

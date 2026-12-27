@@ -50,8 +50,18 @@ pub(crate) fn layout_report(found: &Layout) -> Value {
 ///
 /// A source that is in use is still listed: only its tables and signatures are read,
 /// and `mounted` says so. Fails when the source cannot be resolved or opened.
-pub(crate) fn regions(path: &Path, deep: bool, earlier: Option<&Path>) -> Result<Value> {
+pub(crate) fn regions(
+    path: &Path,
+    deep: bool,
+    earlier: Option<&Path>,
+    members: &[std::path::PathBuf],
+) -> Result<Value> {
     let (source, reader) = Selection::open_all(path)?;
+    let mut member_readers = Vec::with_capacity(members.len());
+    for m in members {
+        let (_, mr) = super::volmgr::open_member_reader(m)?;
+        member_readers.push(mr);
+    }
     let options = Options {
         sector_size: (source.kind != "ImageFile").then_some(reader.sector_size()),
         search_bytes: if deep {
@@ -97,6 +107,67 @@ pub(crate) fn regions(path: &Path, deep: bool, earlier: Option<&Path>) -> Result
                 arr.push(json!(w));
             }
         }
+    }
+    // Enrich LVM2, mdadm RAID, LUKS1/LUKS2, and BitLocker regions with read-only metadata
+    // (and expose parsed LVM2 logical volumes directly in `regions` with `--lv` selectors).
+    let mut volumes = Vec::new();
+    let mut lv_regions = Vec::new();
+    for r in &found.regions {
+        if !matches!(
+            r.fs,
+            super::FsKind::Lvm | super::FsKind::Raid | super::FsKind::Encrypted
+        ) {
+            continue;
+        }
+        let Ok((_, mut sub)) = Selection::open_all(path) else {
+            continue;
+        };
+        if sub.narrow(r.start, r.len).is_err() {
+            continue;
+        }
+        if let Some(info) = super::volmgr::describe_region(&sub, &member_readers) {
+            if let Some(lvs) = info.get("logical_volumes").and_then(Value::as_array) {
+                for lv in lvs {
+                    let full = lv.get("full_name").and_then(Value::as_str).unwrap_or("");
+                    let mut select = match r.origin {
+                        Origin::Mbr(n) | Origin::Gpt(n) => {
+                            vec!["--partition".to_owned(), n.to_string()]
+                        }
+                        Origin::Whole => Vec::new(),
+                        Origin::Found => vec![
+                            "--offset".to_owned(),
+                            r.start.to_string(),
+                            "--length".to_owned(),
+                            r.len.to_string(),
+                        ],
+                    };
+                    select.extend(["--lv".to_owned(), full.to_owned()]);
+                    lv_regions.push(json!({
+                        "origin": "lvm",
+                        "partition": null,
+                        "start": 0,
+                        "length": lv.get("size_bytes").and_then(Value::as_u64).unwrap_or(0),
+                        "fs": "lvm-lv",
+                        "readable": true,
+                        "label": full,
+                        "layout": lv.get("layout"),
+                        "select": select,
+                    }));
+                }
+            }
+            let mut entry = info;
+            entry["region_start"] = json!(r.start);
+            entry["region_length"] = json!(r.len);
+            volumes.push(entry);
+        }
+    }
+    if !volumes.is_empty() {
+        report["volumes"] = json!(volumes);
+    }
+    if !lv_regions.is_empty()
+        && let Some(arr) = report["regions"].as_array_mut()
+    {
+        arr.extend(lv_regions);
     }
     Ok(report)
 }

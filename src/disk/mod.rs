@@ -18,6 +18,7 @@ mod select;
 mod table;
 #[cfg(test)]
 mod tests;
+pub(crate) mod volmgr;
 
 pub use crate::api::disk::{
     DiskSummary, FilesystemKind, PartitionTableKind, RegionInfo, probe_disk, probe_reader,

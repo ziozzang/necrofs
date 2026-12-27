@@ -228,6 +228,7 @@ fn make_selection(
         partition,
         offset,
         length,
+        unlock: Default::default(),
     }
 }
 

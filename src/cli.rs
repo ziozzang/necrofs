@@ -82,6 +82,12 @@ pub(crate) enum Cmd {
         /// Enrich listed physical disks with read-only S.M.A.R.T. health and hardware identity details.
         #[cfg_attr(feature = "cli", arg(long, conflicts_with_all = ["source", "watch"]))]
         smart: bool,
+        /// Additional LVM2 physical volume or mdadm RAID member path (repeatable, with --source).
+        #[cfg_attr(
+            feature = "cli",
+            arg(long = "member", value_name = "PATH", requires = "source")
+        )]
+        members: Vec<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),

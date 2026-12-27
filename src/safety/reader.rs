@@ -16,13 +16,21 @@ pub struct BadRange {
     pub length: u64,
 }
 
+/// Backing storage for [`BlockReader`]: raw/container file or transparent volume/decryption layer.
+enum Backing {
+    Raw {
+        file: Input,
+        container: Option<Box<crate::disk::container::Container>>,
+    },
+    Volume(Box<crate::disk::volmgr::VolumeLayer>),
+}
+
 /// Reads one byte range of the source. Offsets are relative to the range and never leave it.
 pub struct BlockReader {
-    file: Input,
-    container: Option<Box<crate::disk::container::Container>>,
+    backing: Backing,
     /// First byte of the selected region within the opened source. Zero for the whole source.
     base: u64,
-    /// Size of the whole opened source (virtual size for containers), whatever part of it is selected.
+    /// Size of the whole opened source (virtual size for containers/volumes), whatever part of it is selected.
     total: u64,
     pub(crate) length: u64,
     pub(crate) bad_ranges: Vec<BadRange>,
@@ -45,6 +53,7 @@ impl BlockReader {
             partition,
             offset,
             length,
+            unlock: Default::default(),
         }
         .open(path.as_ref())
         .map(|(_, reader)| reader)
@@ -82,8 +91,7 @@ impl BlockReader {
         };
         let total = container.as_ref().map_or(raw_length, |c| c.virtual_size());
         Ok(Self {
-            file,
-            container,
+            backing: Backing::Raw { file, container },
             base: 0,
             total,
             length: total,
@@ -96,8 +104,10 @@ impl BlockReader {
     pub(crate) fn open_raw(path: &Path, expected: &impl Identify) -> Result<Self> {
         let (file, length) = Input::open(path, expected.identify(path)?.as_ref())?;
         Ok(Self {
-            file,
-            container: None,
+            backing: Backing::Raw {
+                file,
+                container: None,
+            },
             base: 0,
             total: length,
             length,
@@ -105,24 +115,62 @@ impl BlockReader {
         })
     }
 
-    /// Format name when the opened source is a virtual disk container (e.g. `"qcow2-v3"`).
-    pub fn container_format(&self) -> Option<&'static str> {
-        self.container.as_ref().map(|c| c.format())
+    /// Wrap a read-only volume assembly or decryption layer as a linear `BlockReader`.
+    pub(crate) fn from_layer(layer: crate::disk::volmgr::VolumeLayer) -> Self {
+        let total = layer.virtual_size();
+        Self {
+            backing: Backing::Volume(Box::new(layer)),
+            base: 0,
+            total,
+            length: total,
+            bad_ranges: Vec::new(),
+        }
     }
 
-    /// Non-fatal warnings recorded when parsing a virtual disk container header.
+    /// Format name when the opened source is a virtual disk container (e.g. `"qcow2-v3"`).
+    pub fn container_format(&self) -> Option<&'static str> {
+        match &self.backing {
+            Backing::Raw { container, .. } => container.as_ref().map(|c| c.format()),
+            Backing::Volume(v) => v.primary_reader().container_format(),
+        }
+    }
+
+    /// Format name when a volume-manager or decryption layer is active (e.g. `"luks2"`).
+    pub fn volume_format(&self) -> Option<&'static str> {
+        match &self.backing {
+            Backing::Raw { .. } => None,
+            Backing::Volume(v) => Some(v.format()),
+        }
+    }
+
+    /// Non-fatal warnings recorded when parsing a virtual disk container or volume layer header.
     pub fn container_warnings(&self) -> &[String] {
-        self.container.as_ref().map_or(&[], |c| c.warnings())
+        match &self.backing {
+            Backing::Raw { container, .. } => container.as_ref().map_or(&[], |c| c.warnings()),
+            Backing::Volume(v) => {
+                if !v.warnings().is_empty() {
+                    v.warnings()
+                } else {
+                    v.primary_reader().container_warnings()
+                }
+            }
+        }
     }
 
     /// Forensic acquisition metadata and stored digests for E01 and AFF4 containers.
     pub(crate) fn container_info(&self) -> Option<&crate::disk::container::ContainerInfo> {
-        self.container.as_ref().and_then(|c| c.info())
+        match &self.backing {
+            Backing::Raw { container, .. } => container.as_ref().and_then(|c| c.info()),
+            Backing::Volume(v) => v.primary_reader().container_info(),
+        }
     }
 
     /// Logical sector size of the opened source in bytes.
     pub fn sector_size(&self) -> u32 {
-        self.file.sector_size()
+        match &self.backing {
+            Backing::Raw { file, .. } => file.sector_size(),
+            Backing::Volume(v) => v.primary_reader().sector_size(),
+        }
     }
 
     /// Size in bytes of the whole opened source, not of the selected part.
@@ -173,28 +221,37 @@ impl BlockReader {
         let mut pos = offset;
         // `end` was checked against the region, and the region against the source.
         let base = self.base;
-        let file = &self.file;
-        let container = self.container.as_deref();
-        for chunk in out.chunks_mut(CHUNK) {
-            if let Some(container) = container {
-                container.read_at(file, base + pos, chunk).map_err(|e| {
-                    if file.fault(&e) == Fault::Gone || !file.present() {
-                        gone(pos, &e)
+        match &self.backing {
+            Backing::Raw { file, container } => {
+                let container = container.as_deref();
+                for chunk in out.chunks_mut(CHUNK) {
+                    if let Some(container) = container {
+                        container.read_at(file, base + pos, chunk).map_err(|e| {
+                            if file.fault(&e) == Fault::Gone || !file.present() {
+                                gone(pos, &e)
+                            } else {
+                                e.into()
+                            }
+                        })?;
                     } else {
-                        e.into()
+                        read_with_fallback(
+                            &mut |buf, at| file.read_exact_at(buf, base + at),
+                            &|e| file.fault(e),
+                            &|| file.present(),
+                            pos,
+                            chunk,
+                            &mut self.bad_ranges,
+                        )?;
                     }
-                })?;
-            } else {
-                read_with_fallback(
-                    &mut |buf, at| file.read_exact_at(buf, base + at),
-                    &|e| file.fault(e),
-                    &|| file.present(),
-                    pos,
-                    chunk,
-                    &mut self.bad_ranges,
-                )?;
+                    pos += chunk.len() as u64; // Bounded by the checked end above.
+                }
             }
-            pos += chunk.len() as u64; // Bounded by the checked end above.
+            Backing::Volume(layer) => {
+                for chunk in out.chunks_mut(CHUNK) {
+                    layer.read_at(base + pos, chunk)?;
+                    pos += chunk.len() as u64;
+                }
+            }
         }
         Ok(())
     }
@@ -212,18 +269,23 @@ impl BlockReader {
         if end > self.length {
             return Err(Error::Invalid("read beyond source length".into()));
         }
-        let container = self.container.as_deref();
-        settled(&|e: &io::Error| self.file.fault(e), || match container {
-            Some(c) => c.read_at(&self.file, self.base + offset, out),
-            None => self.file.read_exact_at(out, self.base + offset),
-        })
-        .map_err(|e| {
-            if self.file.fault(&e) == Fault::Gone || !self.file.present() {
-                gone(offset, &e)
-            } else {
-                e.into()
+        match &self.backing {
+            Backing::Raw { file, container } => {
+                let container = container.as_deref();
+                settled(&|e: &io::Error| file.fault(e), || match container {
+                    Some(c) => c.read_at(file, self.base + offset, out),
+                    None => file.read_exact_at(out, self.base + offset),
+                })
+                .map_err(|e| {
+                    if file.fault(&e) == Fault::Gone || !file.present() {
+                        gone(offset, &e)
+                    } else {
+                        e.into()
+                    }
+                })
             }
-        })
+            Backing::Volume(layer) => layer.read_at(self.base + offset, out),
+        }
     }
 }
 

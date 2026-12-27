@@ -114,6 +114,7 @@ fn selection(range: Range) -> Selection {
         partition: None,
         offset: range.map(|r| r.0),
         length: range.map(|r| r.1),
+        unlock: Default::default(),
     }
 }
 

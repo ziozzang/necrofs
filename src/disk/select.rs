@@ -51,6 +51,9 @@ pub struct Selection {
     /// Number of bytes to read from --offset. Defaults to the end of the filesystem found there.
     #[cfg_attr(feature = "cli", arg(long, value_name = "BYTES", value_parser = bytes, requires = "offset"))]
     pub length: Option<u64>,
+    /// Optional volume-manager (LVM2/mdadm) and user-key decryption (LUKS1/2, BitLocker) options.
+    #[cfg_attr(feature = "cli", command(flatten))]
+    pub unlock: super::volmgr::UnlockOptions,
 }
 
 fn describe(region: &Region) -> String {
@@ -79,9 +82,9 @@ fn not_readable(what: &str, fs: FsKind) -> Error {
 }
 
 impl Selection {
-    /// True when the caller asked for a part of the source.
+    /// True when the caller asked for a part of the source or volume-manager/unlock options.
     pub fn is_set(&self) -> bool {
-        self.partition.is_some() || self.offset.is_some()
+        self.partition.is_some() || self.offset.is_some() || self.unlock.is_set()
     }
 
     /// The same choice as command-line arguments, for commands suggested to the user.
@@ -96,6 +99,7 @@ impl Selection {
                 out.extend([flag.to_owned(), value.to_string()]);
             }
         }
+        out.extend(self.unlock.safe_args());
         out
     }
 
@@ -122,7 +126,12 @@ impl Selection {
                     listing(&all)
                 )));
             };
-            if !region.fs.readable() && region.fs != FsKind::Unknown {
+            if !region.fs.readable()
+                && !matches!(
+                    region.fs,
+                    FsKind::Unknown | FsKind::Lvm | FsKind::Raid | FsKind::Encrypted
+                )
+            {
                 return Err(not_readable(&format!("partition {number}"), region.fs));
             }
             return Ok(Some((region.start, region.len)));
@@ -176,7 +185,13 @@ impl Selection {
         }
         if choices.is_empty() {
             return match found.regions.first() {
-                Some(whole) if !whole.fs.readable() && whole.fs != FsKind::Unknown => {
+                Some(whole)
+                    if !whole.fs.readable()
+                        && !matches!(
+                            whole.fs,
+                            FsKind::Unknown | FsKind::Lvm | FsKind::Raid | FsKind::Encrypted
+                        ) =>
+                {
                     Err(not_readable("the source", whole.fs))
                 }
                 _ => Ok(None),
@@ -222,6 +237,7 @@ impl Selection {
             source.select(start, len)?;
             reader.narrow(start, len)?;
         }
+        let reader = super::volmgr::try_open_layers(reader, &self.unlock)?;
         Ok((source, reader))
     }
 }

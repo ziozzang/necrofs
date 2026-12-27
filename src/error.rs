@@ -19,6 +19,8 @@ pub enum Error {
     /// The target belongs to the running operating system's system/boot disk.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SystemDisk(String),
+    /// User-supplied passphrase, raw key, or recovery password was missing, invalid, or unsupported.
+    Unlock(String),
 }
 
 /// Convenience result alias using [`Error`].
@@ -38,12 +40,13 @@ impl Error {
             Self::ResourceLimit(_) => "RESOURCE_LIMIT",
             Self::Gone(_) => "SOURCE_GONE",
             Self::Region(_) => "REGION_REQUIRED",
+            Self::Unlock(_) => "UNLOCK_FAILED",
         }
     }
     /// Conventional CLI exit code corresponding to this error.
     pub fn code(&self) -> u8 {
         match self {
-            Self::Output(_) => 20,
+            Self::Output(_) | Self::Unlock(_) => 20,
             Self::Live(_) | Self::SystemDisk(_) | Self::AgentOverride => 22,
             Self::Usage(_) | Self::Region(_) => 2,
             Self::Gone(_) => 23,
@@ -81,7 +84,9 @@ impl fmt::Display for Error {
                 "the source device is no longer connected ({detail}). Nothing was recorded as unreadable and nothing was written as recovered from the missing part. Reconnect the same disk and run the command again; an interrupted full scan continues from its last checkpoint when the bytes are the same."
             ),
             Self::Region(s) => f.write_str(s),
-            Self::Live(detail) | Self::SystemDisk(detail) => f.write_str(detail),
+            Self::Live(detail) | Self::SystemDisk(detail) | Self::Unlock(detail) => {
+                f.write_str(detail)
+            }
         }
     }
 }

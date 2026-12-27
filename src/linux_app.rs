@@ -29,6 +29,8 @@ struct Report<'a> {
     container: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     container_info: Option<&'a crate::disk::container::ContainerInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<&'a str>,
     warnings: Vec<&'a str>,
     bad_ranges: &'a [safety::reader::BadRange],
 }
@@ -98,6 +100,7 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
             .map(|(start, length)| RegionReport { start, length }),
         container: reader.container_format(),
         container_info: reader.container_info(),
+        volume: reader.volume_format(),
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
@@ -398,11 +401,13 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
             source: Some(source),
             deep_search,
             same_as,
+            members,
             ..
         } => output.report(&disk::report::regions(
             &source,
             deep_search,
             same_as.as_deref(),
+            &members,
         )?),
         Cmd::Devices {
             usb, watch: true, ..

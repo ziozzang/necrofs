@@ -311,6 +311,12 @@ fn is_block_device(_meta: &fs::Metadata) -> bool {
 fn check_source_gates(common: &CommonFsArgs, mode: Mode) -> Result<(Source, u64, u64, u64)> {
     crate::part::refuse_readonly_container(&common.source)?;
     let (src, reader) = common.region.open(&common.source)?;
+    if mode == Mode::InPlace && reader.volume_format().is_some() {
+        return Err(Error::Output(
+            "READONLY_CONTAINER: cannot modify an encrypted, LVM2, or mdadm RAID volume in place"
+                .into(),
+        ));
+    }
     let region_base = reader.base();
     let region_len = reader.length;
     let total_len = reader.source_length();

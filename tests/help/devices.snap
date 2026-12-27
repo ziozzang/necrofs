@@ -27,6 +27,9 @@ Options:
       --smart
           Enrich listed physical disks with read-only S.M.A.R.T. health and hardware identity details
 
+      --member <PATH>
+          Additional LVM2 physical volume or mdadm RAID member path (repeatable, with --source)
+
   -h, --help
           Print help (see a summary with '-h')
 

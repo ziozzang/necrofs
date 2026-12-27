@@ -747,6 +747,8 @@ mod tests {
             "AUTO_EXPAND_SKIPPED",
             "clone",
             "diff",
+            "UNLOCK_FAILED",
+            "RAID_DEGRADED",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }
