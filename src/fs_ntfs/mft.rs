@@ -132,7 +132,10 @@ pub(crate) fn reseal_fixups(
 /// Parsed `$STANDARD_INFORMATION` attribute (`0x10`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StandardInfo {
+    pub created: Option<i64>,
     pub modified: Option<i64>,
+    pub mft_changed: Option<i64>,
+    pub accessed: Option<i64>,
     pub file_attrs: u32,
 }
 
@@ -141,7 +144,10 @@ pub(crate) struct StandardInfo {
 pub(crate) struct FileNameAttr {
     pub parent_rec: u64,
     pub parent_seq: u16,
+    pub created: Option<i64>,
     pub modified: Option<i64>,
+    pub mft_changed: Option<i64>,
+    pub accessed: Option<i64>,
     pub file_attrs: u32,
     pub namespace: u8,
     pub name: String,
@@ -400,17 +406,15 @@ fn parse_file_name(val: &[u8]) -> Option<FileNameAttr> {
     let name_bytes = name_len.checked_mul(2)?;
     let name_end = FN_NAME.checked_add(name_bytes)?;
     let raw_name = val.get(FN_NAME..name_end)?;
-    // Touch timestamps & size fields so corrupt short headers are rejected.
-    let _ = (
-        le64(val, FN_CREATED)?,
-        le64(val, FN_MFT_CHANGED)?,
-        le64(val, FN_ACCESSED)?,
-        le64(val, FN_REAL_SIZE)?,
-    );
+    // Touch size field so corrupt short headers are rejected.
+    let _ = le64(val, FN_REAL_SIZE)?;
     Some(FileNameAttr {
         parent_rec,
         parent_seq,
+        created: filetime_to_unix(le64(val, FN_CREATED)?),
         modified: filetime_to_unix(le64(val, FN_MODIFIED)?),
+        mft_changed: filetime_to_unix(le64(val, FN_MFT_CHANGED)?),
+        accessed: filetime_to_unix(le64(val, FN_ACCESSED)?),
         file_attrs: le32(val, FN_FILE_ATTRS)?,
         namespace: byte(val, FN_NAMESPACE)?,
         name: decode_utf16le(raw_name),
@@ -705,7 +709,7 @@ pub(crate) fn parse_record(raw: &[u8], record_number: u64) -> RecordParse {
                 {
                     match attr_type {
                         AT_STANDARD_INFO if val.len() >= SI_MIN_LEN => {
-                            if let (Some(_c), Some(m), Some(_mc), Some(_a), Some(fa)) = (
+                            if let (Some(c), Some(m), Some(mc), Some(a), Some(fa)) = (
                                 le64(val, SI_CREATED),
                                 le64(val, SI_MODIFIED),
                                 le64(val, SI_MFT_CHANGED),
@@ -713,7 +717,10 @@ pub(crate) fn parse_record(raw: &[u8], record_number: u64) -> RecordParse {
                                 le32(val, SI_FILE_ATTRS),
                             ) {
                                 rec.standard_info = Some(StandardInfo {
+                                    created: filetime_to_unix(c),
                                     modified: filetime_to_unix(m),
+                                    mft_changed: filetime_to_unix(mc),
+                                    accessed: filetime_to_unix(a),
                                     file_attrs: fa,
                                 });
                             }

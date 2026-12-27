@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     error::Result,
+    forensics,
     fs_ext::{
         NameStatus, Run,
         history::{Engine, Event, Evidence},
@@ -69,7 +70,10 @@ pub(crate) struct DeletedPlan {
     pub path: String,
     pub stream_name: String,
     pub size: u64,
+    pub atime: Option<i64>,
     pub mtime: Option<i64>,
+    pub ctime: Option<i64>,
+    pub crtime: Option<i64>,
     pub deleted_at: Option<u32>,
     pub non_resident: bool,
     pub compressed: bool,
@@ -961,6 +965,25 @@ impl Volume {
             } else {
                 Vec::new()
             };
+            let si = rec.standard_info.as_ref();
+            let best_fn = rec.best_name();
+            let atime = si
+                .and_then(|s| s.accessed)
+                .or_else(|| best_fn.and_then(|f| f.accessed));
+            let ctime = si
+                .and_then(|s| s.mft_changed)
+                .or_else(|| best_fn.and_then(|f| f.mft_changed));
+            let crtime = si
+                .and_then(|s| s.created)
+                .or_else(|| best_fn.and_then(|f| f.created));
+            if let Some(reason) = forensics::ntfs_timestomp_reason(
+                si.and_then(|s| s.created),
+                si.and_then(|s| s.modified),
+                best_fn.and_then(|f| f.created),
+            ) {
+                forensics::push_flag(&mut flags, forensics::FLAG_TIMESTOMP_SUSPECT);
+                details.push(format!("TIMESTOMP_SUSPECT: {reason}."));
+            }
             let ino_key = if is_ads {
                 None
             } else {
@@ -979,7 +1002,10 @@ impl Volume {
                 path: node.path,
                 stream_name: node.stream_name,
                 size: node.size,
+                atime,
                 mtime: node.mtime,
+                ctime,
+                crtime,
                 deleted_at: None,
                 non_resident,
                 compressed,
@@ -1037,13 +1063,26 @@ impl Volume {
                 continue;
             }
             let (base_path, name_status, base_flags, base_details) = self.reconstruct_path(&rec);
-            let mtime = rec
-                .standard_info
-                .as_ref()
+            let si = rec.standard_info.as_ref();
+            let best_fn = rec.best_name();
+            let atime = si
+                .and_then(|s| s.accessed)
+                .or_else(|| best_fn.and_then(|f| f.accessed));
+            let mtime = si
                 .and_then(|s| s.modified)
-                .or_else(|| rec.best_name().and_then(|f| f.modified));
-            let base_name = rec
-                .best_name()
+                .or_else(|| best_fn.and_then(|f| f.modified));
+            let ctime = si
+                .and_then(|s| s.mft_changed)
+                .or_else(|| best_fn.and_then(|f| f.mft_changed));
+            let crtime = si
+                .and_then(|s| s.created)
+                .or_else(|| best_fn.and_then(|f| f.created));
+            let timestomp_reason = forensics::ntfs_timestomp_reason(
+                si.and_then(|s| s.created),
+                si.and_then(|s| s.modified),
+                best_fn.and_then(|f| f.created),
+            );
+            let base_name = best_fn
                 .map(|f| f.name.clone())
                 .unwrap_or_else(|| format!("mft-{rec_id}"));
             let usn_hit = self
@@ -1078,6 +1117,10 @@ impl Volume {
                 };
                 let mut flags = base_flags.clone();
                 let mut details = base_details.clone();
+                if let Some(ref reason) = timestomp_reason {
+                    forensics::push_flag(&mut flags, forensics::FLAG_TIMESTOMP_SUSPECT);
+                    details.push(format!("TIMESTOMP_SUSPECT: {reason}."));
+                }
                 details.push(format!(
                     "MFT record {} (seq {}) has IN_USE cleared (USA fixups passed){}.",
                     rec.number,
@@ -1220,7 +1263,10 @@ impl Volume {
                     path,
                     stream_name: stream.name,
                     size: stream.data_size,
+                    atime,
                     mtime,
+                    ctime,
+                    crtime,
                     deleted_at,
                     non_resident: stream.non_resident,
                     compressed: stream.compressed,
@@ -1292,7 +1338,10 @@ impl Volume {
                     Some(u32::from(plan.seq))
                 },
                 size: plan.size,
+                atime: plan.atime,
                 mtime: plan.mtime,
+                ctime: plan.ctime,
+                crtime: plan.crtime,
                 uid: None,
                 deleted_at: if plan.is_live { None } else { plan.deleted_at },
                 deleted_seq: None,
@@ -1372,7 +1421,7 @@ impl Volume {
         mut event: Event,
         out: &mut dyn Write,
     ) -> Result<Candidate> {
-        let mut hash = Sha256::new();
+        let mut hash = forensics::hashes::MultiHasher::new();
         let mut damage: Vec<[u64; 2]> = Vec::new();
         let mut nonzero = false;
         let (mut mapped, mut free) = (0u64, 0u64);
@@ -1397,12 +1446,19 @@ impl Volume {
                 "UNVERIFIED"
             }
             .into();
-            return Ok(Candidate {
+            let digests = hash.finalize();
+            let mut candidate = Candidate {
                 event,
                 free_block_ratio: 0.0,
                 damaged_ranges: damage,
-                content_sha256: format!("{:x}", hash.finalize()),
-            });
+                content_sha256: digests.sha256.clone(),
+                content_sha1: None,
+                content_md5: None,
+                entropy: None,
+                mime: None,
+            };
+            forensics::enrich_candidate(&mut candidate, digests);
+            return Ok(candidate);
         }
 
         if !plan.non_resident {
@@ -1451,12 +1507,12 @@ impl Volume {
                 if pos < logical_start {
                     let gap = logical_start - pos;
                     record_damage(&mut damage, pos, pos + gap);
-                    write_zeros(&mut hash, out, gap)?;
+                    write_zeros_multi(&mut hash, out, gap)?;
                     pos = logical_start;
                 }
                 let all_unit_sparse = slices.iter().all(|s| s.lcn.is_none());
                 if all_unit_sparse {
-                    write_zeros(&mut hash, out, expected)?;
+                    write_zeros_multi(&mut hash, out, expected)?;
                     pos += expected;
                     continue;
                 }
@@ -1487,7 +1543,7 @@ impl Volume {
                 }
                 if unit_damaged {
                     record_damage(&mut damage, pos, pos + expected);
-                    write_zeros(&mut hash, out, expected)?;
+                    write_zeros_multi(&mut hash, out, expected)?;
                     pos += expected;
                     continue;
                 }
@@ -1505,7 +1561,7 @@ impl Volume {
                     hash.update(chunk);
                     out.write_all(chunk)?;
                     if (take as u64) < expected {
-                        write_zeros(&mut hash, out, expected - take as u64)?;
+                        write_zeros_multi(&mut hash, out, expected - take as u64)?;
                     }
                 } else {
                     // Compressed unit: read prefix clusters and decompress with LZNT1.
@@ -1528,12 +1584,16 @@ impl Volume {
                                     pos + decompressed.len() as u64,
                                     pos + expected,
                                 );
-                                write_zeros(&mut hash, out, expected - decompressed.len() as u64)?;
+                                write_zeros_multi(
+                                    &mut hash,
+                                    out,
+                                    expected - decompressed.len() as u64,
+                                )?;
                             }
                         }
                         Err(_) => {
                             record_damage(&mut damage, pos, pos + expected);
-                            write_zeros(&mut hash, out, expected)?;
+                            write_zeros_multi(&mut hash, out, expected)?;
                         }
                     }
                 }
@@ -1541,7 +1601,7 @@ impl Volume {
             }
             if pos < plan.size {
                 record_damage(&mut damage, pos, plan.size);
-                write_zeros(&mut hash, out, plan.size - pos)?;
+                write_zeros_multi(&mut hash, out, plan.size - pos)?;
             }
         } else {
             // Standard non-resident stream (may contain sparse runs and fragmented runs).
@@ -1556,7 +1616,7 @@ impl Volume {
                 if pos < run_start {
                     let gap = (run_start - pos).min(plan.size - pos);
                     record_damage(&mut damage, pos, pos + gap);
-                    write_zeros(&mut hash, out, gap)?;
+                    write_zeros_multi(&mut hash, out, gap)?;
                     pos += gap;
                 }
                 let run_bytes = run.length.saturating_mul(cluster);
@@ -1564,7 +1624,7 @@ impl Volume {
                 match run.lcn {
                     None => {
                         // Sparse run: intentionally zero bytes, not damage.
-                        write_zeros(&mut hash, out, left)?;
+                        write_zeros_multi(&mut hash, out, left)?;
                         pos += left;
                     }
                     Some(lcn) => {
@@ -1575,7 +1635,7 @@ impl Volume {
                             mapped += 1;
                             if !plan.is_live && self.is_cluster_used(c) {
                                 record_damage(&mut damage, pos, pos + step);
-                                write_zeros(&mut hash, out, step)?;
+                                write_zeros_multi(&mut hash, out, step)?;
                             } else if let Some(at) = self.geometry.cluster_offset(c)
                                 && at.checked_add(step).is_some_and(|e| e <= media.len())
                             {
@@ -1589,7 +1649,7 @@ impl Volume {
                                 out.write_all(&buf)?;
                             } else {
                                 record_damage(&mut damage, pos, pos + step);
-                                write_zeros(&mut hash, out, step)?;
+                                write_zeros_multi(&mut hash, out, step)?;
                             }
                             pos += step;
                             left -= step;
@@ -1600,7 +1660,7 @@ impl Volume {
             }
             if pos < plan.size {
                 record_damage(&mut damage, pos, plan.size);
-                write_zeros(&mut hash, out, plan.size - pos)?;
+                write_zeros_multi(&mut hash, out, plan.size - pos)?;
             }
         }
 
@@ -1622,7 +1682,8 @@ impl Volume {
         }
         .into();
 
-        Ok(Candidate {
+        let digests = hash.finalize();
+        let mut candidate = Candidate {
             event,
             free_block_ratio: if plan.is_live {
                 0.0
@@ -1632,8 +1693,14 @@ impl Volume {
                 free as f64 / mapped as f64
             },
             damaged_ranges: damage,
-            content_sha256: format!("{:x}", hash.finalize()),
-        })
+            content_sha256: digests.sha256.clone(),
+            content_sha1: None,
+            content_md5: None,
+            entropy: None,
+            mime: None,
+        };
+        forensics::enrich_candidate(&mut candidate, digests);
+        Ok(candidate)
     }
 
     /// Compute SHA-256 of a live file or ADS stream (read-only without mounting).
@@ -1854,6 +1921,22 @@ fn record_damage(damage: &mut Vec<[u64; 2]>, start: u64, end: u64) {
 }
 
 fn write_zeros(hash: &mut Sha256, out: &mut dyn Write, mut len: u64) -> Result<()> {
+    let zeros = vec![0u8; (len.min(READ_CHUNK)) as usize];
+    while len > 0 {
+        let n = len.min(zeros.len() as u64) as usize;
+        let chunk = zeros.get(..n).unwrap_or_default();
+        hash.update(chunk);
+        out.write_all(chunk)?;
+        len -= n as u64;
+    }
+    Ok(())
+}
+
+fn write_zeros_multi(
+    hash: &mut forensics::hashes::MultiHasher,
+    out: &mut dyn Write,
+    mut len: u64,
+) -> Result<()> {
     let zeros = vec![0u8; (len.min(READ_CHUNK)) as usize];
     while len > 0 {
         let n = len.min(zeros.len() as u64) as usize;

@@ -394,6 +394,13 @@ pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {
         Predicate::Status(status) => &e.status == status,
         Predicate::Engine(engine) => &e.evidence.engine == engine,
         Predicate::Kind(kind) => &e.kind == kind,
+        Predicate::Flag(flag)
+            if flag.eq_ignore_ascii_case(crate::forensics::FLAG_HASHSET_MATCH) =>
+        {
+            // Evaluated after dynamic hashset matching in forensics::apply_post_selectors.
+            true
+        }
+        other => crate::forensics::matches_predicate(other, c),
     }) && (opts.only.is_empty()
         || crate::match_path::only_matches(
             &opts.only,

@@ -1,6 +1,6 @@
 # Platforms: Linux, macOS, Windows
 
-necrofs recovers deleted Ext2/3/4 files by reading the bytes of a disk itself. The operating system does not have to know Ext, the partition, or even have a partition device. This page says how that is built, what works where, and what has actually been checked. [한국어](PLATFORMS.ko.md)
+necrofs recovers live and deleted files, checks integrity, runs forensic analysis, and manages partitions by reading the bytes of a disk itself across Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, and unencrypted APFS (raw disks, `.img`, VM containers, E01, and AFF4). The operating system does not have to know the filesystem, the partition, or even have a partition device. This page says how that is built, what works where, and what has actually been checked. [한국어](PLATFORMS.ko.md)
 
 ## How it is built
 
@@ -63,6 +63,9 @@ The system is chosen at compile time, so the read path has no dynamic dispatch.
 | NTFS images built in the tests (MBR, GPT, backup boot sector, fragmented `$MFT`, sparse, LZNT1, ADS, `$ATTRIBUTE_LIST`, deleted MFT, `$UsnJrnl`, `$LogFile`, BitLocker, EFS): regions, inspect, journal, timeline, scan, filter, dump, plan, the screen | checked here (unit tests, fuzzing and the real binary) | not built here (`ring`/SQLite need macOS C headers); not run | `x86_64-pc-windows-gnu` checked here (`exit 0`); `msvc` needs `lib.exe`; not run |
 | NTFS written by Windows or `mkntfs` | not tried | not tried | not tried |
 | The screen | checked here through a pseudo-terminal; GitHub | GitHub; Mac: through a pseudo-terminal | GitHub: drawing, keys and mouse without a console. No test drives a real Windows console |
+| `check` (read-only & selective `--repair`), `fs put/mkdir/rm`, `part` & `part resize`, `wipe` | checked here on synthetic images & disposable Ext4 copies (with real `/sbin/e2fsck`, `/sbin/fsck.vfat`, `/sbin/fsck.exfat` where applicable) | not yet run on macOS | `x86_64-pc-windows-gnu` clippy checked here; not run |
+| Pro forensics (SHA-256/SHA-1/MD5, MACB, anomalies, `--grep`, bodyfile, `--archive .tar.zst`, `image create --compress`) | checked here (bundled `zstd =0.14.3` / `zstd-sys =2.1.2`, BSD-3-Clause) | 5-target license audit verified; not run | `x86_64-pc-windows-gnu` clippy checked here; 5-target license audit verified; not run |
+| E01 (EWF v1) & AFF4 v1.0 ZIP64 containers (read & create) | checked here on synthetic round-trips (no EnCase/FTK/`aff4imager` fixtures yet) | 5-target license audit verified; not run | `x86_64-pc-windows-gnu` clippy checked here; not run |
 
 Speed was not measured on a real USB disk on any system. See "Reading speed" below for what was measured.
 

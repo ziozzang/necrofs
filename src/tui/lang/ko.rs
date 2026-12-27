@@ -1031,6 +1031,37 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Resize partition", "파티션 크기 변경"),
     ("Staged resize for partition", "파티션 크기 변경 예약됨"),
     ("Resize", "크기변경"),
+    (
+        "Select a local file on the right side first.",
+        "먼저 오른쪽에서 로컬 파일을 선택하세요.",
+    ),
+    (
+        "Cannot copy file to disk",
+        "디스크에 파일을 복사할 수 없습니다",
+    ),
+    ("Copy local file to disk", "디스크에 파일 복사"),
+    ("Source file", "원본 파일"),
+    ("Allocated units", "할당 단위"),
+    ("Overwrites existing file!", "기존 파일을 덮어씁니다!"),
+    (
+        "Disk-only write: the OS kernel is not notified.",
+        "디스크에만 기록됩니다. OS 커널에는 즉시 반영되지 않습니다.",
+    ),
+    (
+        "Type the exact filename below to confirm:",
+        "확인하려면 아래에 정확한 파일 이름을 입력하세요:",
+    ),
+    ("Confirm name", "파일 이름 확인"),
+    (
+        "Typed filename does not match. Nothing was written.",
+        "입력한 파일 이름이 일치하지 않습니다. 아무것도 기록하지 않았습니다.",
+    ),
+    ("Copy to disk failed", "디스크 복사 실패"),
+    ("Copied to disk.", "디스크에 복사했습니다."),
+    (
+        "F5 recover · P copy file to disk",
+        "F5 복구 · P 디스크에 파일 복사",
+    ),
 ];
 
 const HELP: &str = "\

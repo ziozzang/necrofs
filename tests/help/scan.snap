@@ -44,8 +44,20 @@ Options:
       --only <PATH_OR_GLOB>
           Targeted fast scan: inspect only files matching this path, filename, or glob (repeatable). Skips full-source hashing and free-space carving
 
+      --hashset <FILE>
+          Select only files whose SHA-256, SHA-1, or MD5 appears in this hashset file (flags HASHSET_MATCH)
+
+      --exclude-hashset <FILE>
+          Exclude known-good files whose SHA-256, SHA-1, or MD5 appears in this whitelist file
+
+      --grep <PATTERN>
+          Stream-search candidate file contents for this literal substring without writing files to disk
+
+      --grep-ignore-case
+          Perform case-insensitive matching for --grep
+
       --filter <EXPR>
-          Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell.
+          Repeat for AND: deleted>=TIME, deleted<TIME, atime>=TIME, atime<TIME, mtime>=TIME, mtime<TIME, ctime>=TIME, ctime<TIME, created>=TIME, created<TIME, size>=BYTES, size<=BYTES, ext:pdf,docx, mime:image/*, flag:NAME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell.
 
       --max-inferred-files <COUNT>
           Most files a full scan infers from free space (default 4096). When the limit is reached the search stops, the report says LIMIT REACHED and lists it under limits_reached, and more deleted files may remain unlisted. Raise it for a large disk that was in use for a long time, with a new --catalog. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited.
@@ -62,12 +74,12 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 
-Reads the source read-only. A full scan (default, --full) builds or opens a matching SQLite catalog. A quick scan (--quick) reads only the journal, replayed in memory, and leaves the catalog untouched. Each report names its scan_kind and what was not_examined. A full scan that is interrupted continues from <catalog>.progress when the same command runs again on the same disk. LIMIT REACHED and limits_reached mean the free-space search stopped at --max-inferred-files or --max-inferred-bytes. Selection applies to the report. Use an existing parent on recovery storage.
+Reads the source read-only. A full scan (default, --full) builds or opens a matching SQLite catalog. A quick scan (--quick) reads only the journal, replayed in memory, and leaves the catalog untouched. Computes single-pass SHA-256, SHA-1, MD5, Shannon entropy, and MIME metadata, and supports --hashset, --exclude-hashset, and streaming --grep. Each report names its scan_kind and what was not_examined. LIMIT REACHED and limits_reached mean the free-space search stopped at --max-inferred-files or --max-inferred-bytes.
 
 Examples
   necrofs scan --source copy.img --catalog case.sqlite
-  necrofs scan --quick --source copy.img --json
-  necrofs scan --source copy.img --filter status:verified --json
+  necrofs scan --source copy.img --hashset iocs.txt --json
+  necrofs scan --source copy.img --grep password --json
 
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage

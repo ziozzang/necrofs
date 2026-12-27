@@ -23,6 +23,7 @@ pub(crate) struct BTreeHeader {
 pub(crate) struct BTreeNode {
     pub kind: i8,
     pub flink: u32,
+    pub blink: u32,
     pub records: Vec<Vec<u8>>,
 }
 
@@ -116,6 +117,7 @@ pub(crate) fn parse_node(buf: &[u8]) -> Result<BTreeNode> {
         return Err(invalid(format!("invalid HFS+ B-tree node size {nsize}")));
     }
     let flink = be32(buf, L::BT_NODE_FLINK).ok_or_else(|| invalid("truncated node fLink"))?;
+    let blink = be32(buf, L::BT_NODE_BLINK).ok_or_else(|| invalid("truncated node bLink"))?;
     let kind = buf
         .get(L::BT_NODE_KIND)
         .map(|&b| b as i8)
@@ -147,6 +149,7 @@ pub(crate) fn parse_node(buf: &[u8]) -> Result<BTreeNode> {
     Ok(BTreeNode {
         kind,
         flink,
+        blink,
         records,
     })
 }

@@ -96,7 +96,7 @@ CONTAINER_DIRTY	The QCOW2 v3 container image has its dirty flag set; refcounts m
 SCOPE_METADATA_DIFFERS	The image sidecar metadata scope disagrees with the partition table or filesystem signature in the image bytes.
 TARGETED_NO_MATCH	No live or deleted file matched --only. Unnamed carved data in free space is not searched by --only; run a full scan with --full to search free space.
 SYSTEM_DISK	The target belongs to the running operating system's system or boot disk and cannot be modified.
-READONLY_CONTAINER	The target is a virtual disk container (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, or DMG), which necrofs opens read-only. Convert it to a raw .img file with necrofs image create before editing partitions.
+READONLY_CONTAINER	The target is a virtual disk or forensic container (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01, or AFF4), which necrofs opens read-only. Convert it to a raw .img file with necrofs image create before editing partitions.
 DIRTY_FILESYSTEM	The filesystem inside the partition is dirty or has an unrecovered journal; run the OS filesystem checker (fsck/chkdsk) before resizing.
 INSUFFICIENT_SPACE	The target partition size is smaller than the data and metadata that must remain; choose a size at or above the reported min_bytes.
 OVERLAPPING_PARTITION	Growing to the requested size would overlap the next partition or exceed the usable end of the disk.
@@ -105,3 +105,7 @@ ENCRYPTED_FILESYSTEM	The partition uses volume encryption (such as BitLocker) an
 UNSUPPORTED_RESIZE	Offline resizing is not supported for this filesystem format or unformatted partition.
 FAT_TABLE_LIMIT	Growing past this size would exceed the existing FAT table capacity and require shifting the data area.
 EXT_GDT_LIMIT	Growing past this size would exceed existing/reserved Ext group descriptor table blocks.
+FS_WRITE_UNSUPPORTED	Mount-free writes are not supported for this filesystem format (such as NTFS, HFS+/HFSX, APFS, or FAT12). Read-only recovery remains available. Supported write targets are FAT16, FAT32, exFAT, and Ext2/Ext3/Ext4.
+EWF_V2_UNSUPPORTED	The source uses the EWF v2 (.Ex01) signature, which necrofs does not currently support.
+AFF4_ENCRYPTED	The AFF4 container uses ZIP encryption or encrypted RDF metadata and cannot be read without decryption support.
+EWF_SECTION_SKIPPED	An auxiliary non-data EWF v1 section (such as error2, session, or ltree) was skipped while opening the container.

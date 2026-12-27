@@ -616,6 +616,7 @@ pub(crate) fn targeted_evidence(
 /// Fast targeted `scan --only` / `filter --only` across all 5 filesystem families.
 /// Never computes a full-disk SHA-256 hash, never sweeps free space, and never requires a catalog.
 pub(crate) fn targeted_scan(opts: Scan, output: crate::agent::Output, list: bool) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(&opts)?;
     let (source, reader) = opts.region.open(&opts.source)?;
     if crate::fs_fat::app::is_fat(&reader) {
         return crate::fs_fat::app::targeted_scan(&opts, output, list, (source, reader));
@@ -628,8 +629,13 @@ pub(crate) fn targeted_scan(opts: Scan, output: crate::agent::Output, list: bool
     }
     let progress = Progress::new(output.agent);
     let quick = targeted_evidence(source, reader, &opts.only, &progress)?;
-    let (input, mut history, mut rows) = (quick.input, quick.history, quick.rows);
+    let (mut input, mut history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
+    crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
+    if opts.grep.is_some() {
+        let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
+        crate::forensics::filter_by_grep(&opts, &mut rows, &mut recovery)?;
+    }
     push_no_match(&rows, &mut history.journal.warnings);
     report_targeted(
         &opts,
@@ -776,6 +782,7 @@ pub(crate) fn quick_evidence(
 /// Estimate recovery from journal events and their mapped bytes, without accessing a catalog.
 /// Reads the journal, the replayed metadata it refers to and the candidates' data blocks.
 pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(&opts)?;
     let (source, reader) = opts.region.open(&opts.source)?;
     if crate::fs_fat::app::is_fat(&reader) {
         return crate::fs_fat::app::quick_scan(&opts, output, (source, reader));
@@ -787,8 +794,13 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
         return crate::fs_ntfs::app::quick_scan(&opts, output, (source, reader));
     }
     let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
-    let (input, history, mut rows) = (quick.input, quick.history, quick.rows);
+    let (mut input, history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
+    crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
+    if opts.grep.is_some() {
+        let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
+        crate::forensics::filter_by_grep(&opts, &mut rows, &mut recovery)?;
+    }
     rows.sort_by(|a, b| {
         b.event
             .size
@@ -951,6 +963,7 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
     if opts.is_targeted() {
         return targeted_scan(opts, output, list);
     }
+    let selectors = crate::forensics::validate_scan_options(&opts)?;
     let (source, reader) = opts.region.open(&opts.source)?;
     if crate::fs_fat::app::is_fat(&reader) {
         return crate::fs_fat::app::scan(&opts, output, list, (source, reader));
@@ -962,8 +975,14 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
         return crate::fs_ntfs::app::scan(&opts, output, list, (source, reader));
     }
     drop((source, reader));
-    let found = full_inventory(&opts, list, &Progress::new(output.agent), |_| ())?;
-    let (input, digest, mut view) = (found.input, found.digest, found.view);
+    let progress = Progress::new(output.agent);
+    let found = full_inventory(&opts, list, &progress, |_| ())?;
+    let (mut input, digest, mut view) = (found.input, found.digest, found.view);
+    crate::forensics::apply_post_selectors(&opts, &selectors, &mut view.rows);
+    if opts.grep.is_some() {
+        let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, &progress)?;
+        crate::forensics::filter_by_grep(&opts, &mut view.rows, &mut recovery)?;
+    }
     let limits_reached = found.limits_reached;
     let metadata_view = metadata_view(view.dirty);
     let count = |status: &str| {
@@ -1136,6 +1155,7 @@ pub(crate) fn export_files(
     planned: impl FnOnce(&export::Plan<'_>) -> Result<()>,
 ) -> Result<Option<Exported>> {
     let wanted = |c: &Candidate| picked.is_none_or(|p| p.contains(&Pick::of(c)));
+    let selectors = crate::forensics::validate_scan_options(&opts.scan)?;
     let disk = opts.target_kind != TargetKind::Directory;
     let (source, reader) = opts.scan.region.open(&opts.scan.source)?;
     if !opts.scan.is_targeted() {
@@ -1184,6 +1204,11 @@ pub(crate) fn export_files(
         sentinel.check(&mut input.reader)?;
         mark_read_errors(&input.reader, &mut history, &mut rows);
         rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
+        crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut rows);
+        if opts.scan.grep.is_some() {
+            let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
+            crate::forensics::filter_by_grep(&opts.scan, &mut rows, &mut recovery)?;
+        }
         push_no_match(&rows, &mut history.journal.warnings);
         let plan = destination.plan(opts, &mut rows.iter(), &history.journal.warnings, 0)?;
         if opts.dry_run {
@@ -1251,7 +1276,24 @@ pub(crate) fn export_files(
             catalog_bytes,
         )
     })?;
-    let (digest, mut view, plan) = (found.digest, found.view, found.plan);
+    let (digest, mut view, mut plan) = (found.digest, found.view, found.plan);
+    crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut view.rows);
+    let mut recovery = if opts.scan.grep.is_some() || !opts.dry_run {
+        Some(Recovery::for_dump(&mut input.reader, &input.fs, progress)?)
+    } else {
+        None
+    };
+    if let Some(ref mut rec) = recovery {
+        crate::forensics::filter_by_grep(&opts.scan, &mut view.rows, rec)?;
+    }
+    if crate::forensics::needs_hash_filter(&opts.scan) || opts.scan.grep.is_some() {
+        plan = destination.plan(
+            opts,
+            &mut view.rows.iter().filter(|c| wanted(c)),
+            &view.warnings,
+            0,
+        )?;
+    }
     view.warnings.extend(input.source.warnings());
     note_backup(&mut view, &input.fs);
     let limits_reached = view.announce_limits();
@@ -1281,6 +1323,7 @@ pub(crate) fn export_files(
             .iter()
             .any(|c| c.event.ino.is_some() && c.event.attributes.is_none())
         {
+            drop(recovery);
             let history = history::read(&mut input.reader, &input.fs, progress)?;
             let mut attrs: std::collections::BTreeMap<_, _> = history
                 .events
@@ -1292,10 +1335,11 @@ pub(crate) fn export_files(
                     c.event.attributes = attrs.remove(&(c.event.ino, c.event.generation)).flatten();
                 }
             }
+            recovery = Some(Recovery::for_dump(&mut input.reader, &input.fs, progress)?);
         }
     }
     let size_bytes = plan.size_bytes;
-    let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, progress)?;
+    let mut recovery = recovery.expect("opened when not dry_run");
     let staged = stage(
         opts,
         &destination,
@@ -1340,19 +1384,22 @@ pub(crate) struct Written {
     pub(crate) limits_reached: Vec<catalog::ReachedLimit>,
 }
 
-/// A dump written into its private staging directory, not yet published.
+/// A dump written into its private staging directory (or streaming archive), not yet published.
 pub(crate) struct Staged {
     staging: tempfile::TempDir,
+    archive_file: Option<tempfile::NamedTempFile>,
     formatter: Option<export::Formatter>,
     manifest: Vec<serde_json::Value>,
     result: serde_json::Value,
-    log: File,
-    file: File,
+    log: Option<File>,
+    file: Option<File>,
     digest: Option<String>,
     limits_reached: Vec<catalog::ReachedLimit>,
 }
 
-/// Write every selected file, the log and the manifest into a private staging directory.
+/// Write every selected file, the log and the manifest into a private staging directory,
+/// or stream directly into a single `.tar.zst`/`.tar.gz`/`.tar` archive with `SHA256SUMS`
+/// so suspected malware never touches the host filesystem.
 pub(crate) fn stage(
     opts: &Dump,
     destination: &Destination,
@@ -1361,6 +1408,17 @@ pub(crate) fn stage(
     progress: &Progress,
     recovery: &mut dyn Files,
 ) -> Result<Staged> {
+    if let Some(archive_path) = &opts.archive {
+        return stage_archive(
+            opts,
+            destination,
+            source,
+            archive_path,
+            written,
+            progress,
+            recovery,
+        );
+    }
     let Written {
         digest,
         view,
@@ -1439,11 +1497,146 @@ pub(crate) fn stage(
     writeln!(file)?;
     Ok(Staged {
         staging,
+        archive_file: None,
         formatter,
         manifest,
         result,
-        log,
-        file,
+        log: Some(log),
+        file: Some(file),
+        digest,
+        limits_reached,
+    })
+}
+
+fn stage_archive(
+    opts: &Dump,
+    destination: &Destination,
+    source: &Source,
+    archive_path: &Path,
+    written: Written,
+    progress: &Progress,
+    recovery: &mut dyn Files,
+) -> Result<Staged> {
+    use crate::forensics::archive::{
+        ArchiveKind, CompressMode, HashingFileWriter, StreamEncoder, TarWriter,
+    };
+    let Written {
+        digest,
+        view,
+        limits_reached,
+        ..
+    } = written;
+    let kind = ArchiveKind::from_path(archive_path).ok_or_else(|| {
+        Error::Usage(format!(
+            "unsupported archive extension for {}: expected .tar.zst, .tar.gz, .tgz, .tzst, or .tar",
+            archive_path.display()
+        ))
+    })?;
+    let parent = &destination.parent;
+    let staging = crate::safety::platform::output::private_dir(parent, ".necrofs-arc-")?;
+    source.assert_not_on_source(staging.path())?;
+    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    let hashing = HashingFileWriter::new(temp.as_file().try_clone()?);
+    let encoder = StreamEncoder::new(hashing, CompressMode::from(kind))?;
+    let mut tar = TarWriter::new(encoder);
+
+    let mut manifest = Vec::new();
+    let mut sha256sums = String::new();
+    let mut names = names::Mapper::for_output(opts.portable_names);
+    let file_count = view.rows.len() as u64;
+    let mut phase = progress.phase("dump_archive", "Streaming files into archive", file_count)?;
+    for c in view.rows {
+        let mapped = names.path(&c, opts.no_preserve_tree)?;
+        let rel_str = mapped.relative.to_string_lossy().replace('\\', "/");
+        let mode = c
+            .event
+            .attributes
+            .as_ref()
+            .map_or(0o644, |a| u32::from(a.mode & 0o7777));
+        let uid = c.event.uid.unwrap_or(0);
+        let gid = c.event.attributes.as_ref().map_or(0, |a| a.gid);
+        let mtime = c.event.mtime.unwrap_or(0);
+        let meta = crate::forensics::archive::TarEntryMeta {
+            size: c.event.size,
+            mode,
+            uid,
+            gid,
+            mtime,
+        };
+        let computed = tar.add_streamed(&rel_str, meta, |out| {
+            recovery.stream(c.event.clone(), &mut phase.watch(out))
+        })?;
+        phase.advance()?;
+        if computed.content_sha256 != c.content_sha256
+            || computed.event.status != c.event.status
+            || computed.damaged_ranges != c.damaged_ranges
+        {
+            return Err(Error::Invalid(
+                "dump bytes or allocation differ from catalog".into(),
+            ));
+        }
+        sha256sums.push_str(&format!("{}  {}\n", c.content_sha256, rel_str));
+        let mut row = serde_json::to_value(&c)?;
+        row["ok"] = json!(matches!(c.event.status.as_str(), "VERIFIED" | "LIVE"));
+        mapped.describe(&mut row);
+        manifest.push(row);
+    }
+
+    let mut log_bytes = Vec::new();
+    writeln!(
+        log_bytes,
+        "necrofs {}\nSource SHA-256: {}\nArchive format: {}\nCandidates written: {}\nMetadata blocks replayed: {}",
+        env!("CARGO_PKG_VERSION"),
+        digest.as_deref().unwrap_or("skipped (targeted --only)"),
+        kind.as_str(),
+        manifest.len(),
+        view.replayed
+    )?;
+    for w in &view.warnings {
+        writeln!(log_bytes, "Warning: {w}")?;
+    }
+    tar.add_bytes("recovery.log", &log_bytes)?;
+    sha256sums.push_str(&format!("{:x}  recovery.log\n", Sha256::digest(&log_bytes)));
+
+    let mut result = json!({
+        "source_sha256": digest,
+        "warnings": view.warnings,
+        "replayed_blocks": view.replayed,
+        "archive_format": kind.as_str(),
+        "archive_path": destination.path.to_string_lossy(),
+        "files": manifest
+    });
+    if opts.scan.is_targeted() {
+        result["scan_kind"] = json!("targeted");
+        result["only"] = json!(opts.scan.only);
+        result["not_examined"] = json!(TARGETED_NOT_EXAMINED);
+    }
+    if !limits_reached.is_empty() {
+        result["limits_reached"] = json!(limits_reached);
+    }
+    let mut manifest_bytes = serde_json::to_vec_pretty(&result)?;
+    manifest_bytes.push(b'\n');
+    tar.add_bytes("manifest.json", &manifest_bytes)?;
+    sha256sums.push_str(&format!(
+        "{:x}  manifest.json\n",
+        Sha256::digest(&manifest_bytes)
+    ));
+    tar.add_bytes("SHA256SUMS", sha256sums.as_bytes())?;
+
+    let encoder = tar.finish()?;
+    let hashing = encoder.finish()?;
+    let (_file, archive_bytes, archive_sha256) = hashing.finish()?;
+    result["archive_size_bytes"] = json!(archive_bytes);
+    result["archive_sha256"] = json!(archive_sha256);
+
+    Ok(Staged {
+        staging,
+        archive_file: Some(temp),
+        formatter: None,
+        manifest,
+        result,
+        log: None,
+        file: None,
         digest,
         limits_reached,
     })
@@ -1472,6 +1665,7 @@ pub(crate) fn publish_with_check(
 ) -> Result<Option<Exported>> {
     let Staged {
         staging,
+        archive_file,
         formatter,
         manifest,
         result,
@@ -1494,15 +1688,32 @@ pub(crate) fn publish_with_check(
             "read errors during dump invalidate verified files".into(),
         ));
     }
-    if let Some(formatter) = formatter {
+    if let Some(archive_temp) = archive_file {
+        source.assert_not_on_source(target)?;
+        archive_temp.persist_noclobber(target).map_err(|e| {
+            if e.error.kind() == io::ErrorKind::AlreadyExists {
+                Error::Output(format!(
+                    "archive destination {} already exists",
+                    target.display()
+                ))
+            } else {
+                Error::Io(e.error)
+            }
+        })?;
+    } else if let Some(formatter) = formatter {
         let mut expected = export::manifest_files(&manifest)?;
         let mut manifest_hash = Sha256::new();
         serde_json::to_writer_pretty(&mut manifest_hash, &result)?;
         manifest_hash.update(b"\n");
+        let manifest_len = file
+            .as_ref()
+            .ok_or_else(|| Error::Invalid("missing staged manifest file".into()))?
+            .metadata()?
+            .len();
         expected.insert(
             "/manifest.json".into(),
             ExpectedFile {
-                size: file.metadata()?.len(),
+                size: manifest_len,
                 hash: format!("{:x}", manifest_hash.finalize()),
                 attributes: None,
             },

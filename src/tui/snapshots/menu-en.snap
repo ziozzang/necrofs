@@ -1,8 +1,7 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 185
 ---
-   File    Mark    View    Help                                   necrofs 0.6.0
+   File    Mark    View    Help                                   necrofs 0.7.0
  T╔════════════════════════╗isk or an image file.
 ╔═║ Choose target        c ║ ══════════╗╔═══════ Recover to: /recovery ════════╗
 ║ ║ Partition editor     p ║Kind State ║║ ..                                 up║

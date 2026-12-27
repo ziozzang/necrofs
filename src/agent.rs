@@ -102,6 +102,14 @@ impl Output {
                 "safety",
                 "Review staged partition changes, backup paths, and note that writes go to disk only without notifying the OS kernel.",
             ),
+            "check" => (
+                "safety",
+                "Review detected issues, repairable vs refused repairs, and run necrofs dump read-only before attempting native OS fsck/chkdsk/diskutil on unsafe corruptions.",
+            ),
+            "fs" => (
+                "safety",
+                "Review planned filesystem allocations, warnings, and note that writes go to disk only without notifying the OS kernel.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -685,12 +693,22 @@ mod tests {
             "APFS_COW_UNSUPPORTED",
             "SCOPE_MISMATCH",
             "container",
+            "container_info",
             "CONTAINER_DIRTY",
+            "EWF_V2_UNSUPPORTED",
+            "AFF4_ENCRYPTED",
+            "EWF_SECTION_SKIPPED",
             "SCOPE_METADATA_DIFFERS",
             "TARGETED_NO_MATCH",
             "SYSTEM_DISK",
             "READONLY_CONTAINER",
             "part",
+            "check",
+            "APFS_REPAIR_UNSUPPORTED",
+            "fs",
+            "FS_WRITE_UNSUPPORTED",
+            "DIRTY_FILESYSTEM",
+            "INSUFFICIENT_SPACE",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

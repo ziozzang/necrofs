@@ -25,6 +25,10 @@ struct Report<'a> {
     /// Byte range of the source that was read, when a part of a disk was chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     region: Option<RegionReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container_info: Option<&'a crate::disk::container::ContainerInfo>,
     warnings: Vec<&'a str>,
     bad_ranges: &'a [safety::reader::BadRange],
 }
@@ -83,6 +87,8 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         region: src
             .region()
             .map(|(start, length)| RegionReport { start, length }),
+        container: reader.container_format(),
+        container_info: reader.container_info(),
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
@@ -120,6 +126,32 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
                 )?;
             }
         }
+        if let Some(fmt) = report.container {
+            writeln!(out, "Container: {fmt}")?;
+        }
+        if let Some(info) = report.container_info {
+            if let Some(v) = &info.case_number {
+                writeln!(out, "Case: {v}")?;
+            }
+            if let Some(v) = &info.evidence_number {
+                writeln!(out, "Evidence: {v}")?;
+            }
+            if let Some(v) = &info.examiner {
+                writeln!(out, "Examiner: {v}")?;
+            }
+            if let Some(v) = &info.urn {
+                writeln!(out, "URN: {v}")?;
+            }
+            if let Some(v) = &info.md5 {
+                writeln!(out, "Stored MD5: {v}")?;
+            }
+            if let Some(v) = &info.sha1 {
+                writeln!(out, "Stored SHA-1: {v}")?;
+            }
+            if let Some(v) = &info.sha256 {
+                writeln!(out, "Stored SHA-256: {v}")?;
+            }
+        }
         for warning in report.warnings {
             writeln!(out, "Warning: {warning}")?;
         }
@@ -127,24 +159,24 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     Ok(())
 }
 
-fn history(
+fn history_with_md5(
     input: &cli::JournalArgs,
     check_survival: bool,
     progress: &crate::progress::Progress,
-) -> Result<fs_ext::history::History> {
+) -> Result<(fs_ext::history::History, Vec<Option<String>>)> {
     let (src, mut reader) = input.region.open(&input.source)?;
     src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let sentinel = recover::Sentinel::new(&src, &mut reader)?;
     let mut history = fs_ext::history::read(&mut reader, &fs, progress)?;
     sentinel.check(&mut reader)?;
+    let mut md5s = vec![None; history.events.len()];
     if check_survival {
         let mut recovery = fs_ext::recovery::Recovery::new(&mut reader, &fs, &history.journal)?;
-        for event in &mut history.events {
-            event.status = recovery
-                .stream(event.clone(), &mut io::sink())?
-                .event
-                .status;
+        for (idx, event) in history.events.iter_mut().enumerate() {
+            let cand = recovery.stream(event.clone(), &mut io::sink())?;
+            event.status = cand.event.status;
+            md5s[idx] = cand.content_md5;
         }
     }
     if reader.impaired() {
@@ -157,7 +189,15 @@ fn history(
     }
     sentinel.check(&mut reader)?;
     history.journal.warnings.extend(src.warnings());
-    Ok(history)
+    Ok((history, md5s))
+}
+
+fn history(
+    input: &cli::JournalArgs,
+    check_survival: bool,
+    progress: &crate::progress::Progress,
+) -> Result<fs_ext::history::History> {
+    Ok(history_with_md5(input, check_survival, progress)?.0)
 }
 pub(crate) fn json(value: &impl Serialize) -> Result<()> {
     let mut out = io::stdout().lock();
@@ -226,22 +266,34 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     Ok(())
 }
 fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
+    let fmt = opts.output_format();
     if let Some(kind) = fat_kind(&opts.input)? {
+        if !output.agent && fmt != cli::TimelineFormat::Json {
+            output.warning(crate::fs_fat::app::NO_JOURNAL)?;
+            let mut out = io::stdout().lock();
+            return match fmt {
+                cli::TimelineFormat::Csv => crate::forensics::bodyfile::write_csv(&mut out, &[]),
+                cli::TimelineFormat::Bodyfile => {
+                    crate::forensics::bodyfile::write_bodyfile(&mut out, &[])
+                }
+                cli::TimelineFormat::Text => Ok(()),
+                cli::TimelineFormat::Json => unreachable!(),
+            }
+            .map_err(Into::into);
+        }
         return crate::fs_fat::app::no_journal(output, kind, true);
     }
     if let Some(opened) = mac_opened(&opts.input)? {
-        return crate::fs_mac::app::timeline(output, opts.csv, opened);
+        return crate::fs_mac::app::timeline(output, fmt, opened);
     }
     if let Some(opened) = ntfs_source(&opts.input)? {
-        return crate::fs_ntfs::app::timeline(output, opts.csv, opened);
+        return crate::fs_ntfs::app::timeline(output, fmt, opened);
     }
-    let mut h = history(
+    let (h, md5s) = history_with_md5(
         &opts.input,
         true,
         &crate::progress::Progress::new(output.agent),
     )?;
-    h.events
-        .retain(|e| e.deleted_seq.is_some() && e.kind == "DELETED");
     let order: std::collections::HashMap<_, _> = h
         .journal
         .transactions
@@ -249,7 +301,13 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
         .enumerate()
         .map(|(index, t)| (t.seq, index))
         .collect();
-    h.events.sort_by_key(|e| {
+    let mut items: Vec<(fs_ext::history::Event, Option<String>)> = h
+        .events
+        .into_iter()
+        .zip(md5s)
+        .filter(|(e, _)| e.deleted_seq.is_some() && e.kind == "DELETED")
+        .collect();
+    items.sort_by_key(|(e, _)| {
         (
             e.deleted_seq.and_then(|seq| order.get(&seq)),
             e.ino,
@@ -259,28 +317,28 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     for w in &h.journal.warnings {
         output.warning(w)?;
     }
-    if !opts.csv || output.agent {
-        return output.report(&h.events);
+    if output.agent || fmt == cli::TimelineFormat::Json {
+        let events: Vec<_> = items.into_iter().map(|(e, _)| e).collect();
+        return output.report(&events);
     }
     let mut out = io::stdout().lock();
-    writeln!(
-        out,
-        "commit_time,seq,inode,name,path,uid,size,status,name_status"
-    )?;
-    for e in h.events {
-        writeln!(
-            out,
-            "{},{},{},\"{}\",\"{}\",{},{},{},{}",
-            e.commit_time.map(|n| n.to_string()).unwrap_or_default(),
-            e.deleted_seq.map(|n| n.to_string()).unwrap_or_default(),
-            e.ino.map(|n| n.to_string()).unwrap_or_default(),
-            e.name.replace('"', "\"\""),
-            e.path.replace('"', "\"\""),
-            e.uid.map(|n| n.to_string()).unwrap_or_default(),
-            e.size,
-            e.status,
-            e.evidence.name_status.as_str()
-        )?;
+    match fmt {
+        cli::TimelineFormat::Csv => {
+            let events: Vec<_> = items.into_iter().map(|(e, _)| e).collect();
+            crate::forensics::bodyfile::write_csv(&mut out, &events)?;
+        }
+        cli::TimelineFormat::Bodyfile => {
+            let rows: Vec<_> = items
+                .iter()
+                .map(|(e, m)| (e.clone(), m.as_deref()))
+                .collect();
+            crate::forensics::bodyfile::write_bodyfile(&mut out, &rows)?;
+        }
+        cli::TimelineFormat::Text => {
+            let events: Vec<_> = items.into_iter().map(|(e, _)| e).collect();
+            crate::forensics::bodyfile::write_text(&mut out, &events)?;
+        }
+        cli::TimelineFormat::Json => unreachable!(),
     }
     Ok(())
 }
@@ -354,6 +412,8 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Wipe(args) => crate::wipe::run(args, output),
         Cmd::Image(args) => crate::image::run(args, output),
         Cmd::Part(args) => crate::part::run(args, output),
+        Cmd::Check(args) => crate::check::run(args, output),
+        Cmd::Fs(args) => crate::fs_write::run(args, output),
     }
 }
 

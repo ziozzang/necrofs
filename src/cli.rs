@@ -134,10 +134,14 @@ pub(crate) enum Cmd {
     Update(crate::update::UpdateArgs),
     /// Selectively zero-fill matched file data, metadata and journal records (dry-run by default).
     Wipe(WipeArgs),
-    /// Create a raw backup image or write an image to an unmounted target.
+    /// Create a raw, E01, or AFF4 backup image, or write an image to an unmounted target.
     Image(crate::image::ImageArgs),
     /// Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes).
     Part(crate::part::PartArgs),
+    /// Check filesystem and partition-table integrity, with selective safe offline repair (dry-run by default).
+    Check(crate::check::CheckArgs),
+    /// Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, and Ext2/3/4 (dry-run by default).
+    Fs(crate::fs_write::FsArgs),
 }
 
 #[derive(clap::Args)]
@@ -214,13 +218,34 @@ pub(crate) struct JournalArgs {
     #[arg(long)]
     pub json: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum TimelineFormat {
+    Text,
+    Json,
+    Csv,
+    Bodyfile,
+}
+
 #[derive(clap::Args)]
 pub(crate) struct Timeline {
     #[command(flatten)]
     pub input: JournalArgs,
     /// Print deletion events as CSV with a header.
-    #[arg(long, conflicts_with = "json")]
+    #[arg(long, conflicts_with_all = ["json", "format"])]
     pub csv: bool,
+    /// Output format: text, json, csv, or Sleuth Kit 11-field mactime bodyfile.
+    #[arg(long, value_enum, conflicts_with_all = ["json", "csv"])]
+    pub format: Option<TimelineFormat>,
+}
+
+impl Timeline {
+    pub(crate) fn output_format(&self) -> TimelineFormat {
+        if self.csv {
+            TimelineFormat::Csv
+        } else {
+            self.format.unwrap_or(TimelineFormat::Json)
+        }
+    }
 }
 
 fn instant(s: &str) -> Result<i64, String> {
@@ -266,11 +291,23 @@ pub(crate) struct Scan {
     /// Targeted fast scan: inspect only files matching this path, filename, or glob (repeatable). Skips full-source hashing and free-space carving.
     #[arg(long = "only", value_name = "PATH_OR_GLOB")]
     pub only: Vec<String>,
+    /// Select only files whose SHA-256, SHA-1, or MD5 appears in this hashset file (flags HASHSET_MATCH).
+    #[arg(long, value_name = "FILE")]
+    pub hashset: Option<PathBuf>,
+    /// Exclude known-good files whose SHA-256, SHA-1, or MD5 appears in this whitelist file.
+    #[arg(long, value_name = "FILE")]
+    pub exclude_hashset: Option<PathBuf>,
+    /// Stream-search candidate file contents for this literal substring without writing files to disk.
+    #[arg(long, value_name = "PATTERN")]
+    pub grep: Option<String>,
+    /// Perform case-insensitive matching for --grep.
+    #[arg(long, requires = "grep")]
+    pub grep_ignore_case: bool,
     /// Require a predicate (repeat for AND). See agent-guide filters for grammar.
     #[arg(
         long = "filter",
         value_name = "EXPR",
-        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell."
+        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, atime>=TIME, atime<TIME, mtime>=TIME, mtime<TIME, ctime>=TIME, ctime<TIME, created>=TIME, created<TIME, size>=BYTES, size<=BYTES, ext:pdf,docx, mime:image/*, flag:NAME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell."
     )]
     pub predicates: Vec<Predicate>,
     /// Most files a full scan infers from free space before it stops looking (default 4096).
@@ -339,6 +376,28 @@ fn capacity(value: &str) -> Result<u64, String> {
     Err("invalid capacity".into())
 }
 
+fn capacity_allow_zero(value: &str) -> Result<u64, String> {
+    for (suffix, factor) in [
+        ("TiB", 1u64 << 40),
+        ("GiB", 1 << 30),
+        ("MiB", 1 << 20),
+        ("KiB", 1 << 10),
+        ("", 1),
+    ] {
+        if let Some(number) = value.strip_suffix(suffix) {
+            return number
+                .parse::<u64>()
+                .ok()
+                .and_then(|n| n.checked_mul(factor))
+                .ok_or_else(|| {
+                    "expected a non-negative byte count, optionally followed by KiB, MiB, GiB or TiB"
+                        .into()
+                });
+        }
+    }
+    Err("invalid capacity".into())
+}
+
 #[derive(clap::Args)]
 pub(crate) struct Dump {
     #[command(flatten)]
@@ -362,8 +421,15 @@ pub(crate) struct Dump {
     #[arg(long, value_name = "DEVICE", hide_short_help = true)]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Directory, new filesystem image or existing block-device path.
-    #[arg(long)]
-    pub target: PathBuf,
+    #[arg(long, required_unless_present = "archive", conflicts_with = "archive")]
+    pub target: Option<PathBuf>,
+    /// Stream extracted files, manifest.json, recovery.log and SHA256SUMS into a single .tar.zst, .tar.gz or .tar archive.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["target", "i_understand_this_erases", "size", "fs_type", "mkfs_option"]
+    )]
+    pub archive: Option<PathBuf>,
     /// Flatten the original directory hierarchy.
     #[arg(long, hide_short_help = true)]
     pub no_preserve_tree: bool,
@@ -383,6 +449,19 @@ pub(crate) struct Dump {
 pub(crate) enum Predicate {
     After(i64),
     Before(i64),
+    AtimeAfter(i64),
+    AtimeBefore(i64),
+    MtimeAfter(i64),
+    MtimeBefore(i64),
+    CtimeAfter(i64),
+    CtimeBefore(i64),
+    CreatedAfter(i64),
+    CreatedBefore(i64),
+    SizeMin(u64),
+    SizeMax(u64),
+    Ext(Vec<String>),
+    Mime(String),
+    Flag(String),
     Uid(u32),
     Prefix(String),
     Engine(crate::fs_ext::history::Engine),
@@ -395,22 +474,56 @@ impl std::str::FromStr for Predicate {
 
     fn from_str(s: &str) -> Result<Self, String> {
         use crate::fs_ext::history::Engine;
-        if let Some(value) = s.strip_prefix("deleted>=") {
-            return instant(value).map(Self::After);
+        for (prefix, ctor) in [
+            ("deleted>=", Self::After as fn(i64) -> Self),
+            ("deleted<", Self::Before as fn(i64) -> Self),
+            ("atime>=", Self::AtimeAfter as fn(i64) -> Self),
+            ("atime<", Self::AtimeBefore as fn(i64) -> Self),
+            ("mtime>=", Self::MtimeAfter as fn(i64) -> Self),
+            ("mtime<", Self::MtimeBefore as fn(i64) -> Self),
+            ("ctime>=", Self::CtimeAfter as fn(i64) -> Self),
+            ("ctime<", Self::CtimeBefore as fn(i64) -> Self),
+            ("created>=", Self::CreatedAfter as fn(i64) -> Self),
+            ("created<", Self::CreatedBefore as fn(i64) -> Self),
+        ] {
+            if let Some(value) = s.strip_prefix(prefix) {
+                return instant(value).map(ctor);
+            }
         }
-        if let Some(value) = s.strip_prefix("deleted<") {
-            return instant(value).map(Self::Before);
+        if let Some(value) = s.strip_prefix("size>=") {
+            return capacity_allow_zero(value).map(Self::SizeMin);
+        }
+        if let Some(value) = s.strip_prefix("size<=") {
+            return capacity_allow_zero(value).map(Self::SizeMax);
         }
         let (key, value) = s
             .split_once(':')
             .filter(|(_, v)| !v.is_empty())
-            .ok_or("expected a nonempty key:value or deleted time predicate")?;
+            .ok_or("expected a nonempty key:value or comparison predicate")?;
         match key {
             "uid" => value
                 .parse()
                 .map(Self::Uid)
                 .map_err(|_| "expected numeric uid".into()),
             "path-prefix" => Ok(Self::Prefix(value.into())),
+            "ext" => {
+                let exts: Vec<String> = value
+                    .split(',')
+                    .map(|part| part.trim().trim_start_matches('.').to_ascii_lowercase())
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                if exts.is_empty() {
+                    return Err("expected one or more comma-separated extensions".into());
+                }
+                Ok(Self::Ext(exts))
+            }
+            "mime" => {
+                if !value.contains('/') {
+                    return Err("expected MIME type such as image/* or application/pdf".into());
+                }
+                Ok(Self::Mime(value.to_ascii_lowercase()))
+            }
+            "flag" => Ok(Self::Flag(value.to_ascii_uppercase())),
             "kind" | "state" => match value.to_ascii_lowercase().as_str() {
                 "live" => Ok(Self::Kind("LIVE".into())),
                 "deleted" | "del" => Ok(Self::Kind("DELETED".into())),
@@ -487,35 +600,35 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "timeline",
-        "Reads journal history and candidate blocks from an unmounted source. Prints recorded deletions in transaction order. Default JSON includes provenance. CSV times are Unix seconds and sizes are bytes.",
+        "Reads journal history and candidate blocks from an unmounted source. Prints recorded deletions in transaction order. Supports --format text|json|csv|bodyfile (Sleuth Kit 11-field mactime bodyfile with MD5 and MACB timestamps). CSV includes atime, mtime, ctime and crtime Unix seconds.",
         "status",
         "--source copy.img",
-        "--source copy.img --csv",
-        "--source copy.img --agent"
+        "--source copy.img --format bodyfile",
+        "--source copy.img --csv"
     ),
     entry!(
         "scan",
-        "Reads the source read-only. A full scan (default, --full) builds or opens a matching SQLite catalog. A quick scan (--quick) reads only the journal, replayed in memory, and leaves the catalog untouched. Each report names its scan_kind and what was not_examined. A full scan that is interrupted continues from <catalog>.progress when the same command runs again on the same disk. LIMIT REACHED and limits_reached mean the free-space search stopped at --max-inferred-files or --max-inferred-bytes. Selection applies to the report. Use an existing parent on recovery storage.",
+        "Reads the source read-only. A full scan (default, --full) builds or opens a matching SQLite catalog. A quick scan (--quick) reads only the journal, replayed in memory, and leaves the catalog untouched. Computes single-pass SHA-256, SHA-1, MD5, Shannon entropy, and MIME metadata, and supports --hashset, --exclude-hashset, and streaming --grep. Each report names its scan_kind and what was not_examined. LIMIT REACHED and limits_reached mean the free-space search stopped at --max-inferred-files or --max-inferred-bytes.",
         "filters",
         "--source copy.img --catalog case.sqlite",
-        "--quick --source copy.img --json",
-        "--source copy.img --filter status:verified --json"
+        "--source copy.img --hashset iocs.txt --json",
+        "--source copy.img --grep password --json"
     ),
     entry!(
         "filter",
-        "Reads an unmounted source and a matching catalog if present. With no catalog, scans in memory. Outputs matching candidate records as JSON. All predicates must match.",
+        "Reads an unmounted source and a matching catalog if present. With no catalog, scans in memory. Outputs matching candidate records as JSON with SHA-256/SHA-1/MD5, entropy, MIME, and forensic anomaly flags. All predicates must match.",
         "filters",
         "--source copy.img --uid 1000",
-        "--source copy.img --filter status:partial",
-        "--source copy.img --catalog case.sqlite --path-prefix /study/"
+        "--source copy.img --filter flag:TIMESTOMP_SUSPECT",
+        "--source copy.img --filter ext:pdf,docx --filter 'size>=1KiB'"
     ),
     entry!(
         "dump",
-        "Reads an unmounted source and its catalog. By default, writes to a new or empty directory, creating a catalog if necessary. Disk outputs require tar-capable mke2fs and debugfs. Review required_bytes before writing.",
+        "Reads an unmounted source and its catalog. By default, writes to a new or empty directory, creating a catalog if necessary. Pass --archive <FILE> (.tar.zst, .tar.gz, or .tar) to stream recovered files, manifest.json, recovery.log, and SHA256SUMS into a single archive without writing extracted files to the host filesystem. Disk outputs require tar-capable mke2fs and debugfs.",
         "outputs",
         "--source copy.img --target restored",
-        "--source copy.img --target restored.img --target-kind image --dry-run",
-        "--source copy.img --target restored.img --target-kind image --mkfs-option label=RESTORED"
+        "--source copy.img --archive quarantine.tar.zst",
+        "--source copy.img --target restored.img --target-kind image --dry-run"
     ),
     entry!(
         "agent-guide",
@@ -575,10 +688,12 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "image",
-        "Creates raw .img backups from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume, and SHA-256 sidecar metadata), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "Creates raw .img (optional --compress none|zst|gzip and --split BYTES), E01 (EWF v1, optional --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, and optional case/evidence/examiner/description fields), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
         "outputs",
         "create --source disk.img --out backup.img",
-        "create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume",
+        "create --source disk.img --out backup.img.zst --compress zst --split 4GiB",
+        "create --source disk.img --format e01 --out case01.E01 --case-number 2026-01 --examiner \"Alice\"",
+        "create --source disk.img --format aff4 --out case01.aff4 --compression deflate",
         "write --source backup.img --target /dev/sdX --dry-run"
     ),
     entry!(
@@ -588,6 +703,22 @@ const HELP: &[ManualEntry] = &[
         "list --source disk.img",
         "init --source disk.img --scheme gpt --dry-run",
         "resize --source disk.img --partition 1 --size 16MiB --dry-run"
+    ),
+    entry!(
+        "check",
+        "Checks GPT/MBR partition tables and all supported filesystems (Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, APFS) strictly read-only by default (0 bytes written), including read-only virtual disk containers. With --repair (defaulting to --dry-run), applies selective safe repairs (header/superblock/boot restoration, FAT1->FAT2 sync, checksum/FSInfo recomputation, clean orphan bitmap reclaim) while refusing unsafe repairs (cross-linked blocks, dirty journals, broken B-trees, APFS with APFS_REPAIR_UNSUPPORTED). In-place repair requires BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE), refuses mounted/system disks and --agent writes (exit 22), and refuses container repair (READONLY_CONTAINER, exit 20).",
+        "safety",
+        "--source copy.img --json",
+        "--source disk.img --partition 1 --repair --dry-run",
+        "--source copy.img --repair --out-image repaired.img"
+    ),
+    entry!(
+        "fs",
+        "Performs mount-free file injection (put), directory creation (mkdir), and removal (rm) on FAT16, FAT32, exFAT, and Ext2/Ext3/Ext4 raw disks or raw .img files (NTFS, HFS+/HFSX, and APFS are honestly refused with FS_WRITE_UNSUPPORTED; virtual disk containers are refused with READONLY_CONTAINER). Defaults to --dry-run (0 bytes written). In-place writes require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse mounted/system disks (exit 22), refuse dirty filesystems (DIRTY_FILESYSTEM, exit 20), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED). Pass --out-image NEW_FILE to keep --source strictly O_RDONLY. Writes go strictly to disk only without notifying the OS kernel.",
+        "safety",
+        "put --source disk.img --file report.txt --dest /report.txt --dry-run",
+        "mkdir --source disk.img --path /notes --out-image updated.img",
+        "rm --source disk.img --path /old.txt --dry-run"
     ),
 ];
 

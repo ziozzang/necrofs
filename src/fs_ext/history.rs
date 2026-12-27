@@ -26,8 +26,10 @@ pub(crate) struct Version {
     pub attributes: Attributes,
     pub uid: u32,
     pub size: u64,
+    pub atime: i64,
     pub mtime: i64,
     pub ctime: i64,
+    pub crtime: Option<i64>,
     pub dtime: u32,
     pub links: u16,
     #[serde(default)]
@@ -118,7 +120,13 @@ pub(crate) struct Event {
     pub ino: Option<u32>,
     pub generation: Option<u32>,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atime: Option<i64>,
     pub mtime: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctime: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crtime: Option<i64>,
     pub uid: Option<u32>,
     pub deleted_at: Option<u32>,
     pub deleted_seq: Option<u32>,
@@ -205,12 +213,24 @@ fn live_event_from_inode(
         Vec::new()
     };
     let name = path.rsplit('/').next().unwrap_or("").to_string();
+    let attrs = Attributes::read(b)?;
+    let atime = Some(timestamp(b, I_ATIME, I_ATIME_EXTRA)?);
+    let mtime = Some(timestamp(b, I_MTIME, I_MTIME_EXTRA)?);
+    let ctime = Some(timestamp(b, I_CTIME, I_CTIME_EXTRA)?);
+    let crtime = attrs
+        .crtime
+        .is_some()
+        .then(|| timestamp(b, I_CRTIME, I_CRTIME_EXTRA))
+        .transpose()?;
     Ok(Some(Event {
-        attributes: Some(Attributes::read(b)?),
+        attributes: Some(attrs),
         ino: Some(ino),
         generation: Some(le32(b, I_GENERATION)?),
         size: file_size,
-        mtime: Some(timestamp(b, I_MTIME, I_MTIME_EXTRA)?),
+        atime,
+        mtime,
+        ctime,
+        crtime,
         uid: Some(u32::from(le16(b, I_UID)?) | (u32::from(le16(b, I_UID_HI)?) << 16)),
         deleted_at: None,
         deleted_seq: None,
@@ -505,6 +525,12 @@ fn versions(
                         Err(e) => return Err(e),
                     }
                 }
+                let attrs = Attributes::read(b)?;
+                let crtime = attrs
+                    .crtime
+                    .is_some()
+                    .then(|| timestamp(b, I_CRTIME, I_CRTIME_EXTRA))
+                    .transpose()?;
                 out.push(Version {
                     ino: ino as u32,
                     seq: tx.seq,
@@ -512,11 +538,13 @@ fn versions(
                     table_block: copy.fs_block,
                     generation: le32(b, I_GENERATION)?,
                     mode,
-                    attributes: Attributes::read(b)?,
+                    attributes: attrs,
                     uid: u32::from(le16(b, I_UID)?) | (u32::from(le16(b, I_UID_HI)?) << 16),
                     size,
+                    atime: timestamp(b, I_ATIME, I_ATIME_EXTRA)?,
                     mtime: timestamp(b, I_MTIME, I_MTIME_EXTRA)?,
                     ctime: timestamp(b, I_CTIME, I_CTIME_EXTRA)?,
+                    crtime,
                     dtime: le32(b, I_DTIME)?,
                     links: le16(b, I_LINKS)?,
                     flags,
@@ -706,7 +734,10 @@ fn events(
                 reused_by: Vec::new(),
             },
             size: v.size,
+            atime: Some(v.atime),
             mtime: Some(v.mtime),
+            ctime: Some(v.ctime),
+            crtime: v.crtime,
             deleted_at: death.map(|n| n.dtime),
             deleted_seq: death.map(|n| n.seq),
             commit_time: death.and_then(|n| j.transactions.get(n.order)?.commit_time),

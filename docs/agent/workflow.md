@@ -94,3 +94,10 @@ necrofs part backup --source copy.img --out table.nfpart
 ```
 
 Agents can run `part list`, `part backup`, `--dry-run` previews, and `part resize --out-image` (keeping `--source` strictly `O_RDONLY`), but any in-place write flags (`--allow-write`, `--i-understand-this-erases`) are unconditionally refused with `HUMAN_REQUIRED` (exit 22). Human writes update disk sectors only without notifying the OS kernel (`kernel_notified: false`).
+
+## Integrity checking, pro forensics, forensic containers, and mount-free writes
+
+- **Integrity check & safe repair**: `check` reads GPT/MBR and all six filesystem families strictly read-only (including containers). Add `--repair --dry-run` to preview deterministic safe fixes, or `--repair --out-image NEW_FILE` to write a repaired copy while keeping `--source` `O_RDONLY`. In-place repair flags are refused in `--agent` mode (exit 22).
+- **Forensic imaging (E01 / AFF4 / streaming compression)**: `image create` supports `--compress none|zst|gzip` and `--split BYTES` (alias `--segment-size`) for raw output, `--format e01` for deflate EWF v1 (optional `--split`/`--segment-size`, case/evidence/examiner metadata, MD5 + SHA-1 + SHA-256), and `--format aff4` for AFF4 v1.0 ZIP64 (`--compression stored|deflate|snappy|lz4`). Both E01 and AFF4 are read transparently by every read-only command.
+- **Forensic triage**: `scan`, `filter`, and `dump` compute single-pass SHA-256/SHA-1/MD5, Shannon entropy, and magic-byte MIME metadata; support `--hashset`, `--exclude-hashset`, `--grep`, MACB + `atime` filters, and anomaly flags (`TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`). `timeline --format bodyfile` prints 11-field Sleuth Kit `mactime` lines. `dump --archive FILE` streams `.tar.zst`, `.tar.gz`, or `.tar` directly.
+- **Mount-free writes (`fs put`, `fs mkdir`, `fs rm`)**: supported on FAT16/32, exFAT, and Ext2/3/4 raw disks/images only (default `--dry-run`, `--out-image` copy mode allowed in `--agent`, in-place write flags refused in `--agent` with exit 22).

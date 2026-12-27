@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     error::Result,
+    forensics,
     fs_ext::{
         NameStatus, Run,
         history::{Engine, Event, Evidence},
@@ -16,7 +17,6 @@ use crate::{
     },
     progress::Progress,
 };
-use sha2::{Digest, Sha256};
 use std::{collections::HashMap, io::Write};
 
 /// Bytes read at once while streaming a file.
@@ -478,7 +478,10 @@ impl Volume {
             ino: None,
             generation: None,
             size: n.size,
+            atime: n.atime,
             mtime: n.mtime,
+            ctime: None,
+            crtime: n.crtime,
             uid: None,
             deleted_at: None,
             deleted_seq: None,
@@ -534,7 +537,10 @@ impl Volume {
             ino: None,
             generation: None,
             size: n.size,
+            atime: n.atime,
             mtime: n.mtime,
+            ctime: None,
+            crtime: n.crtime,
             uid: None,
             deleted_at: None,
             deleted_seq: None,
@@ -694,7 +700,7 @@ impl Volume {
                 _ => pieces.push(piece),
             }
         }
-        let mut hash = Sha256::new();
+        let mut hash = forensics::hashes::MultiHasher::new();
         let mut damage: Vec<[u64; 2]> = Vec::new();
         let mut nonzero = false;
         let mut position = 0u64;
@@ -755,7 +761,8 @@ impl Volume {
             "UNVERIFIED"
         }
         .into();
-        Ok(Candidate {
+        let digests = hash.finalize();
+        let mut candidate = Candidate {
             event,
             free_block_ratio: if is_live || mapped == 0 {
                 0.0
@@ -763,8 +770,14 @@ impl Volume {
                 free as f64 / mapped as f64
             },
             damaged_ranges: damage,
-            content_sha256: format!("{:x}", hash.finalize()),
-        })
+            content_sha256: digests.sha256.clone(),
+            content_sha1: None,
+            content_md5: None,
+            entropy: None,
+            mime: None,
+        };
+        forensics::enrich_candidate(&mut candidate, digests);
+        Ok(candidate)
     }
 
     /// Facts about the volume for `inspect` and the agent's plan.

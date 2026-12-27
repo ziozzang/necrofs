@@ -78,6 +78,11 @@ impl BlockReader {
         self.container.as_ref().map_or(&[], |c| c.warnings())
     }
 
+    /// Forensic acquisition metadata and stored digests for E01 and AFF4 containers.
+    pub(crate) fn container_info(&self) -> Option<&crate::disk::container::ContainerInfo> {
+        self.container.as_ref().and_then(|c| c.info())
+    }
+
     /// Logical sector size of the opened source in bytes.
     pub(crate) fn sector_size(&self) -> u32 {
         self.file.sector_size()

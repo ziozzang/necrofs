@@ -17,7 +17,9 @@ pub(crate) struct Entry {
     pub valid: u64,
     /// The clusters are one contiguous run and the FAT does not describe them.
     pub no_fat_chain: bool,
+    pub atime: Option<i64>,
     pub mtime: Option<i64>,
+    pub crtime: Option<i64>,
     /// The timestamp carries a valid UTC offset.
     pub utc: bool,
 }
@@ -50,7 +52,7 @@ impl Upcase {
 
     /// Expand a stored table (section 7.2.5): 0xFFFF followed by a count maps that many
     /// characters to themselves. At most 65,536 characters are mapped.
-    pub(super) fn decode(raw: &[u8]) -> Self {
+    pub(crate) fn decode(raw: &[u8]) -> Self {
         let mut map: Vec<u16> = Vec::new();
         let mut units = raw
             .as_chunks::<2>()
@@ -90,7 +92,7 @@ impl Upcase {
     }
 
     /// Section 7.6.4: NameHash over the up-cased name, low byte then high byte.
-    pub(super) fn name_hash(&self, name: &[u16]) -> u16 {
+    pub(crate) fn name_hash(&self, name: &[u16]) -> u16 {
         let mut hash = 0u16;
         for &u in name {
             let up = self.up(u);
@@ -102,7 +104,7 @@ impl Upcase {
 }
 
 /// Section 7.2.2: the table checksum uses the boot checksum's rotation over every byte.
-pub(super) fn table_checksum(raw: &[u8]) -> u32 {
+pub(crate) fn table_checksum(raw: &[u8]) -> u32 {
     raw.iter().fold(0u32, |sum, &b| {
         sum.rotate_right(1).wrapping_add(u32::from(b))
     })
@@ -243,11 +245,17 @@ fn set(
     let size = le64(stream, EX_DATA_LENGTH)?;
     let valid = le64(stream, EX_VALID_LENGTH)?.min(size);
     let first_cluster = le32(stream, EX_FIRST_CLUSTER)?;
+    let (crtime, _) = timestamp(
+        le32(file, EX_CREATED)?,
+        byte(file, EX_CREATED_10MS)?,
+        byte(file, EX_CREATED_UTC)?,
+    );
     let (mtime, utc) = timestamp(
         le32(file, EX_MODIFIED)?,
         byte(file, EX_MODIFIED_10MS)?,
         byte(file, EX_MODIFIED_UTC)?,
     );
+    let (atime, _) = timestamp(le32(file, EX_ACCESSED)?, 0, byte(file, EX_ACCESSED_UTC)?);
     let name = String::from_utf16_lossy(&units);
     let note = format!(
         "{} exFAT entry set: set checksum {}, name hash {}{}",
@@ -272,7 +280,9 @@ fn set(
             size,
             valid,
             no_fat_chain: flags & EX_NO_FAT_CHAIN != 0,
+            atime,
             mtime,
+            crtime,
             utc,
         },
         1 + secondary,

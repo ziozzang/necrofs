@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Inode {
     pub id: u64,
     pub private_id: u64,
+    pub create_time: u64,
     pub mod_time: u64,
+    pub change_time: u64,
+    pub access_time: u64,
     pub internal_flags: u64,
     pub bsd_flags: u32,
     pub owner: u32,
@@ -44,8 +47,20 @@ impl Inode {
         }
     }
 
+    pub(crate) fn crtime_unix(&self) -> Option<i64> {
+        apfs_time_to_unix(self.create_time)
+    }
+
     pub(crate) fn mtime_unix(&self) -> Option<i64> {
         apfs_time_to_unix(self.mod_time)
+    }
+
+    pub(crate) fn ctime_unix(&self) -> Option<i64> {
+        apfs_time_to_unix(self.change_time)
+    }
+
+    pub(crate) fn atime_unix(&self) -> Option<i64> {
+        apfs_time_to_unix(self.access_time)
     }
 }
 
@@ -338,7 +353,10 @@ fn parse_inode(id: u64, val: &[u8]) -> Option<Inode> {
         return None;
     }
     let private_id = le64(val, L::INODE_PRIVATE_ID)?;
+    let create_time = le64(val, L::INODE_CREATE_TIME)?;
     let mod_time = le64(val, L::INODE_MOD_TIME)?;
+    let change_time = le64(val, L::INODE_CHANGE_TIME)?;
+    let access_time = le64(val, L::INODE_ACCESS_TIME)?;
     let internal_flags = le64(val, L::INODE_INTERNAL_FLAGS)?;
     let bsd_flags = le32(val, L::INODE_BSD_FLAGS)?;
     let owner = le32(val, L::INODE_OWNER)?;
@@ -386,7 +404,10 @@ fn parse_inode(id: u64, val: &[u8]) -> Option<Inode> {
     Some(Inode {
         id,
         private_id,
+        create_time,
         mod_time,
+        change_time,
+        access_time,
         internal_flags,
         bsd_flags,
         owner,

@@ -7,6 +7,7 @@ use super::{
     open_volume_header,
 };
 use crate::error::Result;
+use crate::forensics;
 use crate::fs_ext::{
     NameStatus, Run,
     history::{Engine, Event, Evidence},
@@ -44,7 +45,10 @@ struct Plan {
     name: String,
     file_id: u32,
     size: u64,
+    atime: Option<i64>,
     mtime: Option<i64>,
+    ctime: Option<i64>,
+    crtime: Option<i64>,
     uid: u32,
     batch_index: u32,
     trusted: bool,
@@ -239,7 +243,10 @@ impl Volume {
                     &name,
                     file_id,
                     target_rec.data_fork.logical_size,
+                    rec.atime_unix(),
                     rec.mtime_unix(),
+                    rec.ctime_unix(),
+                    rec.crtime_unix(),
                     rec.owner_id,
                     batch_idx,
                     trusted,
@@ -267,7 +274,10 @@ impl Volume {
                     &rsrc_name,
                     file_id,
                     target_rec.resource_fork.logical_size,
+                    rec.atime_unix(),
                     rec.mtime_unix(),
+                    rec.ctime_unix(),
+                    rec.crtime_unix(),
                     rec.owner_id,
                     batch_idx,
                     trusted,
@@ -290,7 +300,10 @@ impl Volume {
         name: &str,
         file_id: u32,
         size: u64,
+        atime: Option<i64>,
         mtime: Option<i64>,
+        ctime: Option<i64>,
+        crtime: Option<i64>,
         uid: u32,
         batch_index: u32,
         trusted: bool,
@@ -362,7 +375,10 @@ impl Volume {
             name: name.to_owned(),
             file_id,
             size,
+            atime,
             mtime,
+            ctime,
+            crtime,
             uid,
             batch_index,
             trusted,
@@ -449,7 +465,10 @@ impl Volume {
                 ino: Some(p.file_id),
                 generation: Some(u32::from(p.is_resource_fork)),
                 size: p.size,
+                atime: p.atime,
                 mtime: p.mtime,
+                ctime: p.ctime,
+                crtime: p.crtime,
                 uid: Some(p.uid),
                 deleted_at: None,
                 deleted_seq: Some(p.batch_index),
@@ -534,7 +553,10 @@ impl Volume {
                          file_id: u32,
                          is_rsrc: bool,
                          size: u64,
+                         atime: Option<i64>,
                          mtime: Option<i64>,
+                         ctime: Option<i64>,
+                         crtime: Option<i64>,
                          uid: u32,
                          runs: Vec<Run>,
                          complete: bool,
@@ -569,7 +591,10 @@ impl Volume {
                 ino: Some(file_id),
                 generation: Some(u32::from(is_rsrc)),
                 size,
+                atime,
                 mtime,
+                ctime,
+                crtime,
                 uid: Some(uid),
                 deleted_at: None,
                 deleted_seq: None,
@@ -631,7 +656,10 @@ impl Volume {
                     f.file_id,
                     false,
                     target.data_fork.logical_size,
+                    f.atime_unix(),
                     f.mtime_unix(),
+                    f.ctime_unix(),
+                    f.crtime_unix(),
                     f.owner_id,
                     runs,
                     complete || target.data_fork.logical_size == 0,
@@ -654,7 +682,10 @@ impl Volume {
                         f.file_id,
                         true,
                         target.resource_fork.logical_size,
+                        f.atime_unix(),
                         f.mtime_unix(),
+                        f.ctime_unix(),
+                        f.crtime_unix(),
                         f.owner_id,
                         rruns,
                         rcomplete,
@@ -733,7 +764,7 @@ impl Volume {
             return Err(invalid("HFS+ candidate size exceeds volume size"));
         }
         let mut runs_iter = event.runs.iter().peekable();
-        let mut hash = Sha256::new();
+        let mut hash = forensics::hashes::MultiHasher::new();
         let mut damage: Vec<[u64; 2]> = Vec::new();
         let mut nonzero = false;
         let mut free_blocks = 0u64;
@@ -819,7 +850,8 @@ impl Volume {
         }
         .into();
 
-        Ok(Candidate {
+        let digests = hash.finalize();
+        let mut candidate = Candidate {
             event,
             free_block_ratio: if is_live || mapped_blocks == 0 {
                 0.0
@@ -827,8 +859,14 @@ impl Volume {
                 free_blocks as f64 / mapped_blocks as f64
             },
             damaged_ranges: damage,
-            content_sha256: format!("{:x}", hash.finalize()),
-        })
+            content_sha256: digests.sha256.clone(),
+            content_sha1: None,
+            content_md5: None,
+            entropy: None,
+            mime: None,
+        };
+        forensics::enrich_candidate(&mut candidate, digests);
+        Ok(candidate)
     }
 
     /// List live files and folders (resolving hard links and reporting resource forks).

@@ -1,5 +1,42 @@
 # Changes
 
+## 0.7.0
+
+Adds a built-in cross-platform integrity checker and safe offline repair (`necrofs check`), mount-free file copy/mkdir/rm (`necrofs fs` and TUI `P`), pro forensics (single-pass multi-hash, hashsets, MACB + `atime` filters, timestomp/entropy/MIME anomaly checks, streaming `--grep`, Sleuth Kit bodyfiles, `.tar.zst`/`.tar.gz`/`.tar` archive export, streaming `zst`/`gzip` + split imaging), pure-Rust **E01 / EWF v1** and **AFF4 v1.0 ZIP64** forensic container reading and creation, and a full structural overhaul of `README.md`, `README.ko.md`, and `docs/`.
+
+### New
+
+- **Built-in cross-platform integrity checker and selective safe repair (`necrofs check`)**:
+  - Checks GPT/MBR partition tables and all six filesystem families (Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, and unencrypted APFS) strictly read-only by default (0 bytes written), including inside virtual disk and forensic containers.
+  - `--repair` defaults to `--dry-run` and applies selective safe offline repairs (backup superblock/boot/GPT restoration, FAT1→FAT2 sync, checksum/FSInfo recomputation, clean orphan bitmap reclaim) while honestly refusing unsafe repairs (cross-linked blocks, dirty journals/NTFS `$LogFile`, broken B-trees, and APFS with `APFS_REPAIR_UNSUPPORTED`) with guidance to `dump` read-only first and then run native OS `fsck`/`chkdsk`/`diskutil`.
+  - In-place repair requires BOTH `--allow-write` and `--i-understand-this-erases <EXACT_SOURCE>` (or `--out-image NEW_FILE` to keep `--source` strictly `O_RDONLY`), writes strictly to disk sectors without notifying the OS kernel, refuses mounted/system disks and `--agent` writes (`HUMAN_REQUIRED`, exit 22), and refuses containers (`READONLY_CONTAINER`, exit 20).
+- **Mount-free file copy, folder creation, and deletion (`necrofs fs` and TUI `P`)**:
+  - Adds `fs put`, `fs mkdir`, and `fs rm` plus TUI `Place::Files` **`P`** copy for **FAT16**, **FAT32**, **exFAT**, and **Ext2/Ext3/Ext4** raw disks and raw `.img` files without mounting.
+  - Honestly refuses NTFS, HFS+/HFSX, APFS, and FAT12 (`FS_WRITE_UNSUPPORTED`), dirty filesystems (`DIRTY_FILESYSTEM`), and virtual disk containers (`READONLY_CONTAINER`) with exit 20 and 0 bytes written.
+  - Defaults to `--dry-run`; in-place writes require BOTH `--allow-write` and `--i-understand-this-erases <EXACT_SOURCE>` (or `--out-image NEW_FILE`), refuse mounted/system disks and `--agent` writes (exit 22), and write strictly to disk sectors without notifying the OS kernel.
+- **Pro forensics, multi-hash, anomalies, grep, bodyfile & streaming compression**:
+  - Single-pass `SHA-256`, `SHA-1`, `MD5`, Shannon entropy, and magic-byte MIME detection across `scan`, `filter`, and `dump`, with `--hashset` (`HASHSET_MATCH`) and `--exclude-hashset`.
+  - MACB + `atime` filter predicates (`created>=`/`<`, `mtime>=`/`<`, `ctime>=`/`<`, `atime>=`/`<`), `mime:` glob matching, streaming `--grep` (`--grep-ignore-case`), and anomaly flags (`TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`).
+  - `timeline --format text|json|csv|bodyfile` (11-field Sleuth Kit mactime bodyfile with MD5 and MACB timestamps; CSV adds `atime`/`mtime`/`ctime`/`crtime`).
+  - `dump --archive <FILE>` streams recovered files, `manifest.json`, `recovery.log`, and `SHA256SUMS` into `.tar.zst`, `.tar.gz`, or `.tar` with zero loose host files.
+  - `image create --compress none|zst|gzip [--split BYTES]` records both `raw_sha256` and `compressed_sha256` plus per-part hashes; `image write` refuses compressed/split sidecars cleanly.
+  - Pins `zstd =0.14.3` and `zstd-sys =2.1.2` to keep the bundled libzstd SPDX license `BSD-3-Clause` across all 5 release targets.
+- **Pure-Rust forensic disk containers: E01 (EWF v1) & AFF4 v1.0 (ZIP64)**:
+  - Transparent read-only decoding of single/multi-segment **E01 / EWF v1** (`.E01`, `.E02`–`.E99`, `.EAA`…) and **AFF4 v1.0 ZIP64** (`ImageStream` + `aff4:Map`, strict `information.turtle` detection so plain ZIPs are never misidentified), exposing `container_info` (case/evidence/examiner/description, hashes, segment count, compression) in `devices`, `inspect`, and reports.
+  - `image create --format e01` (deflate, optional `--split`/`--segment-size`, MD5 + SHA-1 + SHA-256) and `image create --format aff4` (`--compression stored|deflate|snappy|lz4`, MD5 + SHA-256, URN).
+  - Unifies `--split <BYTES>` (with `alias = "segment-size"`) across raw split imaging and multi-segment E01 creation while keeping `--compress` (raw streaming) and `--compression` (AFF4 codec) distinct.
+  - Honestly refuses EWF v2 (`EWF_V2_UNSUPPORTED`) and encrypted AFF4 (`AFF4_ENCRYPTED`).
+
+### Documentation
+
+- Complete structural overhaul of `README.md` and `README.ko.md` (1:1 EN/KO parity) with Filesystem and Container capability matrices, 4 clean mode sections, a unified Safety Gates table, and a full Documentation Map.
+- Updated `docs/SPEC.{md,ko.md}` (added `§6.20`–`§6.23`, fixed KO `6.10`/`6.11` order), `docs/ONDISK.{md,ko.md}`, `docs/DECISIONS.{md,ko.md}` (`D134`–`D140`), `docs/TESTING.{md,ko.md}`, `docs/PLATFORMS.{md,ko.md}`, `docs/PROGRESS.{md,ko.md}`, and `docs/agent/`.
+
+### Known limits
+
+- E01/AFF4, `check`, `fs`, and forensic/zstd flows have been validated on synthetic images and disposable copies of real Linux-created Ext4 fixtures (plus real `/sbin/e2fsck`, `/sbin/fsck.vfat`, `/sbin/fsck.exfat` where applicable), not yet on physical USB drives or images created by EnCase, FTK Imager, `aff4imager`, Windows, or macOS.
+- EWF v2 (`.Ex01`), encrypted AFF4, APFS repair/write/resize/wipe, and mount-free writes to NTFS/HFS+/HFSX/FAT12 are honestly refused.
+
 ## 0.6.0
 
 Adds unified live + deleted file listing and extraction across all five filesystem families, targeted fast single-file scan and direct extraction (`--only`), selective zero-fill (`necrofs wipe`), transparent read-only virtual disk container support (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG), and safe disk/partition imaging (`necrofs image create` and `necrofs image write`), with zero new external crates.

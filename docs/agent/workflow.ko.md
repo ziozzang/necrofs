@@ -94,3 +94,10 @@ necrofs part backup --source copy.img --out table.nfpart
 ```
 
 에이전트는 `part list`, `part backup`, `--dry-run` 미리 보기, 원본을 `O_RDONLY`로 유지하는 `part resize --out-image`를 실행할 수 있으나 원본 쓰기 플래그(`--allow-write`, `--i-understand-this-erases`)는 무조건 `HUMAN_REQUIRED`(종료 22)로 거부된다. 사람이 직접 기록해도 OS 커널에는 통지하지 않고 디스크 섹터에만 쓴다(`kernel_notified: false`).
+
+## 무결성 검사, 프로 포렌식, 포렌식 컨테이너, 마운트 없는 쓰기
+
+- **무결성 검사·안전 복구**: `check`는 컨테이너를 포함해 GPT/MBR과 6종 파일시스템을 기본 읽기 전용으로 검사한다. `--repair --dry-run`으로 안전한 복구 계획을 미리 보거나 `--repair --out-image NEW_FILE`로 원본을 `O_RDONLY`로 유지한 채 복구 사본을 만든다. 원본 쓰기 플래그는 `--agent`에서 거부된다(종료 22).
+- **포렌식 수집(E01·AFF4·스트리밍 압축)**: `image create`는 raw 출력에 `--compress none|zst|gzip`과 `--split BYTES`(별칭 `--segment-size`), E01(EWF v1)에 `--format e01`(선택 `--split`/`--segment-size`, 사건·증거·조사관 메타데이터, MD5·SHA-1·SHA-256), AFF4 v1.0 ZIP64에 `--format aff4`(`--compression stored|deflate|snappy|lz4`)를 지원한다. E01·AFF4는 모든 읽기 전용 명령에서 자동 인식된다.
+- **포렌식 선별 분석**: `scan`·`filter`·`dump`가 단일 순회 SHA-256/SHA-1/MD5, 섀넌 엔트로피, MIME 메타데이터를 계산하며 `--hashset`, `--exclude-hashset`, `--grep`, MACB·`atime` 필터, 이상 징후 플래그(`TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`)를 지원한다. `timeline --format bodyfile`은 Sleuth Kit 11필드 `mactime` 형식을 낸다. `dump --archive FILE`은 `.tar.zst`/`.tar.gz`/`.tar`를 직접 스트리밍한다.
+- **마운트 없는 쓰기(`fs put`, `fs mkdir`, `fs rm`)**: FAT16/32, exFAT, Ext2/3/4 raw 디스크·이미지만 지원한다(기본 `--dry-run`, `--agent`에서 `--out-image` 사본 모드 허용, 원본 쓰기 플래그는 종료 22로 거부).

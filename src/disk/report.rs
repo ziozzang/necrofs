@@ -89,6 +89,9 @@ pub(crate) fn regions(path: &Path, deep: bool, earlier: Option<&Path>) -> Result
     report["identity"] = json!(disk);
     if let Some(format) = reader.container_format() {
         report["container"] = json!(format);
+        if let Some(info) = reader.container_info() {
+            report["container_info"] = json!(info);
+        }
         if let Some(arr) = report["warnings"].as_array_mut() {
             for w in reader.container_warnings() {
                 arr.push(json!(w));

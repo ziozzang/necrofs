@@ -260,10 +260,23 @@ pub(crate) fn quick_scan(
     output: Output,
     (source, mut reader): (Source, BlockReader),
 ) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
     let progress = Progress::new(output.agent);
     let (mut rows, warnings, mac_kind) = quick_rows(&source, &mut reader, &progress)?;
     rows.retain(|c| catalog::selected(opts, c));
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
+    if opts.grep.is_some() {
+        let mac = OpenedMac::open(mac_kind, &mut reader, &progress)?;
+        crate::forensics::filter_by_grep(
+            opts,
+            &mut rows,
+            &mut MacFiles {
+                opened: &mac,
+                reader: &mut reader,
+            },
+        )?;
+    }
     rows.sort_by(|a, b| {
         b.event
             .size
@@ -522,6 +535,7 @@ pub(crate) fn targeted_scan(
     list: bool,
     (source, mut reader): (Source, BlockReader),
 ) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
     let progress = Progress::new(output.agent);
     let mac_kind = kind(&reader).ok_or_else(|| Error::Invalid("not a macOS volume".into()))?;
@@ -537,6 +551,15 @@ pub(crate) fn targeted_scan(
     warnings.extend(source.warnings());
     mark_read_errors(&reader, &mut rows, &mut warnings);
     rows.retain(|c| catalog::selected(opts, c));
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
+    crate::forensics::filter_by_grep(
+        opts,
+        &mut rows,
+        &mut MacFiles {
+            opened: &opened,
+            reader: &mut reader,
+        },
+    )?;
     recover::push_no_match(&rows, &mut warnings);
     let examined: &[&str] = match mac_kind {
         MacKind::Apfs => &["fs_tree", "snapshots", "checkpoints"],
@@ -566,7 +589,21 @@ pub(crate) fn scan(
     list: bool,
     opened: (Source, BlockReader),
 ) -> Result<()> {
-    let mut found = inventory(opts, list, &Progress::new(output.agent), opened)?;
+    let selectors = crate::forensics::validate_scan_options(opts)?;
+    let progress = Progress::new(output.agent);
+    let mut found = inventory(opts, list, &progress, opened)?;
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut found.view.rows);
+    if opts.grep.is_some() {
+        let mac = OpenedMac::open(found.kind, &mut found.reader, &progress)?;
+        crate::forensics::filter_by_grep(
+            opts,
+            &mut found.view.rows,
+            &mut MacFiles {
+                opened: &mac,
+                reader: &mut found.reader,
+            },
+        )?;
+    }
     let count = |status: &str| {
         found
             .view
@@ -656,6 +693,7 @@ pub(crate) fn export(
     destination: Destination,
 ) -> Result<Option<Exported>> {
     let wanted = |c: &Candidate| picked.is_none_or(|p| p.contains(&Pick::of(c)));
+    let selectors = crate::forensics::validate_scan_options(&opts.scan)?;
     if opts.scan.is_targeted() {
         let (source, mut reader) = opened;
         source.access()?;
@@ -671,6 +709,15 @@ pub(crate) fn export(
         warnings.extend(source.warnings());
         mark_read_errors(&reader, &mut rows, &mut warnings);
         rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
+        crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut rows);
+        crate::forensics::filter_by_grep(
+            &opts.scan,
+            &mut rows,
+            &mut MacFiles {
+                opened: &mac,
+                reader: &mut reader,
+            },
+        )?;
         recover::push_no_match(&rows, &mut warnings);
         let plan = destination.plan(opts, &mut rows.iter(), &warnings, 0)?;
         if opts.dry_run {
@@ -728,6 +775,22 @@ pub(crate) fn export(
         kind: mac_kind,
         ..
     } = found;
+    crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut view.rows);
+    let mac = if opts.scan.grep.is_some() || !opts.dry_run {
+        Some(OpenedMac::open(mac_kind, &mut reader, progress)?)
+    } else {
+        None
+    };
+    if let Some(ref opened_mac) = mac {
+        crate::forensics::filter_by_grep(
+            &opts.scan,
+            &mut view.rows,
+            &mut MacFiles {
+                opened: opened_mac,
+                reader: &mut reader,
+            },
+        )?;
+    }
     let catalog_bytes = if opts.dry_run && !catalog_existed {
         catalog::estimated_bytes(&empty_history(&view.warnings), &view.rows)?
     } else {
@@ -754,13 +817,13 @@ pub(crate) fn export(
             ));
         }
     }
-    if opts.target_kind != TargetKind::Directory {
+    if opts.target_kind != TargetKind::Directory && opts.archive.is_none() {
         eprintln!(
             "Writing {files} files to {} in a {size_bytes}-byte filesystem",
             destination.path.display()
         );
     }
-    let mac = OpenedMac::open(mac_kind, &mut reader, progress)?;
+    let mac = mac.expect("opened when not dry_run");
     let staged = recover::stage(
         opts,
         &destination,
@@ -794,6 +857,7 @@ pub(crate) fn inspect(
     let mac_kind = kind(&reader).ok_or_else(|| Error::Invalid("not a macOS volume".into()))?;
     let opened = OpenedMac::open(mac_kind, &mut reader, &progress)?;
     let mut warnings = opened.warnings().to_vec();
+    warnings.extend(reader.container_warnings().iter().cloned());
     warnings.extend(src.warnings());
     if src.discard == Some(true) {
         warnings.push("DISCARD_SUPPORTED".into());
@@ -832,6 +896,12 @@ pub(crate) fn inspect(
                 }
             }
         }
+    }
+    if let Some(fmt) = reader.container_format() {
+        report["container"] = json!(fmt);
+    }
+    if let Some(info) = reader.container_info() {
+        report["container_info"] = json!(info);
     }
     if opts.json || output.agent {
         return output.report(&report);
@@ -999,7 +1069,7 @@ pub(crate) fn journal(
 /// `timeline` on HFS+, HFSX or APFS (shows journal/checkpoint/snapshot candidates).
 pub(crate) fn timeline(
     output: Output,
-    csv: bool,
+    fmt: crate::cli::TimelineFormat,
     (src, mut reader): (Source, BlockReader),
 ) -> Result<()> {
     src.access()?;
@@ -1014,30 +1084,28 @@ pub(crate) fn timeline(
     for w in opened.warnings() {
         output.warning(w)?;
     }
-    if !csv || output.agent {
+    if output.agent || fmt == crate::cli::TimelineFormat::Json {
         let events: Vec<_> = rows.into_iter().map(|c| c.event).collect();
         return output.report(&events);
     }
     let mut out = io::stdout().lock();
-    writeln!(
-        out,
-        "commit_time,seq,inode,name,path,uid,size,status,name_status"
-    )?;
-    for c in rows {
-        let e = c.event;
-        writeln!(
-            out,
-            "{},{},{},\"{}\",\"{}\",{},{},{},{}",
-            e.commit_time.map(|n| n.to_string()).unwrap_or_default(),
-            e.deleted_seq.map(|n| n.to_string()).unwrap_or_default(),
-            e.ino.map(|n| n.to_string()).unwrap_or_default(),
-            e.name.replace('"', "\"\""),
-            e.path.replace('"', "\"\""),
-            e.uid.map(|n| n.to_string()).unwrap_or_default(),
-            e.size,
-            e.status,
-            e.evidence.name_status.as_str()
-        )?;
+    match fmt {
+        crate::cli::TimelineFormat::Csv => {
+            let events: Vec<_> = rows.into_iter().map(|c| c.event).collect();
+            crate::forensics::bodyfile::write_csv(&mut out, &events)?;
+        }
+        crate::cli::TimelineFormat::Bodyfile => {
+            let bf: Vec<_> = rows
+                .iter()
+                .map(|c| (c.event.clone(), c.content_md5.as_deref()))
+                .collect();
+            crate::forensics::bodyfile::write_bodyfile(&mut out, &bf)?;
+        }
+        crate::cli::TimelineFormat::Text => {
+            let events: Vec<_> = rows.into_iter().map(|c| c.event).collect();
+            crate::forensics::bodyfile::write_text(&mut out, &events)?;
+        }
+        crate::cli::TimelineFormat::Json => unreachable!(),
     }
     Ok(())
 }

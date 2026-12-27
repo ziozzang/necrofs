@@ -5,9 +5,8 @@ use super::{
     superblock::Superblock,
     volume::{Volume, invalid},
 };
-use crate::{error::Result, safety::reader::BlockReader};
+use crate::{error::Result, forensics, safety::reader::BlockReader};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io::Write;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -17,6 +16,14 @@ pub(crate) struct Candidate {
     pub free_block_ratio: f64,
     pub damaged_ranges: Vec<[u64; 2]>,
     pub content_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha1: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_md5: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entropy: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
 }
 pub(crate) struct Recovery<'a>(pub(super) Volume<'a>);
 impl<'a> Recovery<'a> {
@@ -106,15 +113,24 @@ impl<'a> Recovery<'a> {
             }
             out.write_all(&blob.payload)?;
             event.status = "UNVERIFIED".into();
-            return Ok(Candidate {
+            let mut hasher = forensics::hashes::MultiHasher::new();
+            hasher.update(&blob.payload);
+            let digests = hasher.finalize();
+            let mut candidate = Candidate {
                 event,
                 free_block_ratio: 1.0,
                 damaged_ranges: Vec::new(),
-                content_sha256: format!("{:x}", Sha256::digest(&blob.payload)),
-            });
+                content_sha256: digests.sha256.clone(),
+                content_sha1: None,
+                content_md5: None,
+                entropy: None,
+                mime: None,
+            };
+            forensics::enrich_candidate(&mut candidate, digests);
+            return Ok(candidate);
         }
         let is_live = event.is_live();
-        let mut hash = Sha256::new();
+        let mut hash = forensics::hashes::MultiHasher::new();
         let mut content = (!is_live
             && event.evidence.engine == Engine::Journal
             && !event.name_evidence.is_empty())
@@ -210,7 +226,8 @@ impl<'a> Recovery<'a> {
             "UNVERIFIED"
         }
         .into();
-        Ok(Candidate {
+        let digests = hash.finalize();
+        let mut candidate = Candidate {
             event,
             free_block_ratio: if mapped == 0 {
                 0.0
@@ -218,8 +235,14 @@ impl<'a> Recovery<'a> {
                 free as f64 / mapped as f64
             },
             damaged_ranges: damage,
-            content_sha256: format!("{:x}", hash.finalize()),
-        })
+            content_sha256: digests.sha256.clone(),
+            content_sha1: None,
+            content_md5: None,
+            entropy: None,
+            mime: None,
+        };
+        forensics::enrich_candidate(&mut candidate, digests);
+        Ok(candidate)
     }
 }
 

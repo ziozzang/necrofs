@@ -1,8 +1,7 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 185
 ---
-   File    Mark    View    Help                                   necrofs 0.6.0
+   File    Mark    View    Help                                   necrofs 0.7.0
  ╔═══════════════════════════════════ Help ═══════════════════════════════════╗
 ╔║ Steps                                                                      ║╗
 ║║   1. Choose a target: open a disk or image on the left, then an ext range  ║║

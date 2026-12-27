@@ -205,6 +205,18 @@ pub(super) struct Lost {
     others: HashSet<PathBuf>,
 }
 
+/// Staged mount-free local-file-to-disk copy awaiting mandatory typed confirmation.
+pub(super) struct PendingCopy {
+    pub source_path: PathBuf,
+    pub offset: u64,
+    pub len: u64,
+    pub local_file: PathBuf,
+    pub dest_path: String,
+    pub expected_name: String,
+    pub overwrite: bool,
+    pub plan: crate::fs_write::FsWritePlan,
+}
+
 /// Free-space answer for the destination now in the recovery dialog.
 #[derive(Default)]
 pub(super) struct Check {
@@ -229,6 +241,8 @@ pub(super) struct App {
     /// Go straight to the only usable range of a source named on the command line.
     direct: bool,
     pub probe: Option<Probe>,
+    pub writable_fs: Option<&'static str>,
+    pub pending_copy: Option<PendingCopy>,
     /// Kept on this thread to judge destinations while browsing. The export checks again.
     pub storage: Option<link::Storage>,
     pub found: Option<Findings>,
@@ -321,6 +335,8 @@ impl App {
             slot_cursor: Cursor::default(),
             direct: false,
             probe: None,
+            writable_fs: None,
+            pending_copy: None,
             storage: None,
             found: None,
             list: None,
@@ -720,6 +736,152 @@ impl App {
         self.disk = None;
         self.slot_cursor = Cursor::default();
         self.engine.open(path, false);
+    }
+
+    fn copy_to_disk_form(&mut self) {
+        let l = self.lang;
+        let Some(probe) = &self.probe else {
+            self.say("Choose a target first.");
+            return;
+        };
+        let Some(entry) = self.folder.entries.get(self.folder.cursor.at) else {
+            self.say("Select a local file on the right side first.");
+            return;
+        };
+        if entry.kind != Kind::File {
+            self.say("Select a local file on the right side first.");
+            return;
+        }
+        let Some(local_file) = self.folder.chosen(self.folder.cursor.at) else {
+            self.say("Select a local file on the right side first.");
+            return;
+        };
+        let file_name = entry.name.to_string_lossy().into_owned();
+        let dir = match (&self.found, &self.list) {
+            (Some(found), Some(list)) if !list.flat => found.folder_path(list.folder),
+            _ => "/".to_owned(),
+        };
+        let dest_path = format!("{}/{}", dir.trim_end_matches('/'), file_name);
+        let source_path = probe.target.path.clone();
+        let offset = probe.target.region.start;
+        let len = probe.target.region.len;
+
+        let (plan, overwrite) = match crate::fs_write::dry_run_put_file(
+            &source_path,
+            offset,
+            len,
+            &local_file,
+            &dest_path,
+            false,
+        ) {
+            Ok(p) => (p, false),
+            Err(e) if e.to_string().contains("already exists") => {
+                match crate::fs_write::dry_run_put_file(
+                    &source_path,
+                    offset,
+                    len,
+                    &local_file,
+                    &dest_path,
+                    true,
+                ) {
+                    Ok(p) => (p, true),
+                    Err(e2) => {
+                        self.trouble(l.t("Cannot copy file to disk"), &Trouble::from(e2));
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                self.trouble(l.t("Cannot copy file to disk"), &Trouble::from(e));
+                return;
+            }
+        };
+
+        let pending = PendingCopy {
+            source_path,
+            offset,
+            len,
+            local_file,
+            dest_path,
+            expected_name: file_name,
+            overwrite,
+            plan,
+        };
+        let form = self.build_copy_form(&pending, None);
+        self.pending_copy = Some(pending);
+        self.dialogs.push(Dialog::Form(form));
+    }
+
+    fn build_copy_form(&self, pending: &PendingCopy, error: Option<&str>) -> Form {
+        let l = self.lang;
+        let mut fields = Vec::new();
+        if let Some(msg) = error {
+            fields.push(Field::Strong(msg.to_owned()));
+            fields.push(Field::Gap);
+        }
+        fields.extend([
+            Field::Note(format!(
+                "{}: {}",
+                l.t("Source file"),
+                pending.local_file.display()
+            )),
+            Field::Note(format!("{}: {}", l.t("Target"), pending.dest_path)),
+            Field::Note(format!(
+                "{}: {}",
+                l.t("Filesystem"),
+                pending.plan.filesystem
+            )),
+            Field::Note(format!(
+                "{}: {} ({} B)",
+                l.t("Size"),
+                short(pending.plan.size_bytes),
+                grouped(pending.plan.size_bytes)
+            )),
+            Field::Note(format!(
+                "{}: {} {}(s)",
+                l.t("Allocated units"),
+                pending.plan.allocated_units,
+                pending.plan.unit_kind
+            )),
+        ]);
+        if pending.overwrite {
+            fields.push(Field::Strong(l.t("Overwrites existing file!").into()));
+        }
+        fields.extend([
+            Field::Gap,
+            Field::Note(
+                l.t("Disk-only write: the OS kernel is not notified.")
+                    .into(),
+            ),
+            Field::Note(format!(
+                "{} {}",
+                l.t("Type the exact filename below to confirm:"),
+                pending.expected_name
+            )),
+            Field::Text {
+                label: l.t("Confirm name").into(),
+                input: Input::default(),
+            },
+            Field::Gap,
+            Field::Buttons {
+                labels: vec![l.t("Write to disk").into(), l.t("Cancel").into()],
+                at: 1,
+            },
+        ]);
+        let mut form = Form::new(FormId::CopyToDisk, l.t("Copy local file to disk"), fields);
+        form.alert = pending.overwrite;
+        form
+    }
+
+    fn refresh_after_fs_write(&mut self) {
+        if let Some(probe) = &self.probe {
+            let (depth, only) = match &self.found {
+                Some(f) => (f.depth, f.only.clone()),
+                None => (Depth::Quick, Vec::new()),
+            };
+            self.engine
+                .scan(probe.target.clone(), self.catalog.clone(), depth, only);
+        }
     }
 
     fn open_part_editor(&mut self) {
@@ -1985,6 +2147,10 @@ impl App {
                     'w' => Action::Warnings,
                     'r' => Action::Refresh,
                     'p' if self.place == Place::Pick => Action::PartEditor,
+                    'P' if self.place == Place::Files => {
+                        self.copy_to_disk_form();
+                        return;
+                    }
                     _ => return,
                 };
                 self.act(action);
@@ -2223,6 +2389,46 @@ impl App {
                     self.dialogs.push(Dialog::Form(form));
                 }
             },
+            (FormId::CopyToDisk, 0) => {
+                let Some(pending) = self.pending_copy.take() else {
+                    return;
+                };
+                if form.input(0).trim() != pending.expected_name {
+                    let retry = self.build_copy_form(
+                        &pending,
+                        Some(
+                            self.lang
+                                .t("Typed filename does not match. Nothing was written."),
+                        ),
+                    );
+                    self.pending_copy = Some(pending);
+                    self.dialogs.push(Dialog::Form(retry));
+                    return;
+                }
+                match crate::fs_write::put_file_direct(
+                    &pending.source_path,
+                    pending.offset,
+                    pending.len,
+                    &pending.local_file,
+                    &pending.dest_path,
+                    pending.overwrite,
+                ) {
+                    Ok(res) => {
+                        self.message = Some(format!(
+                            "{} ({})",
+                            self.lang.t("Copied to disk."),
+                            res.target_path
+                        ));
+                        self.refresh_after_fs_write();
+                    }
+                    Err(e) => {
+                        self.trouble(self.lang.t("Copy to disk failed"), &Trouble::from(e));
+                    }
+                }
+            }
+            (FormId::CopyToDisk, _) => {
+                self.pending_copy = None;
+            }
             _ => {}
         }
     }
@@ -2378,6 +2584,8 @@ impl App {
                     }
                     let t = &probe.target;
                     self.storage = link::Storage::of(&t.path, t.range()).ok();
+                    self.writable_fs =
+                        crate::fs_write::probe_writable_fs(&t.path, t.region.start, t.region.len);
                     self.probe = Some(probe);
                     match self.rejoining.take() {
                         Some(Some(depth)) => self.start_scan(depth),

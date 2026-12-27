@@ -59,7 +59,7 @@ impl Geometry {
 }
 
 /// What one boot sector says, before anything else on the volume was read.
-pub(super) struct Boot {
+pub(crate) struct Boot {
     pub kind: Kind,
     pub label: Option<String>,
     pub geometry: Geometry,
@@ -86,7 +86,7 @@ fn label(raw: Option<&[u8]>) -> Option<String> {
 }
 
 /// Parse one sector as a FAT or exFAT boot sector. Pure: reads nothing else.
-pub(super) fn recognize(b: &[u8]) -> Option<Boot> {
+pub(crate) fn recognize(b: &[u8]) -> Option<Boot> {
     if byte(b, SIGNATURE)? != 0x55 || byte(b, SIGNATURE + 1)? != 0xaa {
         return None;
     }
@@ -276,7 +276,7 @@ fn exfat(b: &[u8]) -> Option<Boot> {
 
 /// exFAT boot checksum (section 3.4) over sectors 0..=10, skipping VolumeFlags and
 /// PercentInUse in sector 0.
-pub(super) fn exfat_checksum(region: &[u8], sector: usize) -> u32 {
+pub(crate) fn exfat_checksum(region: &[u8], sector: usize) -> u32 {
     let mut sum = 0u32;
     let end = sector.saturating_mul(EXFAT_CHECKSUMMED_SECTORS as usize);
     for (i, &b) in region.iter().take(end).enumerate() {

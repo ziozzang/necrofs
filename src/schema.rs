@@ -16,6 +16,7 @@ fn candidate() -> Value {
     object(
         json!({
             "ino":optional_number,"generation":optional_number,"uid":optional_number,"mtime":optional_number,
+            "atime":optional_number,"ctime":optional_number,"crtime":optional_number,
             "deleted_at":optional_number,"deleted_seq":optional_number,"commit_time":optional_number,
             "path":string,"name":string,"size":bytes,"kind":string,"trusted":{"type":"boolean"},
             "engine":{"enum":["live","journal","orphan","carve","auxiliary","directory","snapshot","checkpoint","mft"]},
@@ -28,7 +29,12 @@ fn candidate() -> Value {
                 "weight":{"type":"number","minimum":0,"maximum":1},"source":string}), &["name","tier","weight","source"])),
             "confidence":string,"flags":array(string.clone()),"name_evidence":array(string.clone()),
             "free_block_ratio":{"type":"number","minimum":0,"maximum":1},
-            "content_sha256":hash,"runs":array(object(json!({"logical":bytes,"physical":bytes,"length":bytes,
+            "content_sha256":hash,
+            "content_sha1":json!({"type":["string","null"],"pattern":"^[0-9a-f]{40}$"}),
+            "content_md5":json!({"type":["string","null"],"pattern":"^[0-9a-f]{32}$"}),
+            "entropy":json!({"type":["number","null"],"minimum":0,"maximum":8}),
+            "mime":json!({"type":["string","null"]}),
+            "runs":array(object(json!({"logical":bytes,"physical":bytes,"length":bytes,
                 "unwritten":{"type":"boolean"}}),&["logical","physical","length","unwritten"])),
             "damaged_ranges":array(json!({"type":"array","items":bytes,"minItems":2,"maxItems":2})),
             "size_known":{"type":"boolean"},"size_exact":{"type":"boolean"},"ok":{"type":"boolean"},"output":string
