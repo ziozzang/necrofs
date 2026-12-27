@@ -50,7 +50,7 @@ __all__ = [
     "version",
 ]
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 #: Version of the C contract these bindings were written for.
 ABI_VERSION = 1
@@ -192,7 +192,7 @@ def _path(value: Optional[PathLike]) -> Optional[str]:
 
 
 def version() -> str:
-    """Version of the loaded necrofs library, for example ``"0.8.0"``."""
+    """Version of the loaded necrofs library, for example ``"0.9.0"``."""
     return _load().necrofs_version().decode("utf-8")
 
 

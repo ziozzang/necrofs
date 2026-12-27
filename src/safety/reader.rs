@@ -221,7 +221,9 @@ impl BlockReader {
     /// Non-fatal warnings recorded when parsing a virtual disk container or volume layer header.
     pub fn container_warnings(&self) -> &[String] {
         match &self.backing {
-            ReaderBacking::Raw { container, .. } => container.as_ref().map_or(&[], |c| c.warnings()),
+            ReaderBacking::Raw { container, .. } => {
+                container.as_ref().map_or(&[], |c| c.warnings())
+            }
             ReaderBacking::Volume(v) => {
                 if !v.warnings().is_empty() {
                     v.warnings()

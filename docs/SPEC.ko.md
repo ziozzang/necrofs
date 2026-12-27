@@ -500,3 +500,37 @@ NTFS 볼륨은 Ext·FAT/exFAT·HFS+/APFS 옆의 `src/fs_ntfs`가 읽으며 같�
 - `image create --used-only`는 정상 Ext2/3/4·FAT12/16/32·exFAT·NTFS·HFS+/HFSX 볼륨의 미할당 빈 공간을 건너뛰며 신뢰 가능한 비트맵이 없으면 `BITMAP_UNAVAILABLE_FULL_COPY`와 함께 전체 복사한다.
 - `necrofs clone`(`src/clone.rs`)은 디스크·파티션·raw·컨테이너 원본을 마운트되지 않은 raw 대상으로 직접 복제하며 `--smart`, 예비 GPT 재배치, `--auto-expand`, 스테이징 기반 안전 `--auto-shrink`(원본 미수정), `--new-uuids`, 기본 재읽기 검증(`--no-verify`로 생략)을 지원한다.
 - 기본 `--dry-run`, 원본 쓰기는 `--allow-write` + `--i-understand-this-erases <정확한_대상>` 필수, 마운트·시스템·원본 중첩·공간 부족·컨테이너 대상 거부, `--agent` 무조건 거부(`HUMAN_REQUIRED`, 종료 22), 커널 미통지 디스크 전용 기록을 강제한다.
+
+### 6.30 두 이미지 포렌식 비교·랜섬웨어 탐지 (`necrofs diff`, `necrofs::diff`)
+
+- 8개 파일시스템 계열의 두 디스크·파티션·지원 컨테이너를 읽기 전용으로 비교한다(`--agent` 허용).
+- `created`, `deleted`, `modified`, `renamed`(비어 있지 않은 동일 SHA-256 1:1 매칭), `ransomware_suspect`(엔트로피 `>= 1.5` 상승해 `>= 7.8` 도달 또는 접두사 일치 고엔트로피 교체)를 보고하며 `--blocks`(`--block-size`, 기본 4096)로 병합된 변경 바이트 구간(`changed_ranges`)을 낸다.
+
+### 6.31 순수 Rust 암호화 해제·볼륨 관리자 (`src/disk/volmgr/`)
+
+- `UnlockOptions`와 `--member`로 읽기 전용 LUKS1/2(PBKDF2·Argon2i/Argon2id·AF 분할·AES-XTS-plain64), BitLocker(48자리 복구 암호·AES-128/256-XTS), LVM2(linear/striped), mdadm v1.2(RAID0, 저하 모드 포함 RAID1, 1개 누락 XOR 복원 RAID5)를 지원한다.
+- 비밀값은 출력하지 않으며 키 누락/오입력, 구형 AES-CBC/Elephant, 복구 보호기 없는 TPM 전용 볼륨은 `UNLOCK_FAILED`(종료 20)로 정직하게 거부한다. 원본 쓰기 명령은 해제/스택 볼륨을 `READONLY_CONTAINER`로 거부한다.
+
+### 6.32 원격 HTTP 범위 읽기·표준 출력 스트리밍 이미징·OS 아티팩트
+
+- `src/disk/remote.rs`: 선택 `ureq`(`feature = "update"`)를 재사용하는 읽기 전용 HTTP/HTTPS 바이트 범위 `BlockReader`(`HEAD` 탐색 및 1바이트 `Range` 폴백, 최대 16 MiB RAM 64 KiB LRU 캐시, 최대 1 MiB 병합 요청). 변경 명령은 원격 URL을 `REMOTE_SOURCE_READONLY`(종료 22)로 거부한다.
+- `image create --out - [--compress none|zst|gzip] [--meta PATH] [--used-only]`는 임시 파일 없이 표준 출력으로 이미지 바이트를 직접 스트리밍한다(표준 출력이 이미지이므로 `--json`/`--agent` 거부).
+- `src/artifacts/`(`necrofs artifacts`, `necrofs::artifacts`): SQLite 삭제 행(`FREELIST`/`UNALLOCATED_CELL`/`WAL_FRAME`), Windows `.lnk`, Prefetch `.pf`(SCCA/MAM), `.evtx`, 레지스트리 `regf` 하이브, NTFS `Zone.Identifier` ADS, macOS `com.apple.quarantine` 확장 속성을 읽기 전용으로 추출한다.
+
+### 6.33 마운트 없는 NTFS·HFS+/HFSX 쓰기 (`src/fs_write/{ntfs,hfs}.rs`)
+
+- 기존 드라이런/`--out-image`/이중 플래그 안전 관문 아래 NTFS(`/usr/bin/ntfsfix -n` 종료 0 검증)와 HFS+/HFSX raw 디스크·이미지에 `fs put`, `fs mkdir`, `fs rm`, TUI `P`를 확장한다.
+- APFS·FAT12는 `FS_WRITE_UNSUPPORTED`, 더러운 볼륨은 `DIRTY_FILESYSTEM`, BitLocker는 `BITLOCKER_ENCRYPTED`로 거부한다.
+
+### 6.34 TUI 기능 확장 (`src/tui/tools.rs`)
+
+- `h`(S.M.A.R.T. 상태), `k`/`R`(검사·안전 복구 대화상자), `g`(이미징·복제 마법사), `i`(엔트로피·MIME·플래그·SHA-1/MD5 포렌식 열), `F4` 이상 플래그·MACB 필터와 새 한국어 번역 135건을 추가한다.
+
+### 6.35 C ABI 라이브러리·Python 바인딩 (`ffi/`, `python/`)
+
+- 워크스페이스 멤버 `ffi/`(`necrofs-ffi`)가 `necrofs`(`default-features = false`) 위 읽기 전용 JSON 입출력 C 함수(`cdylib`/`staticlib`/`rlib`)를 `catch_unwind`, 스레드별 `necrofs_last_error()`, 알 수 없는 키 거부, 수기 작성 `ffi/include/necrofs.h`와 함께 제공한다.
+- `python/necrofs/`는 표준 `ctypes`로 공유 라이브러리를 감싼다(`extract` 기본값 `verify=True`).
+
+### 6.36 파서 퍼징 견고화 (`src/fuzzing.rs`, `tests/fuzz_all.rs`)
+
+- 외부 크레이트 없는 결정적 변형 퍼징 하니스로 43개 대상(파일시스템·파티션 표·컨테이너·디코더)과 회귀 시험 7건을 추가해 AFF4 Turtle UTF-8 이스케이프 패닉, HFS+/FAT 과대 사전 할당, LZFSE `n_matches` 정지, 비현실적 파일 크기 정지/오버플로(`IMPLAUSIBLE_FILE_SIZE`)를 수정한다.

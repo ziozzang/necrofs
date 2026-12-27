@@ -353,17 +353,23 @@ fn check_source_gates(common: &CommonFsArgs, mode: Mode) -> Result<(Source, u64,
     crate::part::refuse_readonly_container(&common.source)?;
     let (src, reader) = match common.region.open(&common.source) {
         Ok(pair) => pair,
-        Err(Error::Region(msg)) if msg.contains("holds encrypted content") => {
+        Err(e @ (Error::Region(_) | Error::Unlock(_))) => {
             if is_bitlocker_selection(&common.source, &common.region) {
                 return Err(Error::Output(
                     "BITLOCKER_ENCRYPTED: volume is BitLocker-encrypted (-FVE-FS-); mount-free writes are refused"
                         .into(),
                 ));
             }
-            return Err(Error::Region(msg));
+            return Err(e);
         }
         Err(e) => return Err(e),
     };
+    if reader.volume_format() == Some("bitlocker") {
+        return Err(Error::Output(
+            "BITLOCKER_ENCRYPTED: volume is BitLocker-encrypted (-FVE-FS-); mount-free writes are refused"
+                .into(),
+        ));
+    }
     if mode == Mode::InPlace && reader.volume_format().is_some() {
         return Err(Error::Output(
             "READONLY_CONTAINER: cannot modify an encrypted, LVM2, or mdadm RAID volume in place"

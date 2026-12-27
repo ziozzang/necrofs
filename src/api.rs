@@ -1562,19 +1562,27 @@ pub mod diff {
 
         let before_col = collect_candidates(
             before_path,
-            opts.partition,
-            opts.offset,
-            opts.length,
-            &[],
-            true,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &[],
+                quick: true,
+                catalog: None,
+                filters: &[],
+            },
         )?;
         let after_col = collect_candidates(
             after_path,
-            opts.partition,
-            opts.offset,
-            opts.length,
-            &[],
-            true,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &[],
+                quick: true,
+                catalog: None,
+                filters: &[],
+            },
         )?;
 
         let before_live: Vec<crate::diff::LiveSnapshot> = before_col

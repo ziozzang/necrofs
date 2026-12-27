@@ -477,6 +477,7 @@ fn check_args(target: &Target, repair: bool) -> CheckArgs {
             partition: None,
             offset: Some(offset),
             length: Some(length),
+            unlock: Default::default(),
         },
         None => Selection::default(),
     };
@@ -533,6 +534,7 @@ impl ImageOrder {
                 partition: None,
                 offset: Some(offset),
                 length: Some(length),
+                unlock: Default::default(),
             },
             None => Selection::default(),
         };
@@ -547,6 +549,7 @@ impl ImageOrder {
             region,
             format,
             out: self.out.clone(),
+            meta: None,
             map: None,
             resume: false,
             compress,

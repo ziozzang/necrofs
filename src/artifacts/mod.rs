@@ -191,6 +191,7 @@ pub fn extract_artifacts(
         partition: opts.partition,
         offset: opts.offset,
         length: opts.length,
+        unlock: Default::default(),
     };
     let (source, mut reader) = region.open(path.as_ref())?;
     source.access()?;

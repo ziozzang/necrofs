@@ -1472,7 +1472,7 @@ fn create_streaming(
             sidecar.bad_ranges.len()
         ),
     ];
-    Ok(Some(Created { report, lines }))
+    Ok(Created { report, lines })
 }
 
 #[allow(clippy::too_many_arguments)]

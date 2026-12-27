@@ -246,7 +246,7 @@ fn read_secret_text_file(path: &Path, label: &str) -> Result<crypto::SecretBytes
 /// Open an additional member path strictly read-only via [`Source`] + [`BlockReader`].
 pub(crate) fn open_member_reader(path: &Path) -> Result<(Source, BlockReader)> {
     let source = Source::resolve(path)?;
-    let reader = BlockReader::open(&source.path, &source.metadata)?;
+    let reader = BlockReader::open(&source.path, source.local_metadata()?)?;
     Ok((source, reader))
 }
 

@@ -1,6 +1,6 @@
 # necrofs
 
-단일 정적 실행 파일이자 임베딩 가능한 Rust 라이브러리 크레이트로 교차 OS 디스크 복구, 포렌식 분석, S.M.A.R.T. 상태 점검, 스마트 이미징·복제, 무결성 검사, 파티션 관리를 수행하는 도구다. 물리 디스크, 원시 `.img`, 가상 디스크 컨테이너(`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), 포렌식 이미지(`.E01`, `.aff4`)를 마운트 없이 **기본 읽기 전용**으로 직접 읽으므로 Linux, macOS, Windows 어디서나 운영체제가 파일시스템을 몰라도 쓸 수 있다. [English](README.md)
+단일 정적 실행 파일, 임베딩 가능한 Rust 라이브러리 크레이트, **그리고** C·Python 바인딩으로 교차 OS 디스크 복구, 포렌식 분석, S.M.A.R.T. 상태 점검, 스마트 이미징·복제, 두 이미지 비교, OS 아티팩트 추출, 사용자 키 기반 암호화 볼륨 잠금 해제, 무결성 검사, 파티션 관리를 수행하는 도구다. 물리 디스크, 원시 `.img`, 가상 디스크 컨테이너(`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), 포렌식 이미지(`.E01`, `.aff4`), 원격 HTTP/HTTPS 바이트 범위 URL을 마운트 없이 **기본 읽기 전용**으로 직접 읽으므로 Linux, macOS, Windows 어디서나 운영체제가 파일시스템을 몰라도 쓸 수 있다. [English](README.md)
 
 ![왼쪽은 지워진 파일, 오른쪽은 복구할 폴더](docs/images/files.ko.png)
 
@@ -26,8 +26,8 @@
 | **F2FS** | 지원(이중 체크포인트·NAT/SIT·고아) | 지원 | 지원 | 지원 | 거부(`F2FS_REPAIR_UNSUPPORTED`) | — | — | — |
 | **FAT12 / FAT16 / FAT32** | 지원(`RECORDED_RUN` / `HEURISTIC`) | 지원 | 지원 | 지원 | 선택적 안전 복구 | FAT16/32(확장·축소) | FAT16/32 | 지원 |
 | **exFAT** | 지원(`RECORDED_RUN` / `HEURISTIC`) | 지원 | 지원 | 지원 | 선택적 안전 복구 | 지원(확장·축소) | 지원 | 지원 |
-| **NTFS** | 지원(`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`) | 지원 | 지원 | 지원 | 선택적 안전 복구 | 지원(확장·축소) | 거부(`FS_WRITE_UNSUPPORTED`) | 지원(`$UsnJrnl` 포함) |
-| **HFS+ / HFSX** | 지원(저널 `VERIFIED`) | 지원 | 지원 | 지원 | 선택적 안전 복구 | 지원(확장·축소) | 거부(`FS_WRITE_UNSUPPORTED`) | 지원(저널 포함) |
+| **NTFS** | 지원(`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`) | 지원 | 지원 | 지원 | 선택적 안전 복구 | 지원(확장·축소) | 지원 | 지원(`$UsnJrnl` 포함) |
+| **HFS+ / HFSX** | 지원(저널 `VERIFIED`) | 지원 | 지원 | 지원 | 선택적 안전 복구 | 지원(확장·축소) | 지원 | 지원(저널 포함) |
 | **APFS (비암호화)** | 지원(`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`) | 지원 | 지원 | 지원 | 거부(`APFS_REPAIR_UNSUPPORTED`) | 거부(`APFS_RESIZE_UNSUPPORTED`) | 거부(`FS_WRITE_UNSUPPORTED`) | 거부(`APFS_COW_UNSUPPORTED`) |
 
 ### 디스크·포렌식 이미지 컨테이너
@@ -78,9 +78,9 @@ sudo ./necrofs                       # 두 칸 화면 열기(디스크 선택)
 ./necrofs tui --source disk.img      # 디스크 이미지·포렌식 컨테이너 바로 열기
 ```
 
-1. **대상 고르기**(왼쪽 디스크·이미지, 오른쪽 파티션·파일시스템 구간). **`p`** 키로 파티션 편집기(**`s`** 크기 변경)를 연다.
+1. **대상 고르기**(왼쪽 디스크·이미지, 오른쪽 파티션·파일시스템 구간). **`p`** 키로 파티션 편집기(**`s`** 크기 변경), **`h`** S.M.A.R.T. 상태 점검, **`k`**/`R` 무결성 검사·안전 복구, **`g`** 이미징·복제 마법사를 연다.
 2. **검사**(`F2`): 빠른 검사(저널만), 전체 검사(저널+고아 지도+빈 공간), 지정 파일 빠르게 찾기(`--only`).
-3. **살펴보기·복사**: `F3` 글/16진수 미리보기, `F4` 구분(`생존`/`삭제`/`이전`)·상태 거르기, `F6` 삭제 시간 순서와 근거, 스페이스 표시, **`P`** 호스트 파일을 FAT16/32·exFAT·Ext2/3/4로 복사(쓰기 확인 가드).
+3. **살펴보기·복사**: `F3` 글/16진수 미리보기, **`i`** 포렌식 열(엔트로피·MIME·플래그·SHA-1/MD5), `F4` 구분(`생존`/`삭제`/`이전`)·상태·이상 플래그·MACB 날짜 거르기, `F6` 삭제 시간 순서와 근거, 스페이스 표시, **`P`** 호스트 파일을 FAT16/32·exFAT·Ext2/3/4·NTFS·HFS+/HFSX로 복사(쓰기 확인 가드).
 4. **복구**(`F5`): 표시한 파일을 다른 디스크에 저장(`files/`, `files_partial/`, `manifest.json`).
 
 `F1`에 모든 키가 나온다(모든 F키에 글자 키·`Esc`+숫자 대체 키 제공). 시스템 언어를 따르며 `--lang ko`/`--lang en`으로 지정할 수 있다. 보고서와 복구 파일은 언어와 무관하게 동일하다.
@@ -201,6 +201,30 @@ necrofs image write --source /다른디스크/case01.E01 --target /dev/sdc --dry
 # 스마트 직접 디스크·파티션 복제(자동 확장, 안전한 스테이징 자동 축소, GPT GUID 재생성)
 necrofs clone --source old.img --target new.img --smart --auto-expand --new-uuids --dry-run
 necrofs clone --source big.img --target small.img --smart --auto-shrink --dry-run
+
+# raw·압축 디스크 이미지를 표준 출력으로 바로 스트리밍(로컬 임시 공간 불필요, --meta로 JSON 저장)
+necrofs image create --source /dev/sdb --out - --compress zst --meta /다른디스크/backup.json > backup.img.zst
+```
+
+### 두 이미지 비교, OS 아티팩트, 암호화 해제·볼륨 관리자, 원격 HTTP 범위 읽기
+
+아래 작업은 모두 철저히 읽기 전용(0바이트 기록, `--agent` 허용)이다:
+
+```sh
+# 8개 파일시스템 계열 두 이미지 비교(랜섬웨어 의심 항목·선택 --blocks)
+necrofs diff --before before.img --after after.img --blocks --block-size 4096 --json
+
+# OS 아티팩트 추출(SQLite 삭제 행, .lnk, .pf, .evtx, 레지스트리 하이브, Zone.Identifier, quarantine)
+necrofs artifacts --source disk.img --partition 1 --kind all --json
+
+# 사용자가 직접 제공한 키로 암호화·복합 볼륨 읽기(LUKS1/2, BitLocker, LVM2, mdadm RAID0/1/5)
+necrofs scan --source luks.img --passphrase-file key.txt
+necrofs scan --source bitlocker.img --recovery-key-file recovery48.txt
+necrofs scan --source raid0.img --member raid1.img
+
+# 원격 HTTP/HTTPS 바이트 범위 이미지 직접 검사·추출(컨테이너 자동 인식)
+necrofs devices --source http://127.0.0.1:8080/disk.img
+necrofs artifacts --source http://127.0.0.1:8080/disk.img --partition 1 --kind sqlite --json
 ```
 
 ## Rust 라이브러리 크레이트로 사용하기
@@ -209,7 +233,7 @@ necrofs clone --source big.img --target small.img --smart --auto-shrink --dry-ru
 
 ```toml
 [dependencies]
-necrofs = { version = "0.8.0", default-features = false }
+necrofs = { version = "0.9.0", default-features = false }
 ```
 
 ```rust
@@ -227,7 +251,7 @@ assert_eq!(detect_mime(b"%PDF-1.7"), Some("application/pdf"));
 // 오프라인 S.M.A.R.T. 해석: decode_nvme_smart(&log_page_512, Some(&identify_4096))?;
 ```
 
-피처 플래그: `cli`(`dep:clap`), `tui`(`cli`, `dep:crossterm`, `dep:unicode-width`), `update`(`dep:ureq`); `default = ["cli", "tui", "update"]`. 공개 파사드 모듈: `disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, 그리고 `BlockReader`, `Error`, `Result`.
+피처 플래그: `cli`(`dep:clap`), `tui`(`cli`, `dep:crossterm`, `dep:unicode-width`), `update`(`dep:ureq`); `default = ["cli", "tui", "update"]`. 공개 파사드 모듈: `disk`, `scan`(`catalog`, `filters`), `extract`(`filters`, `verify`), `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, `diff`, `artifacts`, 그리고 `BlockReader`, `Error`, `Result`.
 
 ## C·Python에서 사용하기 (`ffi/`, `python/`)
 
@@ -280,7 +304,7 @@ necrofs part restore-backup --source copy.img --backup table.nfpart --dry-run
 모든 일반 조회·복구 명령은 끝까지 `O_RDONLY`다. 디스크 바이트를 바꿀 수 있는 명령은 모두 명시적 안전 관문을 거친다:
 
 ```sh
-# 마운트 없는 파일 복사·폴더 생성·삭제(FAT16/32, exFAT, Ext2/3/4)
+# 마운트 없는 파일 복사·폴더 생성·삭제(FAT16/32, exFAT, Ext2/3/4, NTFS, HFS+/HFSX)
 necrofs fs put --source disk.img --file report.txt --dest /report.txt --dry-run
 necrofs fs mkdir --source disk.img --path /notes --out-image updated.img
 necrofs fs rm --source disk.img --path /old.txt --dry-run
@@ -296,21 +320,22 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | 명령 | 기본 동작 | 사본 모드(`--source` `O_RDONLY`) | 원본 직접 쓰기 확인 | `--agent` 원본 쓰기 | 마운트·시스템 디스크 | 컨테이너 |
 |---|---|---|---|---|---|---|
 | `smart` / `devices --smart` | 읽기 전용(0 B) | — | — | 허용(읽기 전용) | 읽기 전용 질의 | `NOT_A_PHYSICAL_DISK` 보고 |
-| `check`(`--repair` 없음) | 읽기 전용(0 B) | — | — | 허용(읽기 전용) | RO 마운트 경고 | 허용(읽기 전용) |
-| `check --repair` | `--dry-run`(0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <정확한_원본>` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(`READONLY_CONTAINER`, 종료 20) |
-| `fs put/mkdir/rm` | `--dry-run`(0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <정확한_원본>` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(`READONLY_CONTAINER`, 종료 20) |
-| `part`(변경)·`resize` | `--dry-run`(0 B) | `--out-image NEW_FILE`(`resize`) | `--allow-write` + `--i-understand-this-erases <정확한_원본>` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(`READONLY_CONTAINER`, 종료 20) |
-| `wipe` | `--dry-run`(0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(raw 전용) |
+| `diff` / `artifacts` | 읽기 전용(0 B) | — | — | 허용(읽기 전용) | RO 마운트 안전 | 허용(읽기 전용, 원격 HTTP 포함) |
+| `check`(`--repair` 없음) | 읽기 전용(0 B) | — | — | 허용(읽기 전용) | RO 마운트 경고 | 허용(읽기 전용, 원격 HTTP 포함) |
+| `check --repair` | `--dry-run`(0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <정확한_원본>` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
+| `fs put/mkdir/rm` | `--dry-run`(0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <정확한_원본>` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
+| `part`(변경)·`resize` | `--dry-run`(0 B) | `--out-image NEW_FILE`(`resize`) | `--allow-write` + `--i-understand-this-erases <정확한_원본>` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
+| `wipe` | `--dry-run`(0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases` | 거부(종료 22, `HUMAN_REQUIRED`) | 거부(종료 22) | 거부(raw 전용, 원격 종료 22) |
 | `image write` | `--dry-run`(0 B) | — | `--allow-write` + `--i-understand-this-erases` | 거부(종료 22, `HUMAN_REQUIRED`) | 대상 거부(종료 22) | 원본으로 실시간 해제 |
-| `clone` | `--dry-run`(0 B) | — | `--allow-write` + `--i-understand-this-erases <정확한_대상>` | 거부(종료 22, `HUMAN_REQUIRED`) | 대상 거부(종료 22) | 원본 해제 지원, 대상 거부(`READONLY_CONTAINER`) |
+| `clone` | `--dry-run`(0 B) | — | `--allow-write` + `--i-understand-this-erases <정확한_대상>` | 거부(종료 22, `HUMAN_REQUIRED`) | 대상 거부(종료 22) | 원본 해제 지원, 대상 거부(`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
 
 ## 정직한 한계
 
 - 제자리에서 덮어쓴 자료나 SSD TRIM으로 지워진 자료는 되살릴 수 없다. SSD·NVMe·USB 플래시에서 논리 블록을 0으로 채우는 `wipe`는 FTL 웨어 레벨링 때문에 물리 셀 완전 소거를 보장하지 않는다(`SSD_WEAR_LEVELING_CAVEAT`).
-- 잠긴 BitLocker, EFS, FileVault, 애플 실리콘 하드웨어 암호화 APFS 볼륨은 풀 수 없다.
-- LVM, 소프트웨어 RAID 구성원 및 Ext2/3/4·XFS·Btrfs·F2FS·FAT12/16/32·exFAT·NTFS·HFS+/HFSX·비암호화 APFS 이외의 파일시스템은 읽지 못한다.
+- 사용자가 암호문구·원시 마스터 키·48자리 BitLocker 복구 암호를 제공하지 않으면 암호화 볼륨을 풀 수 없다(`UNLOCK_FAILED`, 종료 20). 구형 BitLocker AES-CBC/Elephant, 복구 보호기 없는 TPM 전용 볼륨, EFS, FileVault, 애플 실리콘 하드웨어 암호화 APFS는 지원하지 않는다.
+- LVM2 thin pool, RAID6/10, 그리고 Ext2/3/4·XFS·Btrfs·F2FS·FAT12/16/32·exFAT·NTFS·HFS+/HFSX·비암호화 APFS 이외의 파일시스템은 읽지 못한다. 원격 HTTP/HTTPS 원본은 철저히 읽기 전용(`REMOTE_SOURCE_READONLY`, 종료 22)이며 원격 URL 위 볼륨 관리자 잠금 해제는 아직 적용하지 않는다.
 - EWF v2(`.Ex01`, `EWF_V2_UNSUPPORTED`), 암호화 AFF4(`AFF4_ENCRYPTED`), 차분·backing file·암호화 VM 컨테이너, zstd QCOW2는 읽지 못한다.
-- APFS의 제자리 복구·크기 변경·마운트 없는 쓰기·선택 제로필은 지원하지 않는다. XFS·Btrfs·F2FS는 읽기 전용만 지원하며(`XFS_REPAIR_UNSUPPORTED`, `BTRFS_REPAIR_UNSUPPORTED`, `F2FS_REPAIR_UNSUPPORTED`), 마운트 없는 `fs` 쓰기는 FAT16/32·exFAT·Ext2/3/4만 지원한다(NTFS·HFS+/HFSX·APFS·FAT12는 `FS_WRITE_UNSUPPORTED`).
+- APFS의 제자리 복구·크기 변경·마운트 없는 쓰기·선택 제로필은 지원하지 않는다. XFS·Btrfs·F2FS는 읽기 전용만 지원하며(`XFS_REPAIR_UNSUPPORTED`, `BTRFS_REPAIR_UNSUPPORTED`, `F2FS_REPAIR_UNSUPPORTED`), 마운트 없는 `fs` 쓰기는 FAT16/32·exFAT·Ext2/3/4·NTFS·HFS+/HFSX를 지원한다(APFS·FAT12는 `FS_WRITE_UNSUPPORTED`, BitLocker는 `BITLOCKER_ENCRYPTED`).
 - 단일 장치 Btrfs는 RAID5/6/10 및 누락 장치를 재구성하지 못하며(`BTRFS_RAID_UNSUPPORTED`, `BTRFS_MISSING_DEVICE`), F2FS는 `fscrypt` 암호화 파일을 복호화하지 못하고(`F2FS_ENCRYPTED`), 패스스루를 막는 USB 브리지는 `SMART_UNSUPPORTED_BY_BRIDGE`를 보고한다.
 - 공개되지 않은 NTFS `$LogFile` redo/undo 전체 재실행은 시도하지 않으며, FAT/exFAT은 절대 `VERIFIED`가 아니고 삭제 시각이 없다.
 - 새 Ext 이미지·블록 장치 내보내기(`dump --target-kind image|block`)는 Linux `mke2fs`/`debugfs`가 필요하다(폴더·`--archive` 내보내기는 모든 OS에서 동작).
@@ -322,11 +347,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.ko.md](docs/SPEC.ko.md) · [English](docs/SPEC.md) | 전체 기능·스키마·컨테이너·안전 명세 |
 | [ONDISK.ko.md](docs/ONDISK.ko.md) · [English](docs/ONDISK.md) | 디스크 구조 근거표(Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, VM·E01/AFF4 컨테이너, GPT/MBR/`.nfpart`) |
-| [DECISIONS.ko.md](docs/DECISIONS.ko.md) · [English](docs/DECISIONS.md) | 순차 설계 결정 기록(`D1`~`D146`) |
+| [DECISIONS.ko.md](docs/DECISIONS.ko.md) · [English](docs/DECISIONS.md) | 순차 설계 결정 기록(`D1`~`D153`) |
 | [TESTING.ko.md](docs/TESTING.ko.md) · [English](docs/TESTING.md) | 시험 전략·고정 이미지·검증 모음 |
 | [PLATFORMS.ko.md](docs/PLATFORMS.ko.md) · [English](docs/PLATFORMS.md) | Linux·macOS·Windows 내부 구조와 장치 확인표 |
 | [PROGRESS.ko.md](docs/PROGRESS.ko.md) · [English](docs/PROGRESS.md) | 단계별 검증 근거와 시험 로그 |
-| [CHANGELOG.md](CHANGELOG.md) | 릴리스 이력(`0.2.0`~`0.8.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | 릴리스 이력(`0.2.0`~`0.9.0`) |
 | [docs/agent/](docs/agent/workflow.ko.md) · [English](docs/agent/workflow.md) | 내장 설명서(`necrofs agent-guide`): 작업 절차·안전·종료 코드·필터·엔진·출력·한계·문제 해결 |
 | [docs/design/necrofs-v0.2-review.ko.md](docs/design/necrofs-v0.2-review.ko.md) · [English](docs/design/necrofs-v0.2-review.md) | 초기 v0.2 설계 검토 원문(이력 보존) |
 | [AGENTS.ko.md](AGENTS.ko.md) · [English](AGENTS.md) | 저장소 기여 안내 |

@@ -255,6 +255,15 @@ All partition-editor tests run exclusively on synthetic raw `.img` files in temp
 - `cargo test --locked --test smart`: synthetic NVMe 2.0 and ATA/ACS-4 S.M.A.R.T. dumps via `--from-dump`, `CRITICAL_IMAGING_RECOMMENDED`, checksum warnings, and `NOT_A_PHYSICAL_DISK` for regular files (no `/dev` access).
 - `cargo test --locked --test smart_clone`: `image create --used-only` and `necrofs clone` (`--smart`, Backup GPT relocation, `--auto-expand`, staged `--auto-shrink`, `--new-uuids`, read-back verification, `EXT4_BG_BLOCK_UNINIT`, and double-flag / `--agent` exit 22 safety gates).
 
+## v0.9.0 additions (diff, unlock/volmgr, remote & artifacts, NTFS/HFS+ writes, TUI, FFI)
+
+- `cargo test --locked --test diff` (4 tests): two-image read-only diff across filesystems/containers (`created`, `deleted`, `modified`, `renamed`, `ransomware_suspect`, and `--blocks` merged ranges).
+- `cargo test --locked --test unlock_volmgr` (11 tests): FIPS/RFC crypto vectors (AES-128/256, AES-XTS, AES-CCM, HMAC/PBKDF2, BLAKE2b/Argon2id, AF split), LVM2 linear/striped, mdadm RAID0/1/5 (healthy & degraded), LUKS1/2, BitLocker 48-digit recovery password, and `UNLOCK_FAILED` secret redaction.
+- `cargo test --locked --test remote_and_artifacts` (3 tests): loopback HTTP/HTTPS byte-range `BlockReader` (LRU cache, transparent containers, `REMOTE_SOURCE_READONLY`), `image create --out -` streaming stdout, and `artifacts` (SQLite deleted rows, `.lnk`, `.pf`, `.evtx`, `regf`, `Zone.Identifier`, `com.apple.quarantine`).
+- `cargo test --locked --test fs_write_ntfs_hfs` (4 tests): mount-free `fs put/mkdir/rm` on NTFS (`/usr/bin/ntfsfix -n` exit 0) and HFS+/HFSX (including NFD split and `--out-image`), plus zero-byte refusals (`FS_WRITE_UNSUPPORTED`, `BITLOCKER_ENCRYPTED`).
+- `cargo test --locked --lib tui::` & `cargo test --locked --test tui` (7 integration tests): S.M.A.R.T. `h`, check/repair `k`/`R`, image/clone wizard `g`, forensic columns `i`, `F4` flags/MACB filters, and EN/KO snapshot/translation parity (`0.9.0`).
+- `cargo test --locked -p necrofs-ffi` (9 Rust harness tests: `abi.rs` 7, `c_smoke.rs` 1 linking C99 against `libnecrofs_ffi.a`, `python.rs` 1 running 12 Python tests in `python/tests/test_necrofs.py`).
+
 ## Robustness fuzzing (zero-crate mutation harness)
 
 `tests/fuzz_all.rs` (backed by `#[doc(hidden)] pub mod fuzzing` in `src/fuzzing.rs`) runs deterministic mutation fuzzing with zero extra crates across 43 targets:

@@ -1,19 +1,49 @@
 # Changes
 
-## Unreleased
+## 0.9.0
 
-Makes necrofs usable from C and Python, not only from Rust. A new workspace member `ffi/` (`necrofs-ffi`) exports a small read-only C interface that takes and returns JSON text, and `python/necrofs` wraps it with the standard `ctypes` module. Zero new external crates; the `necrofs` binary and release archives are unchanged.
+Adds read-only two-image forensic diff and ransomware-suspect detection (`necrofs diff`), pure-Rust user-key encrypted volume unlocking & volume managers (**LUKS1/2**, **BitLocker** 48-digit recovery password, **LVM2** linear/striped, **mdadm RAID0/1/5**), remote HTTP/HTTPS byte-range disk reading + streaming stdout imaging (`image create --out -`), OS forensic artifact extraction (`necrofs artifacts`), mount-free writes (`fs put/mkdir/rm` and TUI `P`) for **NTFS** and **HFS+/HFSX**, integrated TUI workflows (`h` S.M.A.R.T., `k`/`R` check/repair, `g` image/clone wizard, `i` forensic columns + `F4` flags/MACB filters, 135 Korean translations), read-only **C ABI & Python bindings** (`ffi/` `necrofs-ffi` + `python/necrofs/`), and a zero-crate parser fuzz harness with 7 crash/hang/OOM fixes. Zero new external crates added.
 
 ### New
 
-- **C ABI library (`ffi/`, `necrofs-ffi`)**: builds `libnecrofs_ffi.so` / `.dylib` / `necrofs_ffi.dll` (cdylib) and `libnecrofs_ffi.a` / `necrofs_ffi.lib` (staticlib). Functions: `necrofs_version`, `necrofs_abi_version`, `necrofs_probe`, `necrofs_scan`, `necrofs_extract`, `necrofs_check`, `necrofs_smart_decode`, `necrofs_hash_file`, `necrofs_last_error`, `necrofs_string_free`. Every entry point runs inside `catch_unwind` (a panic becomes the error code `PANIC`), keeps a per-thread last error as `{"code", "message"}`, and rejects unknown option keys. No write entry points. The hand-written header `ffi/include/necrofs.h` documents ownership.
-- **Python bindings (`python/necrofs`, `python/pyproject.toml`)**: `probe()`, `scan()`, `extract()`, `check()`, `smart_decode()`, `hash_file()` return dictionaries and raise `NecrofsError`; the shared library is found through `$NECROFS_LIB` or the package folder.
-- **Library options**: `scan::ScanOptions` gains `catalog` (keep the full scan's SQLite catalog) and `filters` (the `necrofs filter --filter` grammar); `extract::ExtractOptions` gains `filters` and `verify` (read every written file back and compare SHA-256); `extract::ExtractReport` gains `files` (per-file output path, size, SHA-256 and verification result) and `verify_failures`.
+- **Two-image forensic diff & ransomware detection (`necrofs diff`, `necrofs::diff`)**:
+  - Compares two raw disks, partitions, or supported containers strictly read-only across all 8 filesystem families (permitted in `--agent` mode).
+  - Classifies `created`, `deleted`, `modified`, `renamed` (1-to-1 exact non-empty SHA-256 pairing), and `ransomware_suspect` entries (entropy jump `>= 1.5` reaching `>= 7.8`, or matching-prefix high-entropy replacement such as `report.txt` → `report.txt.locked`).
+  - Optional `--blocks` (with `--block-size BYTES`, default 4096) reports merged half-open `changed_ranges`.
+- **Pure-Rust encrypted unlock & volume managers (`src/disk/volmgr/`, `UnlockOptions`)**:
+  - Read-only **LUKS1/LUKS2** (PBKDF2, Argon2i/Argon2id, AF split, AES-XTS-plain64), **BitLocker** (48-digit recovery password, AES-128/256-XTS with relocated volume header), **LVM2** (linear and striped text metadata), and **mdadm** (v1.2 RAID0, RAID1 including degraded, and RAID5 including 1-disk degraded XOR reconstruction).
+  - Secrets are never echoed; missing/wrong keys, legacy AES-CBC/Elephant BitLocker, and TPM-only volumes without recovery protectors fail honestly with `UNLOCK_FAILED` (exit 20). In-place writes refuse stacked/encrypted volumes (`READONLY_CONTAINER`).
+- **Remote HTTP/HTTPS byte-range reading & streaming stdout imaging (`src/disk/remote.rs`, `image create --out -`)**:
+  - Reads HTTP/HTTPS disk images and transparent containers strictly read-only via `HEAD` probe (1-byte `Range` fallback) and a bounded 64 KiB LRU page cache (max 16 MiB RAM, up to 1 MiB coalesced fetches) reusing optional `ureq` (`feature = "update"`).
+  - Mutating commands refuse remote URLs with `REMOTE_SOURCE_READONLY` (exit 22).
+  - `image create --out - [--compress none|zst|gzip] [--meta PATH] [--used-only]` streams raw (optionally compressed) disk bytes directly to stdout without local staging space (`--json`/`--agent` refused when stdout carries image bytes).
+- **OS forensic artifact extraction (`necrofs artifacts`, `necrofs::artifacts`)**:
+  - Strictly read-only (permitted in `--agent`) across all 8 filesystem families, containers, and remote HTTP-Range sources.
+  - Parses SQLite databases and sibling `-wal` files (recovering deleted rows with `FREELIST`, `UNALLOCATED_CELL`, and `WAL_FRAME` provenance), Windows `.lnk` shortcuts, Prefetch `.pf` (SCCA v17/23/26/30 & MAM header), Event Log `.evtx`, Registry hives (`regf`, Run/RunOnce, ComputerName, UserAssist), NTFS `Zone.Identifier` ADS, and macOS `com.apple.quarantine` xattrs.
+- **Mount-free NTFS & HFS+/HFSX writes (`necrofs fs`, TUI `P`)**:
+  - Adds `fs put`, `fs mkdir`, `fs rm`, and TUI `P` file copy for **NTFS** (verified with `/usr/bin/ntfsfix -n` exit 0) and **HFS+/HFSX** raw disks/images under the existing dry-run / `--out-image` / double-flag write gates.
+  - APFS and FAT12 remain refused with `FS_WRITE_UNSUPPORTED`; BitLocker volumes are refused with `BITLOCKER_ENCRYPTED`.
+- **Expanded TUI workflows (`src/tui/`)**:
+  - Adds `h` (S.M.A.R.T. health view), `k`/`R` (check and safe repair dialog), `g` (imaging/direct clone wizard), `i` (forensic columns: entropy, MIME, flags, SHA-1/MD5), and `F4` anomaly-flag + MACB date filters, with 135 new Korean translations.
+- **C ABI library (`ffi/`, `necrofs-ffi`) & Python bindings (`python/necrofs`)**:
+  - Workspace member `ffi/` builds `libnecrofs_ffi.so` / `.dylib` / `necrofs_ffi.dll` (`cdylib`) and `libnecrofs_ffi.a` / `necrofs_ffi.lib` (`staticlib`), exporting `necrofs_version`, `necrofs_abi_version`, `necrofs_probe`, `necrofs_scan`, `necrofs_extract`, `necrofs_check`, `necrofs_smart_decode`, `necrofs_hash_file`, `necrofs_last_error`, and `necrofs_string_free`.
+  - Every entry point wraps execution in `catch_unwind` (`PANIC` error code), keeps per-thread JSON errors, and rejects unknown option keys. Hand-written header `ffi/include/necrofs.h`; stdlib-`ctypes` wrapper in `python/necrofs/` with `extract` defaulting to `verify=True`.
+  - Library options: `scan::ScanOptions` gains `catalog` and `filters`; `extract::ExtractOptions` gains `filters` and `verify`; `extract::ExtractReport` gains `files` and `verify_failures`; `Selection` gains `unlock`.
+- **Parser fuzz hardening (`src/fuzzing.rs`, `tests/fuzz_all.rs`)**:
+  - Adds a zero-crate deterministic mutation-fuzz harness with 43 targets (filesystems, partition tables, containers, decoders) and 7 regression tests.
+  - Fixes AFF4 Turtle UTF-8 escape char-boundary panic, HFS+ B-tree `ForkReader::read_at` oversized pre-allocation, FAT/exFAT `Table::read` allocating before media bounds check, LZFSE `bvx1`/`bvx2` `n_matches` hang, and implausible file-size hangs/overflows in XFS, NTFS (`to_ext_runs`/`slice_by_unit`), F2FS, Btrfs, and APFS `fs_tree` (`IMPLAUSIBLE_FILE_SIZE`).
 
 ### Changed
 
 - Library calls (`scan_image`, `scan_targeted`, `extract_files`) no longer print progress lines to stderr.
-- CI (`portable.yml`) lints the whole workspace and runs `cargo test -p necrofs-ffi` (Rust ABI tests, a C program linked with the system `cc`, and the Python tests) on Linux.
+- CI (`portable.yml`) lints the whole workspace and runs `cargo test -p necrofs-ffi` (Rust ABI tests, C99 smoke linked with system `cc`, and Python tests) on Linux.
+- Root `Cargo.toml` becomes a workspace (`members = [".", "ffi"]`), keeping `necrofs` as the default member at version `0.9.0` alongside `necrofs-ffi` `0.9.0`.
+
+### Known limits
+
+- Remote HTTP/HTTPS sources are strictly read-only (`REMOTE_SOURCE_READONLY`, exit 22) and do not yet invoke volume-manager unlocking over remote URLs.
+- Encrypted volume unlock supports user-provided keys/recovery passwords only; legacy BitLocker AES-CBC/Elephant, TPM-only volumes without recovery protectors, LVM2 thin pools, and RAID6/10 are refused honestly.
+- Real physical devices, real OS-formatted XFS/Btrfs/F2FS/NTFS/HFS+/BitLocker/LUKS/mdadm/LVM2 disks, and native Windows/macOS `chkdsk`/`fsck_hfs` verification remain untested outside synthetic images and Linux tools (`ntfsfix -n`, `e2fsck`, `fsck.vfat`, `fsck.exfat`).
 
 ## 0.8.0
 

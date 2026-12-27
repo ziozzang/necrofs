@@ -287,6 +287,15 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
 - `cargo test --locked --test smart`: `--from-dump` 기반 합성 NVMe 2.0·ATA/ACS-4 S.M.A.R.T. 덤프, `CRITICAL_IMAGING_RECOMMENDED`, 체크섬 경고, 일반 파일 `NOT_A_PHYSICAL_DISK` 검증(`/dev` 미접근).
 - `cargo test --locked --test smart_clone`: `image create --used-only`와 `necrofs clone`(`--smart`, 예비 GPT 재배치, `--auto-expand`, 스테이징 `--auto-shrink`, `--new-uuids`, 재읽기 검증, `EXT4_BG_BLOCK_UNINIT`, 이중 플래그 및 `--agent` 종료 22 안전 관문).
 
+## v0.9.0 추가 검증 (비교, 암호화 해제·볼륨 관리자, 원격·아티팩트, NTFS/HFS+ 쓰기, TUI, FFI)
+
+- `cargo test --locked --test diff`(4건): 파일시스템·컨테이너 간 읽기 전용 두 이미지 비교(`created`, `deleted`, `modified`, `renamed`, `ransomware_suspect`, `--blocks` 병합 구간).
+- `cargo test --locked --test unlock_volmgr`(11건): FIPS/RFC 암호 벡터(AES-128/256, AES-XTS, AES-CCM, HMAC/PBKDF2, BLAKE2b/Argon2id, AF 분할), LVM2 linear/striped, mdadm RAID0/1/5(정상·저하), LUKS1/2, BitLocker 48자리 복구 암호, `UNLOCK_FAILED` 비밀값 비노출 검증.
+- `cargo test --locked --test remote_and_artifacts`(3건): 루프백 HTTP/HTTPS 바이트 범위 `BlockReader`(LRU 캐시, 컨테이너 자동 인식, `REMOTE_SOURCE_READONLY`), `image create --out -` 표준 출력 스트리밍, `artifacts`(SQLite 삭제 행, `.lnk`, `.pf`, `.evtx`, `regf`, `Zone.Identifier`, `com.apple.quarantine`).
+- `cargo test --locked --test fs_write_ntfs_hfs`(4건): NTFS(`/usr/bin/ntfsfix -n` 종료 0) 및 HFS+/HFSX(NFD 분할·`--out-image` 포함) 마운트 없는 `fs put/mkdir/rm`, 0바이트 쓰기 거부(`FS_WRITE_UNSUPPORTED`, `BITLOCKER_ENCRYPTED`).
+- `cargo test --locked --lib tui::` 및 `cargo test --locked --test tui`(통합 7건): S.M.A.R.T. `h`, 검사/복구 `k`/`R`, 이미징/복제 마법사 `g`, 포렌식 열 `i`, `F4` 플래그/MACB 필터, 영문·한국어 스냅샷 및 번역 대등성(`0.9.0`).
+- `cargo test --locked -p necrofs-ffi`(Rust 하니스 9건: `abi.rs` 7건, `libnecrofs_ffi.a`와 링크한 C99 스모크 `c_smoke.rs` 1건, `python/tests/test_necrofs.py` 12건을 실행하는 `python.rs` 1건).
+
 ## 견고성 퍼징 (외부 크레이트 없는 변형 하니스)
 
 `tests/fuzz_all.rs`(`src/fuzzing.rs`의 `#[doc(hidden)] pub mod fuzzing` 사용)는 추가 외부 크레이트 없이 43개 대상에 대해 결정적 변형 퍼징을 수행한다.
