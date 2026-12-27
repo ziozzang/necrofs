@@ -67,6 +67,7 @@ pub(super) enum Action {
     Warnings,
     Refresh,
     PartEditor,
+    SectorMap,
     Health,
     Check,
     Image,
@@ -98,6 +99,7 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
         &[
             (Action::Pick, "Choose target", "c"),
             (Action::PartEditor, "Partition editor", "p"),
+            (Action::SectorMap, "Disk sector map", "M"),
             (Action::Health, "Disk health", "h"),
             (Action::Check, "Check integrity", "k"),
             (Action::Image, "Image or clone", "g"),
@@ -289,6 +291,7 @@ pub(super) struct App {
     pub catalog: PathBuf,
     pub dialogs: Vec<Dialog>,
     pub part_editor: Option<super::part_ui::PartEditor>,
+    pub sector_map: Option<super::map_ui::SectorMapView>,
     pub preview: Option<Preview>,
     /// Escape was pressed and a digit may follow, for terminals without function keys.
     pub escape: bool,
@@ -399,6 +402,7 @@ impl App {
             catalog: PathBuf::new(),
             dialogs: Vec::new(),
             part_editor: None,
+            sector_map: None,
             preview: None,
             escape: false,
             message: None,
@@ -1029,6 +1033,58 @@ impl App {
             Err(e) => {
                 let trouble = Trouble::from(e);
                 self.trouble(self.lang.t("Cannot open partition editor"), &trouble);
+            }
+        }
+    }
+
+    fn open_sector_map(&mut self) {
+        let chosen = if self.place == Place::Pick {
+            if self.side == Side::Right
+                && let Some(Slot::Region(i)) = self.slots().get(self.slot_cursor.at).copied()
+                && let Some(Ok(disk)) = &self.disk
+                && let Some(reg) = disk.regions.get(i)
+            {
+                Some((disk.path.clone(), Some((reg.start, reg.len)), None))
+            } else if let Some(Ok(disk)) = &self.disk {
+                Some((disk.path.clone(), None, None))
+            } else {
+                self.chosen_disk().map(|d| (d.path.clone(), None, None))
+            }
+        } else if let Some(probe) = &self.probe {
+            let reg = &probe.target.region;
+            let range = if reg.origin == Origin::Whole {
+                None
+            } else {
+                Some((reg.start, reg.len))
+            };
+            Some((
+                probe.target.path.clone(),
+                range,
+                probe.target.unlock.clone(),
+            ))
+        } else if let Some(Ok(disk)) = &self.disk {
+            Some((disk.path.clone(), None, None))
+        } else {
+            None
+        };
+        let Some((path, range, unlock)) = chosen else {
+            self.say("Open a disk or image first.");
+            return;
+        };
+        let label = link::name(&path, self.lang);
+        match link::open_sector_reader(&path, range, unlock.as_ref()) {
+            Ok(reader) => {
+                match super::map_ui::SectorMapView::open(reader, label, 80, 24, self.charset) {
+                    Ok(view) => self.sector_map = Some(view),
+                    Err(e) => {
+                        let trouble = Trouble::from(e);
+                        self.trouble(self.lang.t("Cannot open sector map"), &trouble);
+                    }
+                }
+            }
+            Err(e) => {
+                let trouble = Trouble::from(e);
+                self.trouble(self.lang.t("Cannot open sector map"), &trouble);
             }
         }
     }
@@ -2215,6 +2271,7 @@ impl App {
                 }
             }
             Action::PartEditor => self.open_part_editor(),
+            Action::SectorMap => self.open_sector_map(),
             Action::Health => self.health_dialog(),
             Action::Check => self.start_check(),
             Action::Image => self.wizard_form(),
@@ -2347,6 +2404,13 @@ impl App {
             }
             return;
         }
+        if let Some(map) = &mut self.sector_map {
+            map.key(key);
+            if map.close {
+                self.sector_map = None;
+            }
+            return;
+        }
         if let Some(p) = &mut self.preview {
             match p.key(key.code) {
                 Move::Stay => {}
@@ -2418,6 +2482,7 @@ impl App {
                     'w' => Action::Warnings,
                     'r' => Action::Refresh,
                     'p' if self.place == Place::Pick => Action::PartEditor,
+                    'M' if matches!(self.place, Place::Pick | Place::Files) => Action::SectorMap,
                     'k' => Action::Check,
                     'g' => Action::Image,
                     'U' if self.place == Place::Pick => Action::Unlock,

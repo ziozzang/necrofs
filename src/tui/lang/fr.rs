@@ -1597,6 +1597,26 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier (origine web)",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    ("Disk sector map", "Carte des secteurs"),
+    ("Cannot open sector map", "Carte des secteurs impossible"),
+    ("Meta", "Méta"),
+    ("Jrnl", "Jrn"),
+    ("Used", "Util"),
+    ("Bad", "Err"),
+    ("Metadata", "Métadonnées"),
+    ("Journal", "Journal"),
+    ("Move", "Dépl"),
+    ("Zoom", "Zoom"),
+    ("Reset", "Init"),
+    ("Hex", "Hex"),
+    ("Back", "Retour"),
+    ("Scroll", "Défil"),
+    ("Sector Hex Viewer", "Visionneuse Hex secteur"),
+    (
+        "Unreadable sector (I/O error)",
+        "Secteur illisible (erreur E/S)",
+    ),
+    ("Raw sector data", "Données brutes du secteur"),
 ];
 
 const HELP: &str = "\

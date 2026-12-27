@@ -218,7 +218,7 @@ fn main_screens_look_as_recorded() {
     snapshot("help-en", &without_times(&show(&mut app, 80, 40)));
     press(&mut app, KeyCode::Esc);
     app.act(Action::Menu);
-    snapshot("menu-en", &without_times(&show(&mut app, 80, 16)));
+    snapshot("menu-en", &without_times(&show(&mut app, 80, 17)));
     press(&mut app, KeyCode::Esc);
     app.act(Action::Filter);
     snapshot("filter-en", &without_times(&show(&mut app, 80, 24)));
@@ -3019,4 +3019,191 @@ fn live_stream_supports_browsing_filtering_marking_pause_stop_and_concurrent_dum
     assert!(a.scan_partial);
     assert!(!a.scan_running());
     assert!(a.found.as_ref().unwrap().rows.len() >= 2);
+}
+
+#[test]
+fn sector_map_opens_navigates_zooms_hex_and_fits_all_languages() {
+    use super::screen::CUT;
+
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("ndd_tui.img");
+    let size = 2 * MIB;
+    let mut raw = vec![0u8; size as usize];
+    // Protective MBR at LBA 0.
+    raw[510] = 0x55;
+    raw[511] = 0xaa;
+    raw[446 + 4] = 0xee;
+    raw[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    let last_lba = size / 512 - 1;
+    raw[446 + 12..446 + 16].copy_from_slice(&(last_lba as u32).to_le_bytes());
+    // Primary GPT header at LBA 1.
+    let mut entries = vec![0u8; 128 * 128];
+    let guid: [u8; 16] = [
+        0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99,
+        0xc7,
+    ];
+    entries[0..16].copy_from_slice(&guid);
+    entries[16] = 1;
+    entries[32..40].copy_from_slice(&2048u64.to_le_bytes());
+    entries[40..48].copy_from_slice(&(last_lba - 64).to_le_bytes());
+    let entries_crc = {
+        let mut c = flate2::Crc::new();
+        c.update(&entries);
+        c.sum()
+    };
+    for (hdr_lba, alt_lba, tbl_lba) in [(1u64, last_lba, 2u64), (last_lba, 1u64, last_lba - 32)] {
+        let h_off = (hdr_lba * 512) as usize;
+        raw[h_off..h_off + 8].copy_from_slice(b"EFI PART");
+        raw[h_off + 8..h_off + 12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        raw[h_off + 12..h_off + 16].copy_from_slice(&92u32.to_le_bytes());
+        raw[h_off + 24..h_off + 32].copy_from_slice(&hdr_lba.to_le_bytes());
+        raw[h_off + 32..h_off + 40].copy_from_slice(&alt_lba.to_le_bytes());
+        raw[h_off + 40..h_off + 48].copy_from_slice(&34u64.to_le_bytes());
+        raw[h_off + 48..h_off + 56].copy_from_slice(&(last_lba - 33).to_le_bytes());
+        raw[h_off + 56..h_off + 72].copy_from_slice(&[0x33; 16]);
+        raw[h_off + 72..h_off + 80].copy_from_slice(&tbl_lba.to_le_bytes());
+        raw[h_off + 80..h_off + 84].copy_from_slice(&128u32.to_le_bytes());
+        raw[h_off + 84..h_off + 88].copy_from_slice(&128u32.to_le_bytes());
+        raw[h_off + 88..h_off + 92].copy_from_slice(&entries_crc.to_le_bytes());
+        let h_crc = {
+            let mut c = flate2::Crc::new();
+            c.update(&raw[h_off..h_off + 92]);
+            c.sum()
+        };
+        raw[h_off + 16..h_off + 20].copy_from_slice(&h_crc.to_le_bytes());
+        let t_off = (tbl_lba * 512) as usize;
+        raw[t_off..t_off + entries.len()].copy_from_slice(&entries);
+    }
+    std::fs::write(&img, &raw).unwrap();
+
+    for lang in Lang::all() {
+        let mut a = app(lang);
+        a.reply(Reply::Opened(
+            img.clone(),
+            Ok(Disk {
+                path: img.clone(),
+                size,
+                regions: vec![Region {
+                    start: MIB,
+                    len: size - MIB - 64 * 512,
+                    origin: Origin::Gpt(1),
+                    label: Some("Data".into()),
+                    fs: FsKind::Unknown,
+                }],
+                refused: vec![None],
+                notes: Vec::new(),
+                deep: false,
+            }),
+        ));
+        a.side = Side::Left;
+
+        // Open via `M` from Pick screen.
+        press(&mut a, KeyCode::Char('M'));
+        assert!(
+            a.sector_map.is_some(),
+            "{}: M must open sector map",
+            lang.code()
+        );
+
+        CUT.with_borrow_mut(Vec::clear);
+        let screen_txt = show(&mut a, 80, 24);
+        let cuts = CUT.with_borrow(std::clone::Clone::clone);
+        assert!(
+            cuts.is_empty(),
+            "{}: clipped map text: {cuts:?}\n{screen_txt}",
+            lang.code()
+        );
+        assert!(screen_txt.contains(lang.t("Disk sector map")));
+        assert!(screen_txt.contains("0x00000000"));
+
+        // Move cursor.
+        press(&mut a, KeyCode::Right);
+        assert_eq!(a.sector_map.as_ref().unwrap().cursor, 1);
+        press(&mut a, KeyCode::Down);
+        assert!(a.sector_map.as_ref().unwrap().cursor > 1);
+        press(&mut a, KeyCode::Up);
+        press(&mut a, KeyCode::Left);
+        assert_eq!(a.sector_map.as_ref().unwrap().cursor, 0);
+
+        // Zoom in (+) / zoom out (-) / reset (0).
+        let full_len = a.sector_map.as_ref().unwrap().report.view_len;
+        press(&mut a, KeyCode::Char('+'));
+        let zoomed_len = a.sector_map.as_ref().unwrap().report.view_len;
+        assert!(
+            zoomed_len < full_len,
+            "{}: + must shrink view_len",
+            lang.code()
+        );
+        press(&mut a, KeyCode::Char('-'));
+        assert_eq!(a.sector_map.as_ref().unwrap().report.view_len, full_len);
+        press(&mut a, KeyCode::Char('+'));
+        press(&mut a, KeyCode::Char('0'));
+        assert_eq!(a.sector_map.as_ref().unwrap().report.view_len, full_len);
+
+        // Open Hex+ASCII modal via Enter and check zero clipping across all 8 languages.
+        press(&mut a, KeyCode::Enter);
+        assert!(a.sector_map.as_ref().unwrap().hex_modal.is_some());
+        CUT.with_borrow_mut(Vec::clear);
+        let hex_txt = show(&mut a, 80, 24);
+        let hex_cuts = CUT.with_borrow(std::clone::Clone::clone);
+        assert!(
+            hex_cuts.is_empty(),
+            "{}: clipped hex modal text: {hex_cuts:?}\n{hex_txt}",
+            lang.code()
+        );
+        assert!(hex_txt.contains("Protective MBR"), "{hex_txt}");
+
+        // Scroll inside Hex viewer, Esc closes modal, Esc closes sector map.
+        press(&mut a, KeyCode::Down);
+        assert_eq!(
+            a.sector_map
+                .as_ref()
+                .unwrap()
+                .hex_modal
+                .as_ref()
+                .unwrap()
+                .offset,
+            16
+        );
+        press(&mut a, KeyCode::Up);
+        assert_eq!(
+            a.sector_map
+                .as_ref()
+                .unwrap()
+                .hex_modal
+                .as_ref()
+                .unwrap()
+                .offset,
+            0
+        );
+        press(&mut a, KeyCode::Esc);
+        assert!(a.sector_map.as_ref().unwrap().hex_modal.is_none());
+        assert!(a.sector_map.is_some());
+        press(&mut a, KeyCode::Esc);
+        assert!(a.sector_map.is_none());
+    }
+
+    // Also verify `M` works from Files screen and `x` opens the Hex viewer.
+    let mut a = browsing(Lang::EN);
+    a.place = Place::Files;
+    a.probe = Some(probe(&img, 1));
+    a.probe.as_mut().unwrap().target.region.start = 0;
+    a.probe.as_mut().unwrap().target.region.len = size;
+    a.probe.as_mut().unwrap().target.region.origin = Origin::Whole;
+    press(&mut a, KeyCode::Char('M'));
+    assert!(
+        a.sector_map.is_some(),
+        "M must open sector map on Files screen"
+    );
+    press(&mut a, KeyCode::Char('x'));
+    assert!(
+        a.sector_map.as_ref().unwrap().hex_modal.is_some(),
+        "x must open hex modal"
+    );
+    press(&mut a, KeyCode::Esc);
+    press(&mut a, KeyCode::Esc);
+    assert!(a.sector_map.is_none());
+
+    // Source image strictly untouched.
+    assert_eq!(std::fs::read(&img).unwrap(), raw);
 }

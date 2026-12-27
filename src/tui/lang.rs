@@ -445,6 +445,7 @@ mod tests {
             include_str!("help.rs"),
             include_str!("model.rs"),
             include_str!("part_ui.rs"),
+            include_str!("map_ui.rs"),
             include_str!("tools.rs"),
         ]
         .map(|file| {

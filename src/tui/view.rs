@@ -49,6 +49,12 @@ pub(super) fn draw(app: &mut App, s: &mut Screen) {
         if let Some(editor) = &mut app.part_editor {
             editor.draw(s, app.lang, app.theme);
         }
+    } else if app.sector_map.is_some() {
+        menu_bar(app, s);
+        target_bar(app, s);
+        if let Some(map) = &mut app.sector_map {
+            map.draw(s, app.lang, app.theme);
+        }
     } else {
         menu_bar(app, s);
         target_bar(app, s);

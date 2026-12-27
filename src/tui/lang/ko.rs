@@ -1462,6 +1462,26 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier (다운로드 출처)",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    ("Disk sector map", "디스크 섹터 맵"),
+    ("Cannot open sector map", "섹터 맵을 열 수 없음"),
+    ("Meta", "메타"),
+    ("Jrnl", "저널"),
+    ("Used", "사용"),
+    ("Bad", "불량"),
+    ("Metadata", "메타데이터"),
+    ("Journal", "저널"),
+    ("Move", "이동"),
+    ("Zoom", "배율"),
+    ("Reset", "초기화"),
+    ("Hex", "16진"),
+    ("Back", "뒤로"),
+    ("Scroll", "스크롤"),
+    ("Sector Hex Viewer", "섹터 16진 뷰어"),
+    (
+        "Unreadable sector (I/O error)",
+        "읽을 수 없는 섹터 (I/O 오류)",
+    ),
+    ("Raw sector data", "원본 섹터 데이터"),
 ];
 
 const HELP: &str = "\
