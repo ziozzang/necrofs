@@ -1426,10 +1426,21 @@ impl Volume {
         let mut nonzero = false;
         let (mut mapped, mut free) = (0u64, 0u64);
 
+        let max_size = media.len().saturating_mul(2).max(16 << 20);
+        let effective_size = plan.size.min(max_size);
+        let size_capped = plan.size > max_size;
+        if size_capped {
+            event.evidence.flags.push("IMPLAUSIBLE_FILE_SIZE".into());
+            event.evidence.details.push(format!(
+                "Claimed file size ({} bytes) exceeds plausible sparse bound ({max_size} bytes)",
+                plan.size
+            ));
+        }
+
         // EFS encrypted payloads are never passed off as plaintext.
         if plan.encrypted {
-            let mut left = plan.size;
-            let zeros = vec![0u8; (plan.size.min(READ_CHUNK)) as usize];
+            let mut left = effective_size;
+            let zeros = vec![0u8; (effective_size.min(READ_CHUNK)) as usize];
             while left > 0 {
                 let n = left.min(zeros.len() as u64) as usize;
                 let chunk = zeros.get(..n).unwrap_or_default();
@@ -1496,14 +1507,15 @@ impl Volume {
             let unit_bytes = unit_clusters
                 .checked_mul(cluster)
                 .ok_or_else(|| invalid("NTFS compression unit size overflow"))?;
-            let units = runs::slice_by_unit(&plan.runs, unit_clusters);
+            let max_vcn = effective_size.div_ceil(cluster);
+            let units = runs::slice_by_unit(&plan.runs, unit_clusters, max_vcn);
             let mut pos = 0u64;
             for (unit_start_vcn, slices) in units {
                 let logical_start = unit_start_vcn.saturating_mul(cluster);
-                if logical_start >= plan.size {
+                if logical_start >= effective_size {
                     break;
                 }
-                let expected = (plan.size - logical_start).min(unit_bytes);
+                let expected = (effective_size - logical_start).min(unit_bytes);
                 if pos < logical_start {
                     let gap = logical_start - pos;
                     record_damage(&mut damage, pos, pos + gap);
@@ -1599,9 +1611,12 @@ impl Volume {
                 }
                 pos += expected;
             }
-            if pos < plan.size {
-                record_damage(&mut damage, pos, plan.size);
-                write_zeros_multi(&mut hash, out, plan.size - pos)?;
+            if pos < effective_size {
+                record_damage(&mut damage, pos, effective_size);
+                write_zeros_multi(&mut hash, out, effective_size - pos)?;
+            }
+            if size_capped {
+                record_damage(&mut damage, effective_size, plan.size);
             }
         } else {
             // Standard non-resident stream (may contain sparse runs and fragmented runs).
@@ -1609,18 +1624,18 @@ impl Volume {
             let mut pos = 0u64;
             let mut buf = Vec::new();
             for run in &plan.runs {
-                if pos >= plan.size {
+                if pos >= effective_size {
                     break;
                 }
                 let run_start = run.vcn.saturating_mul(cluster);
                 if pos < run_start {
-                    let gap = (run_start - pos).min(plan.size - pos);
+                    let gap = (run_start - pos).min(effective_size - pos);
                     record_damage(&mut damage, pos, pos + gap);
                     write_zeros_multi(&mut hash, out, gap)?;
                     pos += gap;
                 }
                 let run_bytes = run.length.saturating_mul(cluster);
-                let mut left = run_bytes.min(plan.size - pos);
+                let mut left = run_bytes.min(effective_size - pos);
                 match run.lcn {
                     None => {
                         // Sparse run: intentionally zero bytes, not damage.
@@ -1658,9 +1673,12 @@ impl Volume {
                     }
                 }
             }
-            if pos < plan.size {
-                record_damage(&mut damage, pos, plan.size);
-                write_zeros_multi(&mut hash, out, plan.size - pos)?;
+            if pos < effective_size {
+                record_damage(&mut damage, pos, effective_size);
+                write_zeros_multi(&mut hash, out, effective_size - pos)?;
+            }
+            if size_capped {
+                record_damage(&mut damage, effective_size, plan.size);
             }
         }
 
@@ -1731,6 +1749,10 @@ impl Volume {
             hash.update(&bytes);
             return Ok(Ok(format!("{:x}", hash.finalize())));
         }
+        let max_size = media.len().saturating_mul(2).max(16 << 20);
+        if stream.data_size > max_size {
+            return Ok(Err("IMPLAUSIBLE_FILE_SIZE"));
+        }
         let cluster = u64::from(self.geometry.cluster_bytes);
         if stream.compressed {
             let Some(unit_clusters) = stream.unit_clusters() else {
@@ -1739,8 +1761,11 @@ impl Volume {
             let unit_bytes = unit_clusters
                 .checked_mul(cluster)
                 .ok_or_else(|| invalid("NTFS compression unit overflow"))?;
+            let max_vcn = stream.data_size.div_ceil(cluster);
             let mut pos = 0u64;
-            for (unit_start_vcn, slices) in runs::slice_by_unit(&stream.runs, unit_clusters) {
+            for (unit_start_vcn, slices) in
+                runs::slice_by_unit(&stream.runs, unit_clusters, max_vcn)
+            {
                 let logical_start = unit_start_vcn.saturating_mul(cluster);
                 if logical_start >= stream.data_size {
                     break;
@@ -1831,6 +1856,39 @@ impl Volume {
             return Ok(Err("STREAM_TRUNCATED"));
         }
         Ok(Ok(format!("{:x}", hash.finalize())))
+    }
+
+    /// Extract all `Zone.Identifier` NTFS Alternate Data Streams across live and deleted files.
+    pub(crate) fn extract_zone_identifiers(
+        &self,
+        media: &mut impl Media,
+    ) -> Vec<(String, bool, Vec<u8>)> {
+        const MAX_ZONE_BYTES: u64 = 64 * 1024;
+        let mut out = Vec::new();
+        for plan in &self.plans {
+            if !plan.stream_name.eq_ignore_ascii_case("Zone.Identifier") {
+                continue;
+            }
+            let Some(rec) = self.records.get(&plan.mft_rec) else {
+                continue;
+            };
+            let Some(stream) = rec
+                .data_streams()
+                .into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case("Zone.Identifier"))
+            else {
+                continue;
+            };
+            if stream.data_size > MAX_ZONE_BYTES || stream.encrypted || stream.compressed {
+                continue;
+            }
+            if let Ok(bytes) = read_plain_stream(media, &self.geometry, &stream, MAX_ZONE_BYTES)
+                && !bytes.is_empty()
+            {
+                out.push((plan.path.clone(), !plan.is_live, bytes));
+            }
+        }
+        out
     }
 
     /// JSON metadata for `inspect` and agent reports.

@@ -21,6 +21,27 @@ Options:
       --length <BYTES>
           Number of bytes to read from --offset. Defaults to the end of the filesystem found there
 
+      --lv <NAME>
+          Open this LVM2 logical volume (`VG/LV` or `LV`) from an LVM2 physical volume
+
+      --member <PATH>
+          Additional LVM2 physical volume or Linux mdadm RAID member image/device (repeatable)
+
+      --passphrase-file <FILE>
+          Read a LUKS1/LUKS2 passphrase from this file (strips one trailing newline)
+
+      --key-file <FILE>
+          Read a raw LUKS master key from this file (exact bytes, no stripping)
+
+      --recovery-key-file <FILE>
+          Read a BitLocker 48-digit recovery password from this file (strips one trailing newline)
+
+      --passphrase <PASS>
+          Optional LUKS1/LUKS2 passphrase (prefer --passphrase-file or NECROFS_PASSPHRASE). Never echoed
+
+      --recovery-key <KEY>
+          Optional BitLocker 48-digit recovery password (prefer --recovery-key-file or NECROFS_RECOVERY_KEY). Never echoed
+
       --target <TARGET>
           Proposed recovery directory. Defaults to the working directory
 

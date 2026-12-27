@@ -104,6 +104,9 @@ pub(crate) struct Container {
     live_blocks: BTreeSet<u64>,
     /// Live entries across all readable (unencrypted) volumes.
     live_entries: Vec<(String, Inode, String, FsTreeData, Vec<SnapshotMeta>)>,
+    /// Extracted `com.apple.quarantine` xattrs `(path, deleted, bytes)` across live, snapshot,
+    /// checkpoint, and orphan FS-trees.
+    pub quarantine_xattrs: Vec<(String, bool, Vec<u8>)>,
     plans: Vec<Plan>,
     pub orphan_scan_limited: bool,
 }
@@ -140,6 +143,7 @@ impl Container {
             live_owners: HashMap::new(),
             live_blocks: BTreeSet::new(),
             live_entries: Vec::new(),
+            quarantine_xattrs: Vec::new(),
             plans: Vec::new(),
             orphan_scan_limited: false,
         };
@@ -231,6 +235,16 @@ impl Container {
                                 }
                             }
                         }
+                    }
+                    if let Some(qbytes) = live_tree.get_xattr_bytes(
+                        media,
+                        bs,
+                        bc,
+                        inode.id,
+                        "com.apple.quarantine",
+                        16 * 1024,
+                    ) {
+                        c.quarantine_xattrs.push((path.clone(), false, qbytes));
                     }
                     c.live_entries.push((
                         apsb.name.clone(),
@@ -370,6 +384,16 @@ impl Container {
                 continue;
             }
             let path = snap_tree.fallback_path(inode, &paths);
+            if let Some(qbytes) = snap_tree.get_xattr_bytes(
+                media,
+                bs,
+                bc,
+                inode.id,
+                "com.apple.quarantine",
+                16 * 1024,
+            ) {
+                self.quarantine_xattrs.push((path.clone(), true, qbytes));
+            }
             if let Some(plan) = self.build_plan(
                 media,
                 &apsb.name,
@@ -442,6 +466,16 @@ impl Container {
                 }
                 seen.insert((apsb.name.clone(), inode.id, cp.xid));
                 let path = cp_tree.fallback_path(inode, &paths);
+                if let Some(qbytes) = cp_tree.get_xattr_bytes(
+                    media,
+                    bs,
+                    bc,
+                    inode.id,
+                    "com.apple.quarantine",
+                    16 * 1024,
+                ) {
+                    self.quarantine_xattrs.push((path.clone(), true, qbytes));
+                }
                 if let Some(plan) = self.build_plan(
                     media,
                     &apsb.name,
@@ -546,6 +580,16 @@ impl Container {
                 continue;
             }
             let path = orphan_tree.fallback_path(inode, &paths);
+            if let Some(qbytes) = orphan_tree.get_xattr_bytes(
+                media,
+                bs,
+                bc,
+                inode.id,
+                "com.apple.quarantine",
+                16 * 1024,
+            ) {
+                self.quarantine_xattrs.push((path.clone(), true, qbytes));
+            }
             if let Some(plan) = self.build_plan(
                 media,
                 &default_vol,

@@ -82,6 +82,12 @@ pub(crate) enum Cmd {
         /// Enrich listed physical disks with read-only S.M.A.R.T. health and hardware identity details.
         #[cfg_attr(feature = "cli", arg(long, conflicts_with_all = ["source", "watch"]))]
         smart: bool,
+        /// Additional LVM2 physical volume or mdadm RAID member path (repeatable, with --source).
+        #[cfg_attr(
+            feature = "cli",
+            arg(long = "member", value_name = "PATH", requires = "source")
+        )]
+        members: Vec<PathBuf>,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -154,12 +160,16 @@ pub(crate) enum Cmd {
     Part(crate::part::PartArgs),
     /// Check filesystem and partition-table integrity, with selective safe offline repair (dry-run by default).
     Check(crate::check::CheckArgs),
-    /// Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, and Ext2/3/4 (dry-run by default).
+    /// Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, Ext2/3/4, NTFS, and HFS+/HFSX (dry-run by default).
     Fs(crate::fs_write::FsArgs),
     /// Inspect disk S.M.A.R.T. health and hardware identity details (strictly read-only).
     Smart(crate::smart::SmartArgs),
     /// Smart direct disk/partition clone with optional auto-expand, auto-shrink, and GUID regeneration (dry-run by default; refuses --agent).
     Clone(crate::clone::CloneArgs),
+    /// Compare two disk or container images read-only across live files, ransomware indicators, and optional byte blocks.
+    Diff(crate::diff::DiffArgs),
+    /// Extract forensic OS artifacts (SQLite deleted rows, .lnk, .pf, .evtx, Registry, Zone.Identifier, com.apple.quarantine) strictly read-only.
+    Artifacts(crate::artifacts::ArtifactsArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -382,7 +392,7 @@ pub(crate) enum TargetKind {
     Block,
 }
 
-fn capacity(value: &str) -> Result<u64, String> {
+pub(crate) fn capacity(value: &str) -> Result<u64, String> {
     for (suffix, factor) in [
         ("TiB", 1u64 << 40),
         ("GiB", 1 << 30),
@@ -756,7 +766,7 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "fs",
-        "Performs mount-free file injection (put), directory creation (mkdir), and removal (rm) on FAT16, FAT32, exFAT, and Ext2/Ext3/Ext4 raw disks or raw .img files (NTFS, HFS+/HFSX, and APFS are honestly refused with FS_WRITE_UNSUPPORTED; virtual disk containers are refused with READONLY_CONTAINER). Defaults to --dry-run (0 bytes written). In-place writes require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse mounted/system disks (exit 22), refuse dirty filesystems (DIRTY_FILESYSTEM, exit 20), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED). Pass --out-image NEW_FILE to keep --source strictly O_RDONLY. Writes go strictly to disk only without notifying the OS kernel.",
+        "Performs mount-free file injection (put), directory creation (mkdir), and removal (rm) on FAT16, FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, and HFS+/HFSX raw disks or raw .img files (APFS and FAT12 are honestly refused with FS_WRITE_UNSUPPORTED; BitLocker with BITLOCKER_ENCRYPTED; virtual disk containers with READONLY_CONTAINER). Defaults to --dry-run (0 bytes written). In-place writes require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE>, refuse mounted/system disks (exit 22), refuse dirty filesystems and journals (DIRTY_FILESYSTEM, exit 20), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED). Pass --out-image NEW_FILE to keep --source strictly O_RDONLY. Writes go strictly to disk only without notifying the OS kernel.",
         "safety",
         "put --source disk.img --file report.txt --dest /report.txt --dry-run",
         "mkdir --source disk.img --path /notes --out-image updated.img",
@@ -776,6 +786,22 @@ const HELP: &[ManualEntry] = &[
         "safety",
         "--source old.img --target new.img --smart --auto-expand --new-uuids --dry-run",
         "--source big.img --target small.img --smart --auto-shrink --dry-run"
+    ),
+    entry!(
+        "diff",
+        "Compares two disk, partition, raw image, or supported container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG, E01/EWF v1, AFF4 v1.0) strictly read-only across all 8 supported filesystem families (Ext2/3/4, FAT/exFAT, HFS+/APFS, NTFS, XFS, Btrfs, F2FS). Reports created, deleted, modified, renamed (1-to-1 exact non-empty SHA-256 pairing), and ransomware_suspect entries (entropy jump >= 1.5 reaching >= 7.8, or matching-prefix high-entropy replacement such as report.txt deleted and report.txt.locked created). Pass --blocks (with optional --block-size BYTES, default 4096) to also compare byte streams and report merged changed_ranges. Permitted in --agent mode.",
+        "status",
+        "--before before.img --after after.img --json",
+        "--before before.img --after after.qcow2 --blocks --block-size 4096 --json",
+        "--before before.img --after after.img --partition 1"
+    ),
+    entry!(
+        "artifacts",
+        "Extracts forensic OS artifacts strictly read-only (0 bytes written; permitted in --agent mode) across all supported filesystems, virtual/forensic containers, and remote HTTP/HTTPS byte-range sources. Parses SQLite databases and sibling -wal files (recovering deleted rows with FREELIST, UNALLOCATED_CELL, and WAL_FRAME provenance), Windows .lnk shortcuts, Prefetch .pf (SCCA v17/23/26/30 and MAM header detection), Event Log .evtx, Registry hives (regf, Run/RunOnce, ComputerName, UserAssist), NTFS Zone.Identifier ADS, and macOS com.apple.quarantine xattrs across live and deleted files.",
+        "outputs",
+        "--source disk.img --json",
+        "--source disk.img --partition 1 --kind sqlite --json",
+        "--source http://127.0.0.1:8080/disk.img --partition 1 --kind all"
     ),
 ];
 

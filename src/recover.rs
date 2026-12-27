@@ -2259,12 +2259,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod mounted {
         use super::*;
-        use crate::safety::guard::Probe;
+        use crate::safety::platform::guard::{Probe, Source as LocalSource};
         use std::{cell::RefCell, os::unix::fs::symlink, rc::Rc};
 
-        fn open(source: Source) -> Evidence {
+        fn open(source: LocalSource) -> Evidence {
             let reader = BlockReader::open(&source.path, &source.metadata).unwrap();
-            Evidence::open(source, reader).unwrap()
+            Evidence::open(source.into(), reader).unwrap()
         }
 
         /// A fabricated host on which `image` is attached to loop device 7:1.
@@ -2295,9 +2295,9 @@ mod tests {
             let source = |text: &[u8]| {
                 let table = Rc::new(RefCell::new(text.to_vec()));
                 let source =
-                    Source::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
+                    LocalSource::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
                 let reader = BlockReader::open(&source.path, &source.metadata).unwrap();
-                (source, reader)
+                (source.into(), reader)
             };
             let quiet = Progress::new(false);
             let (ro, reader) = source(RO);
@@ -2345,7 +2345,8 @@ mod tests {
             // The mount table changes after the first look, before the scan re-examines it.
             let table = Rc::new(RefCell::new(RO.to_vec()));
             let source =
-                Source::resolve_with(&image, Probe::fixed(host.path(), table.clone())).unwrap();
+                LocalSource::resolve_with(&image, Probe::fixed(host.path(), table.clone()))
+                    .unwrap();
             let input = open(source);
             *table.borrow_mut() = RW.to_vec();
             let Evidence {
@@ -2362,7 +2363,8 @@ mod tests {
             // The same change in the middle of a full scan stops it at a block-group boundary.
             *table.borrow_mut() = RO.to_vec();
             let source =
-                Source::resolve_with(&image, Probe::fixed(host.path(), table.clone())).unwrap();
+                LocalSource::resolve_with(&image, Probe::fixed(host.path(), table.clone()))
+                    .unwrap();
             let catalog = dir.path().join("case.sqlite");
             let opts = options(&image, &catalog);
             let mut input = open(source);
@@ -2378,7 +2380,8 @@ mod tests {
             );
             fs::remove_file(&catalog).unwrap();
             let flip = table.clone();
-            let source = Source::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
+            let source =
+                LocalSource::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
             let mut input = open(source);
             *flip.borrow_mut() = RW.to_vec();
             let error = input

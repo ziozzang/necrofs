@@ -672,9 +672,16 @@ fn build_recommendation(
     }
 }
 
-/// Entry point for `necrofs check`.
-pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
-    let mode = resolve_mode(&opts, output.agent)?;
+/// Check, and with `--repair` plan or apply safe repairs, then return what `necrofs check`
+/// reports without printing anything. `agent` refuses the in-place write options.
+pub(crate) fn check_report(opts: CheckArgs, agent: bool) -> Result<InternalCheckReport> {
+    let mode = resolve_mode(&opts, agent)?;
+    if mode == Mode::InPlace && crate::disk::remote::is_remote_url(&opts.source) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: check --repair --allow-write cannot modify remote HTTP/HTTPS source {}",
+            opts.source.display()
+        )));
+    }
     if opts.repair {
         crate::part::refuse_readonly_container(&opts.source)?;
     }
@@ -686,6 +693,12 @@ pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
     } else {
         Selection::open_all(&opts.source)?
     };
+    if mode == Mode::InPlace && reader.volume_format().is_some() {
+        return Err(Error::Output(
+            "READONLY_CONTAINER: cannot repair an encrypted, LVM2, or mdadm RAID volume in place"
+                .into(),
+        ));
+    }
     let access = src.access()?;
     if mode == Mode::InPlace && (access != Access::Unmounted || src.mounted()) {
         return Err(Error::Live(
@@ -846,8 +859,14 @@ pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
         recommendation,
         warnings,
     };
+    Ok(report)
+}
 
-    if opts.json || output.agent {
+/// Entry point for `necrofs check`.
+pub(crate) fn run(opts: CheckArgs, output: Output) -> Result<()> {
+    let json = opts.json;
+    let report = check_report(opts, output.agent)?;
+    if json || output.agent {
         return output.report(&report);
     }
 

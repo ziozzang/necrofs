@@ -248,7 +248,7 @@ impl FsTreeData {
         logical_size: u64,
         cap: usize,
     ) -> Option<Vec<u8>> {
-        if logical_size as usize > cap {
+        if logical_size > cap as u64 {
             return None;
         }
         let target = usize::try_from(logical_size).ok()?;

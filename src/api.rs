@@ -219,6 +219,12 @@ pub mod disk {
     }
 }
 
+/// Progress counters that print nothing: a library call must not write to the caller's
+/// stderr or stdout. The counters still advance, so nothing else changes.
+fn silent_progress() -> Progress {
+    Progress::monitored(std::sync::Arc::new(crate::progress::Monitor::default()))
+}
+
 fn make_selection(
     partition: Option<u32>,
     offset: Option<u64>,
@@ -228,6 +234,7 @@ fn make_selection(
         partition,
         offset,
         length,
+        unlock: Default::default(),
     }
 }
 
@@ -283,31 +290,73 @@ fn detect_fs_name(reader: &BlockReader) -> &'static str {
 
 struct CollectedCandidates {
     filesystem: String,
+    container: Option<String>,
     source_size: u64,
     rows: Vec<Candidate>,
     warnings: Vec<String>,
     partial: bool,
 }
 
-fn collect_candidates(
-    source_path: &Path,
+/// What [`collect_candidates`] reads and how it narrows the rows.
+struct CollectRequest<'a> {
     partition: Option<u32>,
     offset: Option<u64>,
     length: Option<u64>,
-    only: &[String],
+    only: &'a [String],
     quick: bool,
-) -> Result<CollectedCandidates> {
+    /// Keep the full-scan catalog at this path instead of a temporary folder.
+    catalog: Option<&'a Path>,
+    /// Filter expressions in the `necrofs filter --filter` grammar, all of which must match.
+    filters: &'a [String],
+}
+
+/// Parse filter expressions in the CLI `--filter` grammar (for example `kind:deleted`,
+/// `size>=1024`, `ext:pdf,docx`, `mime:image/*`, `path-prefix:/home`).
+///
+/// # Errors
+///
+/// [`Error::Usage`] names the first expression that does not parse.
+fn parse_filters(filters: &[String]) -> Result<Vec<crate::cli::Predicate>> {
+    filters
+        .iter()
+        .map(|f| {
+            f.parse::<crate::cli::Predicate>()
+                .map_err(|e| Error::Usage(format!("invalid filter {f:?}: {e}")))
+        })
+        .collect()
+}
+
+fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<CollectedCandidates> {
+    let CollectRequest {
+        partition,
+        offset,
+        length,
+        only,
+        quick,
+        catalog: keep_catalog,
+        filters,
+    } = *req;
+    let predicates = parse_filters(filters)?;
+    if keep_catalog.is_some() && (quick || !only.is_empty()) {
+        return Err(Error::Usage(
+            "a catalog is written only by a full scan; drop quick and only, or the catalog".into(),
+        ));
+    }
     let region = make_selection(partition, offset, length);
     let (source, mut reader) = region.open(source_path)?;
     source.access()?;
-    let progress = Progress::new(false);
+    let progress = silent_progress();
     let source_size = reader.length;
+    let container = reader.container_format().map(str::to_owned);
     let fs_name = detect_fs_name(&reader).to_owned();
     let mut warnings: Vec<String> = reader.container_warnings().to_vec();
     warnings.extend(source.warnings());
     let temp = tempfile::tempdir()?;
-    let catalog = temp.path().join("catalog.sqlite");
-    let opts = build_scan_args(
+    let catalog = match keep_catalog {
+        Some(path) => path.to_path_buf(),
+        None => temp.path().join("catalog.sqlite"),
+    };
+    let mut opts = build_scan_args(
         source_path,
         catalog,
         partition,
@@ -406,8 +455,17 @@ fn collect_candidates(
         (full.view.rows, full.view.warnings, false)
     };
     warnings.extend(extra_warnings);
+    let rows = if predicates.is_empty() {
+        rows
+    } else {
+        opts.predicates = predicates;
+        rows.into_iter()
+            .filter(|c| crate::catalog::selected(&opts, c))
+            .collect()
+    };
     Ok(CollectedCandidates {
         filesystem: fs_name,
+        container,
         source_size,
         rows,
         warnings,
@@ -441,6 +499,15 @@ pub mod scan {
         pub only: Vec<String>,
         pub quick: bool,
         pub max_entries: Option<usize>,
+        /// Keep the persistent SQLite catalog of a full scan at this path (on storage other
+        /// than the source). A later full scan of the same unchanged source reuses it.
+        /// Rejected together with `quick` or `only`, which never write a catalog.
+        pub catalog: Option<PathBuf>,
+        /// Filter expressions in the `necrofs filter --filter` grammar, all of which must
+        /// match: `kind:live|deleted|prev`, `size>=BYTES`, `size<=BYTES`, `ext:pdf,docx`,
+        /// `mime:image/*`, `path-prefix:TEXT`, `deleted>=TIME`, `mtime<TIME`, `status:NAME`,
+        /// `engine:NAME`, `flag:NAME`, `uid:NUMBER`.
+        pub filters: Vec<String>,
     }
 
     impl Default for ScanOptions {
@@ -454,6 +521,8 @@ pub mod scan {
                 only: Vec::new(),
                 quick: false,
                 max_entries: None,
+                catalog: None,
+                filters: Vec::new(),
             }
         }
     }
@@ -530,14 +599,23 @@ pub mod scan {
     }
 
     /// Scan a disk image or partition read-only and return normalized live/deleted entries.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Usage`] for an unparsable filter or a `catalog` combined with `quick`/`only`;
+    /// I/O, safety (live or system source) and format errors from the scan itself.
     pub fn scan_image(path: impl AsRef<Path>, opts: &ScanOptions) -> Result<ScanReport> {
         let collected = collect_candidates(
             path.as_ref(),
-            opts.partition,
-            opts.offset,
-            opts.length,
-            &opts.only,
-            opts.quick,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &opts.only,
+                quick: opts.quick,
+                catalog: opts.catalog.as_deref(),
+                filters: &opts.filters,
+            },
         )?;
         let mut entries: Vec<FileEntry> = collected
             .rows
@@ -571,6 +649,7 @@ pub mod scan {
         let mut targeted = opts.clone();
         targeted.only = only.iter().map(|s| s.as_ref().to_owned()).collect();
         targeted.quick = false;
+        targeted.catalog = None;
         scan_image(path, &targeted)
     }
 }
@@ -593,6 +672,12 @@ pub mod extract {
         pub include_deleted: bool,
         pub preserve_paths: bool,
         pub overwrite: bool,
+        /// Filter expressions in the `necrofs filter --filter` grammar (see
+        /// [`crate::scan::ScanOptions::filters`]), all of which must match.
+        pub filters: Vec<String>,
+        /// Read every written file back from the destination and compare its SHA-256 with
+        /// the bytes streamed from the source and with the scan's content hash when known.
+        pub verify: bool,
     }
 
     impl Default for ExtractOptions {
@@ -606,8 +691,29 @@ pub mod extract {
                 include_deleted: true,
                 preserve_paths: true,
                 overwrite: false,
+                filters: Vec::new(),
+                verify: false,
             }
         }
+    }
+
+    /// One file written by [`extract_files`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct ExtractedFile {
+        /// Path of the file inside the source filesystem.
+        pub path: String,
+        /// Where the file was written (lossy UTF-8 for display).
+        pub output: String,
+        pub bytes: u64,
+        /// Whether the file came from a deleted (or previous-version) record.
+        pub deleted: bool,
+        /// SHA-256 of the bytes streamed from the source into `output`.
+        pub sha256: String,
+        /// Content SHA-256 recorded by the scan, when the scan computed one.
+        pub expected_sha256: Option<String>,
+        /// `Some(true)` when `verify` was requested and the file read back matched;
+        /// `Some(false)` on a mismatch; `None` without `verify`.
+        pub verified: Option<bool>,
     }
 
     /// Summary returned by [`extract_files`].
@@ -618,6 +724,54 @@ pub mod extract {
         pub skipped: usize,
         pub bytes_written: u64,
         pub warnings: Vec<String>,
+        /// Every written file, in extraction order.
+        pub files: Vec<ExtractedFile>,
+        /// Number of files whose read-back verification failed (always 0 without `verify`).
+        pub verify_failures: usize,
+    }
+
+    /// Forwards writes and keeps a running SHA-256 of every byte that was accepted.
+    struct HashingWriter<'a, W: Write> {
+        inner: &'a mut W,
+        hasher: sha2::Sha256,
+    }
+
+    impl<W: Write> Write for HashingWriter<'_, W> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            use sha2::Digest;
+            let n = self.inner.write(buf)?;
+            self.hasher.update(&buf[..n.min(buf.len())]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    fn hex(digest: &[u8]) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(digest.len() * 2);
+        for b in digest {
+            let _ = write!(out, "{b:02x}");
+        }
+        out
+    }
+
+    fn sha256_of_file(path: &Path) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut file = fs::File::open(path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex(&hasher.finalize()))
     }
 
     fn safe_rel_path(raw: &str, preserve_paths: bool) -> PathBuf {
@@ -645,6 +799,12 @@ pub mod extract {
     }
 
     /// Extract matched live/deleted files read-only into `destination` on separate storage.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Output`] when `destination` lies on the source, [`Error::Usage`] for an
+    /// unparsable filter, and I/O, safety and format errors. A file that fails to stream is
+    /// skipped with an `EXTRACT_FAILED` warning; a failed `verify` adds `VERIFY_MISMATCH`.
     pub fn extract_files(
         source_path: impl AsRef<Path>,
         destination: impl AsRef<Path>,
@@ -660,11 +820,15 @@ pub mod extract {
 
         let collected = collect_candidates(
             src_path,
-            opts.partition,
-            opts.offset,
-            opts.length,
-            &opts.only,
-            false,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &opts.only,
+                quick: false,
+                catalog: None,
+                filters: &opts.filters,
+            },
         )?;
         let filesystem = collected.filesystem;
         let mut warnings = collected.warnings;
@@ -677,10 +841,12 @@ pub mod extract {
             })
             .collect();
 
-        let progress = Progress::new(false);
+        let progress = silent_progress();
         let mut extracted = 0usize;
         let mut skipped = 0usize;
         let mut bytes_written = 0u64;
+        let mut files = Vec::new();
+        let mut verify_failures = 0usize;
 
         let is_fat = crate::fs_fat::app::is_fat(&reader);
         let is_mac = !is_fat && crate::fs_mac::app::is_mac(&reader);
@@ -711,11 +877,15 @@ pub mod extract {
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut file = OpenOptions::new()
+            let mut out_file = OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(&out_path)?;
+            let mut file = HashingWriter {
+                inner: &mut out_file,
+                hasher: sha2::Sha256::default(),
+            };
             let res = if is_fat {
                 crate::fs_fat::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
                     .map(|_| ())
@@ -742,12 +912,44 @@ pub mod extract {
             };
             match res {
                 Ok(()) => {
+                    use sha2::Digest;
                     file.flush()?;
-                    bytes_written += out_path.metadata()?.len();
+                    let streamed = hex(&file.hasher.finalize());
+                    drop(out_file);
+                    let bytes = out_path.metadata()?.len();
+                    bytes_written += bytes;
                     extracted += 1;
+                    let expected = Some(cand.content_sha256.clone()).filter(|h| h.len() == 64);
+                    let verified = if opts.verify {
+                        let on_disk = sha256_of_file(&out_path)?;
+                        let ok = on_disk == streamed
+                            && expected
+                                .as_deref()
+                                .is_none_or(|h| h.eq_ignore_ascii_case(&on_disk));
+                        if !ok {
+                            verify_failures += 1;
+                            warnings.push(format!(
+                                "VERIFY_MISMATCH {}: written {on_disk}, streamed {streamed}, expected {}",
+                                cand.event.path,
+                                expected.as_deref().unwrap_or("unknown")
+                            ));
+                        }
+                        Some(ok)
+                    } else {
+                        None
+                    };
+                    files.push(ExtractedFile {
+                        path: cand.event.path.clone(),
+                        output: out_path.to_string_lossy().into_owned(),
+                        bytes,
+                        deleted: !cand.event.is_live(),
+                        sha256: streamed,
+                        expected_sha256: expected,
+                        verified,
+                    });
                 }
                 Err(e) => {
-                    drop(file);
+                    drop(out_file);
                     let _ = fs::remove_file(&out_path);
                     skipped += 1;
                     warnings.push(format!("EXTRACT_FAILED {}: {e}", cand.event.path));
@@ -761,6 +963,8 @@ pub mod extract {
             skipped,
             bytes_written,
             warnings,
+            files,
+            verify_failures,
         })
     }
 }
@@ -1214,4 +1418,258 @@ pub mod image {
     ) -> Result<ImageReport> {
         create_image(source_path, out_path, opts)
     }
+}
+
+/// Strictly read-only two-image forensic diff across all 8 supported filesystem families.
+pub mod diff {
+    use super::*;
+    use serde::Serialize;
+
+    /// Region and block-diff options controlling [`diff_images`].
+    #[derive(Clone, Debug)]
+    pub struct DiffOptions {
+        pub partition: Option<u32>,
+        pub offset: Option<u64>,
+        pub length: Option<u64>,
+        /// Compare raw or virtual container byte streams block by block.
+        pub blocks: bool,
+        /// Block size in bytes used when `blocks` is `true` (default: 4096).
+        pub block_size: u64,
+    }
+
+    impl Default for DiffOptions {
+        fn default() -> Self {
+            Self {
+                partition: None,
+                offset: None,
+                length: None,
+                blocks: false,
+                block_size: crate::diff::DEFAULT_BLOCK_SIZE,
+            }
+        }
+    }
+
+    /// Metadata describing a created or deleted live file.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct DiffFile {
+        pub path: String,
+        pub size: u64,
+        pub content_sha256: String,
+        pub entropy: Option<f64>,
+        pub mtime: Option<i64>,
+    }
+
+    /// Metadata describing a file present in both images whose hash or size changed.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ModifiedFile {
+        pub path: String,
+        pub before_size: u64,
+        pub after_size: u64,
+        pub before_sha256: String,
+        pub after_sha256: String,
+        pub before_entropy: Option<f64>,
+        pub after_entropy: Option<f64>,
+        pub entropy_delta: Option<f64>,
+        pub before_mtime: Option<i64>,
+        pub after_mtime: Option<i64>,
+        pub ransomware_suspect: bool,
+    }
+
+    /// Metadata describing a deleted+created pair sharing the same non-empty SHA-256.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct RenamedFile {
+        pub before_path: String,
+        pub after_path: String,
+        pub size: u64,
+        pub content_sha256: String,
+        pub entropy: Option<f64>,
+        pub before_mtime: Option<i64>,
+        pub after_mtime: Option<i64>,
+    }
+
+    /// One flagged ransomware-suspect change (entropy jump or prefix-matched encrypted replacement).
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct RansomwareSuspect {
+        /// `"entropy_jump"` or `"deleted_replaced_by_high_entropy"`.
+        pub reason: String,
+        pub before_path: String,
+        pub after_path: String,
+        pub before_size: u64,
+        pub after_size: u64,
+        pub before_sha256: String,
+        pub after_sha256: String,
+        pub before_entropy: Option<f64>,
+        pub after_entropy: Option<f64>,
+        pub entropy_delta: Option<f64>,
+    }
+
+    /// Byte-stream comparison summary produced when [`DiffOptions::blocks`] is `true`.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct BlockDiffReport {
+        pub block_size: u64,
+        pub total_bytes: u64,
+        pub before_bytes: u64,
+        pub after_bytes: u64,
+        pub changed_bytes: u64,
+        pub changed_ratio: f64,
+        /// Merged half-open `[start, end)` byte intervals that differ between the two streams.
+        pub changed_ranges: Vec<[u64; 2]>,
+    }
+
+    /// Full forensic diff report returned by [`diff_images`].
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct DiffReport {
+        pub before: String,
+        pub after: String,
+        pub before_filesystem: String,
+        pub after_filesystem: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub before_container: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub after_container: Option<String>,
+        pub before_source_size: u64,
+        pub after_source_size: u64,
+        pub before_file_count: usize,
+        pub after_file_count: usize,
+        pub unchanged_count: usize,
+        pub created: Vec<DiffFile>,
+        pub deleted: Vec<DiffFile>,
+        pub modified: Vec<ModifiedFile>,
+        pub renamed: Vec<RenamedFile>,
+        pub ransomware_suspect: Vec<RansomwareSuspect>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub block_diff: Option<BlockDiffReport>,
+        pub warnings: Vec<String>,
+    }
+
+    fn push_unique(warnings: &mut Vec<String>, msg: String) {
+        if !warnings.contains(&msg) {
+            warnings.push(msg);
+        }
+    }
+
+    /// Compare two disk/partition images (raw or any supported container) strictly read-only.
+    pub fn diff_images(
+        before: impl AsRef<Path>,
+        after: impl AsRef<Path>,
+        opts: &DiffOptions,
+    ) -> Result<DiffReport> {
+        if opts.blocks && opts.block_size == 0 {
+            return Err(Error::Usage("block_size must be greater than 0".into()));
+        }
+        let before_path = before.as_ref();
+        let after_path = after.as_ref();
+
+        let before_col = collect_candidates(
+            before_path,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &[],
+                quick: true,
+                catalog: None,
+                filters: &[],
+            },
+        )?;
+        let after_col = collect_candidates(
+            after_path,
+            &CollectRequest {
+                partition: opts.partition,
+                offset: opts.offset,
+                length: opts.length,
+                only: &[],
+                quick: true,
+                catalog: None,
+                filters: &[],
+            },
+        )?;
+
+        let before_live: Vec<crate::diff::LiveSnapshot> = before_col
+            .rows
+            .iter()
+            .filter(|c| c.event.is_live())
+            .map(|c| {
+                let entry = crate::api::scan::entry_from_candidate(c);
+                crate::diff::LiveSnapshot::from_entry(&entry)
+            })
+            .collect();
+        let after_live: Vec<crate::diff::LiveSnapshot> = after_col
+            .rows
+            .iter()
+            .filter(|c| c.event.is_live())
+            .map(|c| {
+                let entry = crate::api::scan::entry_from_candidate(c);
+                crate::diff::LiveSnapshot::from_entry(&entry)
+            })
+            .collect();
+
+        let outcome = crate::diff::compare_files(before_live, after_live);
+
+        let mut warnings = Vec::new();
+        for w in before_col
+            .warnings
+            .into_iter()
+            .chain(after_col.warnings)
+            .chain(outcome.warnings)
+        {
+            push_unique(&mut warnings, w);
+        }
+
+        let block_diff = if opts.blocks {
+            let region = make_selection(opts.partition, opts.offset, opts.length);
+            let (b_src, mut b_reader) = region.open(before_path)?;
+            b_src.access()?;
+            let (a_src, mut a_reader) = region.open(after_path)?;
+            a_src.access()?;
+            let diff = crate::diff::diff_blocks(&mut b_reader, &mut a_reader, opts.block_size)?;
+            if b_reader.impaired() {
+                push_unique(
+                    &mut warnings,
+                    "BAD_RANGES before image had unreadable sectors replaced by zeros during block diff."
+                        .to_owned(),
+                );
+            }
+            if a_reader.impaired() {
+                push_unique(
+                    &mut warnings,
+                    "BAD_RANGES after image had unreadable sectors replaced by zeros during block diff."
+                        .to_owned(),
+                );
+            }
+            Some(diff)
+        } else {
+            None
+        };
+
+        Ok(DiffReport {
+            before: before_path.display().to_string(),
+            after: after_path.display().to_string(),
+            before_filesystem: before_col.filesystem,
+            after_filesystem: after_col.filesystem,
+            before_container: before_col.container,
+            after_container: after_col.container,
+            before_source_size: before_col.source_size,
+            after_source_size: after_col.source_size,
+            before_file_count: outcome.before_file_count,
+            after_file_count: outcome.after_file_count,
+            unchanged_count: outcome.unchanged_count,
+            created: outcome.created,
+            deleted: outcome.deleted,
+            modified: outcome.modified,
+            renamed: outcome.renamed,
+            ransomware_suspect: outcome.ransomware_suspect,
+            block_diff,
+            warnings,
+        })
+    }
+}
+
+/// Read-only forensic OS artifact extraction (SQLite deleted records, `.lnk`, `.pf`, `.evtx`,
+/// Windows Registry hives, `Zone.Identifier` ADS, and macOS `com.apple.quarantine` xattrs).
+pub mod artifacts {
+    pub use crate::artifacts::{
+        ArtifactKind, ArtifactOptions, ArtifactsReport, evtx, extract_artifacts, lnk, prefetch,
+        provenance, registry, sqlite,
+    };
 }

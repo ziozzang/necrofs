@@ -708,6 +708,9 @@ fn decode_lzfse_payload(
     if n_literals > n_raw.saturating_add(4) {
         return Err(invalid("LZFSE literal count exceeds output"));
     }
+    if n_matches > n_raw.saturating_add(4) {
+        return Err(invalid("LZFSE match count exceeds output"));
+    }
     let lit_table = build_lit_table(lit_freq)?;
     let l_table = build_val_table(L_STATES, l_freq, &L_EXTRA_BITS, &L_BASE_VALUE)?;
     let m_table = build_val_table(M_STATES, m_freq, &M_EXTRA_BITS, &M_BASE_VALUE)?;

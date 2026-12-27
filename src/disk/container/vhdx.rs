@@ -9,10 +9,7 @@ use super::{
     MAX_BLOCK_BYTES, MAX_TABLE_BYTES, MAX_VIRTUAL_BYTES, err_invalid, invalid_data, le16, le32,
     le64, read_bounded, valid_pow2,
 };
-use crate::{
-    error::Result,
-    safety::platform::{Input, ReadOnlyInput},
-};
+use crate::{error::Result, safety::reader::Backing as Input};
 use std::io;
 
 const SIG_HEAD: &[u8] = b"head";

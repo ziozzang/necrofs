@@ -9,11 +9,7 @@
 use super::{
     MAX_BLOCK_BYTES, MAX_VIRTUAL_BYTES, SECTOR, be32, be64, err_invalid, invalid_data, read_bounded,
 };
-use crate::{
-    error::Result,
-    fs_mac::apfs::decmpfs,
-    safety::platform::{Input, ReadOnlyInput},
-};
+use crate::{error::Result, fs_mac::apfs::decmpfs, safety::reader::Backing as Input};
 use flate2::read::ZlibDecoder;
 use std::{
     io::{self, Read},

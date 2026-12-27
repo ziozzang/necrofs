@@ -139,6 +139,21 @@ impl Lang {
         index.get(english).copied().unwrap_or(english)
     }
 
+    /// Translate a short text whose English words also mean something else, such as the health
+    /// badge "OK" beside the button "OK". The key names the place before a colon, and English
+    /// shows what follows it.
+    pub(super) fn tag(self, key: &'static str) -> &'static str {
+        let english = key.split_once(':').map_or(key, |(_, shown)| shown);
+        let language = &LANGUAGES[self.0];
+        if language.table.is_empty() {
+            return english;
+        }
+        let index = language
+            .index
+            .get_or_init(|| language.table.iter().copied().collect());
+        index.get(key).copied().unwrap_or(english)
+    }
+
     /// Column heading for file lifecycle kind (4 cols: EN `Kind`, KO `구분`).
     pub(super) fn file_kind_header(self) -> &'static str {
         if self.code() == "ko" {
@@ -217,6 +232,7 @@ impl Lang {
             "ntfs_mft" => self.t("Read MFT records"),
             "ntfs_candidates" => self.t("Check deleted MFT records"),
             "f2fs_candidates" => self.t("Check F2FS candidates"),
+            "image_bytes" => self.t("Copy the source"),
             "dump_files" => self.t("Write recovered files"),
             "verify_files" => self.t("Read back and verify"),
             other => other,
@@ -345,6 +361,7 @@ mod tests {
             include_str!("help.rs"),
             include_str!("model.rs"),
             include_str!("part_ui.rs"),
+            include_str!("tools.rs"),
         ]
         .map(|file| {
             file.split("#[cfg(test)]\nmod tests {")
@@ -353,7 +370,7 @@ mod tests {
         });
         let mut used = std::collections::BTreeSet::from([crate::tui::help::TEXT.to_owned()]);
         for file in code {
-            for call in [".t(", ".say(", "field("] {
+            for call in [".t(", ".say(", "field(", ".tag("] {
                 used.extend(file.split(call).skip(1).filter_map(literal));
             }
         }

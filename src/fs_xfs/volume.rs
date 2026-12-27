@@ -192,17 +192,22 @@ impl Volume {
         if node.kind != "file" {
             return None;
         }
+        let max_size = media.len().saturating_mul(2).max(16 << 20);
+        if node.size > max_size {
+            return None;
+        }
         let mut hasher = MultiHasher::new();
         let bs = u64::from(self.sb.blocksize);
+        let zeros = vec![0u8; bs as usize];
+        let mut buf = vec![0u8; bs as usize];
         let mut remaining = node.size;
         let mut logical = 0u64;
         for ext in &node.extents {
             while logical < ext.startoff && remaining > 0 {
                 let take = remaining.min(bs) as usize;
-                let zeros = vec![0u8; take];
-                hasher.update(&zeros);
+                hasher.update(&zeros[..take]);
                 remaining -= take as u64;
-                logical += 1;
+                logical = logical.saturating_add(1);
             }
             for i in 0..ext.blockcount {
                 if remaining == 0 {
@@ -210,21 +215,20 @@ impl Volume {
                 }
                 let take = remaining.min(bs) as usize;
                 if ext.unwritten {
-                    hasher.update(&vec![0u8; take]);
+                    hasher.update(&zeros[..take]);
                 } else {
                     let fsbno = ext.startblock.checked_add(i)?;
                     let off = self.sb.fsblock_to_byte(fsbno)?;
-                    let mut buf = vec![0u8; take];
-                    media.read(off, &mut buf).ok()?;
-                    hasher.update(&buf);
+                    media.read(off, &mut buf[..take]).ok()?;
+                    hasher.update(&buf[..take]);
                 }
                 remaining -= take as u64;
-                logical += 1;
+                logical = logical.saturating_add(1);
             }
         }
         while remaining > 0 {
             let take = remaining.min(bs) as usize;
-            hasher.update(&vec![0u8; take]);
+            hasher.update(&zeros[..take]);
             remaining -= take as u64;
         }
         Some(hasher.finalize().sha256)
@@ -336,10 +340,22 @@ impl Volume {
         let mut any_nonzero = false;
         let mut read_error = false;
         let zeros = vec![0u8; bs as usize];
+        let max_size = media.len().saturating_mul(2).max(16 << 20);
+        let effective_size = event.size.min(max_size);
+        if event.size > max_size {
+            damaged.push([max_size, event.size]);
+            read_error = true;
+            event.evidence.flags.push("IMPLAUSIBLE_FILE_SIZE".into());
+            event.evidence.details.push(format!(
+                "Claimed file size ({} bytes) exceeds plausible sparse bound ({max_size} bytes)",
+                event.size
+            ));
+        }
 
         let mut ext_idx = 0usize;
-        let n_logical = event.size.div_ceil(bs);
-        for logical in 0..n_logical {
+        let n_logical = effective_size.div_ceil(bs);
+        let mut logical = 0u64;
+        while logical < n_logical {
             while ext_idx < extents.len()
                 && extents[ext_idx]
                     .startoff
@@ -348,11 +364,38 @@ impl Volume {
             {
                 ext_idx += 1;
             }
+            let Some(ext) = extents.get(ext_idx) else {
+                // Trailing sparse hole: stream in block-sized zero chunks.
+                let mut left = effective_size.saturating_sub(logical.saturating_mul(bs));
+                while left > 0 {
+                    let take = left.min(bs) as usize;
+                    out.write_all(&zeros[..take])?;
+                    hasher.update(&zeros[..take]);
+                    left -= take as u64;
+                }
+                break;
+            };
+            if ext.startoff > logical {
+                let gap_end = ext.startoff.min(n_logical);
+                let byte_start = logical.saturating_mul(bs);
+                let byte_end = gap_end.saturating_mul(bs).min(effective_size);
+                let mut left = byte_end.saturating_sub(byte_start);
+                while left > 0 {
+                    let take = left.min(bs) as usize;
+                    out.write_all(&zeros[..take])?;
+                    hasher.update(&zeros[..take]);
+                    left -= take as u64;
+                }
+                logical = gap_end;
+                continue;
+            }
             let byte_off = logical.saturating_mul(bs);
-            let count = (event.size.saturating_sub(byte_off)).min(bs) as usize;
-            let active = extents
-                .get(ext_idx)
-                .filter(|e| e.startoff <= logical && logical < e.startoff + e.blockcount);
+            let count = effective_size.saturating_sub(byte_off).min(bs) as usize;
+            let active = (ext.startoff <= logical
+                && logical < ext.startoff.saturating_add(ext.blockcount))
+            .then_some(ext);
+            let cur_logical = logical;
+            logical += 1;
             if let Some(ext) = active {
                 total_blocks += 1;
                 if ext.unwritten {
@@ -363,7 +406,7 @@ impl Volume {
                     hasher.update(&zeros[..count]);
                     continue;
                 }
-                let rel = logical - ext.startoff;
+                let rel = cur_logical - ext.startoff;
                 let Some(fsbno) = ext.startblock.checked_add(rel) else {
                     mark_damage(&mut damaged, byte_off, count);
                     read_error = true;

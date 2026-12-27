@@ -310,3 +310,21 @@ D144. 작업 20D는 `necrofs`를 공개 Rust 라이브러리 크레이트(`src/l
 D145. 순수 Rust 읽기 전용 S.M.A.R.T. 상태 점검·하드웨어 식별은 `smartctl`을 호출하지 않고 `src/smart/`(`nvme`, `ata`, `health`, `platform`, `mod`)에 둔다. Linux는 읽기 전용 SAT-4/NVMe ioctl, Windows는 읽기 전용 OS 저장장치 질의, macOS는 정직한 폴백을 사용한다. 고장 징후는 `CRITICAL_IMAGING_RECOMMENDED`, 일반 파일은 `NOT_A_PHYSICAL_DISK`로 보고하며 `--agent` 모드에서 허용한다.
 
 D146. Norton Ghost 방식 스마트 이미징(`image create --used-only`)과 직접 디스크·파티션 복제(`necrofs clone`, `src/clone.rs`)는 정상 Ext2/3/4·FAT12/16/32·exFAT·NTFS·HFS+/HFSX 할당 비트맵을 재사용하고 불가 시 `BITMAP_UNAVAILABLE_FULL_COPY`로 정직하게 전체 복사한다. `clone`은 예비 GPT 재배치, `--auto-expand`, 스테이징 기반 `--auto-shrink`(원본 미수정), `--new-uuids`, 기본 재읽기 검증을 이중 플래그 쓰기 관문(`--agent`는 종료 22 `HUMAN_REQUIRED` 거부, 디스크 전용 기록) 아래 수행한다. `src/part_resize/ext.rs`의 `EXT4_BG_BLOCK_UNINIT` 마지막 부분 그룹 수정도 포함한다.
+
+## C ABI와 Python 바인딩 (`ffi/`, `python/`)
+
+D147. C 인터페이스는 워크스페이스 멤버 `ffi/`(`necrofs-ffi`, 크레이트 종류 `cdylib`·`staticlib`·`rlib`; `rlib`은 `ffi/tests`가 내보낸 함수를 직접 부르기 위한 것)에 둔다. `necrofs`를 `default-features = false`로 쓰고 외부 크레이트를 더하지 않는다: 옵션과 결과는 기존 `serde_json`으로 만든 JSON 텍스트이고, 헤더 `ffi/include/necrofs.h`는 생성하지 않고 손으로 쓰며(`cbindgen` 없음), Python은 `pyo3` 대신 표준 `ctypes`를 쓴다. 읽기 전용 작업만 내보낸다. 결과는 호출자가 소유하는 C 문자열로 `necrofs_string_free`로 해제하고, `necrofs_version`은 정적 문자열, `necrofs_last_error`는 같은 스레드의 다음 호출 전까지 빌린 문자열이다. 모든 진입점은 `catch_unwind` 안에서 돌아 패닉을 `PANIC`으로 알리고 C로 풀려 나가지 않는다. 알 수 없는 옵션 키는 거부해 오타가 조용히 무시되지 않게 한다. C·Python 바인딩의 `extract`는 기본으로 검증하고(`verify: true`), Rust `ExtractOptions::verify`는 호환을 위해 `false`로 둔다. 라이브러리 호출은 아무것도 출력하지 않는 진행 카운터를 써서 임베딩한 프로그램의 stderr에 쓰지 않는다. 루트 패키지가 기본 워크스페이스 멤버로 남으므로 `cargo build`, `cargo test`, `scripts/package.py`, `scripts/third_party_licenses.py`, `release.yml`은 이전과 똑같이 `necrofs` 실행 파일에 작용한다.
+
+## v0.9.0: 비교, 암호화 해제·볼륨 관리자, 원격·아티팩트, NTFS/HFS+ 쓰기, TUI 워크플로, 퍼징 견고화
+
+D148. 두 이미지 포렌식 비교(`src/diff.rs`, `necrofs diff`, `necrofs::diff`)는 외부 크레이트 없이 기존 빠른 생존 파일 스캔을 8개 파일시스템 계열과 지원 컨테이너 전체에서 재사용한다. 이름 변경은 비어 있지 않은 정확히 같은 SHA-256으로 1:1 매칭하고, 랜섬웨어 의심 항목은 엔트로피 급등(`>= 1.5` 상승해 `>= 7.8` 도달) 또는 접두사 일치 고엔트로피 교체로 표시하며, `--blocks`는 병합된 반열림 변경 구간을 계산한다. 철저히 읽기 전용이며 `--agent`에서 허용한다.
+
+D149. 사용자 키 복호화와 볼륨 조합은 `src/disk/volmgr/`(`crypto`, `lvm2`, `mdadm`, `luks`, `bitlocker`, `mod`)에 두고 `BlockReader`의 `ReaderBacking::Volume` 계층 뒤에 감싼다(외부 크레이트 없는 순수 Rust AES/XTS/CCM/PBKDF2/Argon2). LUKS1/2, BitLocker 48자리 복구 암호(AES-128/256-XTS), LVM2 linear/striped, mdadm v1.2 RAID0/1/5(1개 누락 저하 모드 XOR 복원 포함)를 지원한다. 비밀값은 출력하지 않으며 실패는 `UNLOCK_FAILED`(종료 20)로 반환한다.
+
+D150. 원격 HTTP/HTTPS 바이트 범위 읽기(`src/disk/remote.rs`)는 선택 `ureq`(`feature = "update"`)를 재사용하는 `safety::reader::Backing::{Local, Remote}`를 도입해 64 KiB LRU 캐시(최대 16 MiB RAM, 최대 1 MiB 병합 요청)와 컨테이너 자동 인식을 제공한다. 변경 명령은 원격 URL을 `REMOTE_SOURCE_READONLY`(종료 22)로 거부한다. `image create --out -`는 제네릭 `HashingWriter`로 스트리밍하고 표준 출력에서의 `--json`/`--agent`를 거부한다. OS 아티팩트 추출(`src/artifacts/`, `necrofs artifacts`)은 모든 파일시스템과 원격 URL에서 읽기 전용으로 동작한다.
+
+D151. 마운트 없는 파일 쓰기(`fs put`, `fs mkdir`, `fs rm`, TUI `P`)를 기존 드라이런/`--out-image`/이중 플래그 관문 아래 NTFS(`src/fs_write/ntfs.rs`, `/usr/bin/ntfsfix -n` 종료 0 검증)와 HFS+/HFSX(`src/fs_write/hfs.rs`)로 확장한다. APFS·FAT12는 `FS_WRITE_UNSUPPORTED`, BitLocker는 `BITLOCKER_ENCRYPTED`로 거부한다.
+
+D152. TUI 기능 통합(`src/tui/tools.rs`, `src/tui/{app,engine,form,help,lang,model,view}.rs`)은 TUI 안에서 표준 출력에 쓰지 않는 내부 `check_report`, `create_report`, `clone_report` 헬퍼를 재사용해 `h`(S.M.A.R.T.), `k`/`R`(검사·복구), `g`(이미징·복제 마법사), `i`(포렌식 열·SHA-1/MD5), `F4` 플래그/MACB 필터를 영문·한국어 대등하게 제공한다(한국어 번역 135건 추가).
+
+D153. 파서 견고성 시험(`src/fuzzing.rs`, `tests/fuzz_all.rs`)은 외부 `cargo-fuzz` 대신 외부 크레이트 없는 결정적 변형 퍼징 하니스(CLI/에이전트 훅용 스레드 로컬 표준 출력 캡처 포함)로 43개 대상을 덮고 기본 실행 시간을 약 10초로 유지한다. 발견한 결함 7건(AFF4 Turtle UTF-8 이스케이프 패닉, HFS+/FAT 과대 사전 할당, LZFSE `n_matches` 정지, XFS/NTFS/F2FS/Btrfs/APFS 비현실적 파일 크기 정지/오버플로)을 운영 코드에서 고치고 결정적 회귀 시험을 추가했다.

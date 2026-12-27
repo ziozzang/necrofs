@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -1726,6 +1726,13 @@ pub(crate) fn run(opts: CloneArgs, output: Output) -> Result<()> {
     if output.agent {
         return Err(Error::AgentOverride);
     }
+    let json = opts.json;
+    clone_report(opts)?.emit(json, output)
+}
+
+/// Plan or carry out a clone and return what `necrofs clone` reports, without printing anything.
+/// The caller refuses agents. Writing still needs both write options, exactly as on the command line.
+pub(crate) fn clone_report(opts: CloneArgs) -> Result<img_mod::Created> {
     let write_requested =
         !opts.dry_run && (opts.allow_write || opts.i_understand_this_erases.is_some());
     if write_requested {
@@ -1761,6 +1768,12 @@ pub(crate) fn run(opts: CloneArgs, output: Output) -> Result<()> {
     warnings.extend(src.warnings());
 
     // Validate and resolve destination target.
+    if crate::disk::remote::is_remote_url(&opts.target) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: clone --target {} is a remote HTTP/HTTPS URL; remote sources are strictly read-only",
+            opts.target.display()
+        )));
+    }
     let target_meta = fs::symlink_metadata(&opts.target)
         .map_err(|e| Error::Output(format!("target {} unavailable: {e}", opts.target.display())))?;
     if target_meta.file_type().is_symlink() {
@@ -2086,33 +2099,26 @@ pub(crate) fn run(opts: CloneArgs, output: Output) -> Result<()> {
             "warnings": warnings,
             "notice": DISK_ONLY_NOTICE_EN,
         });
-        if opts.json {
-            return output.report(&report);
-        }
-        let mut stdout = io::stdout().lock();
-        writeln!(
-            stdout,
+        let mut lines = vec![format!(
             "Dry run: would clone {} ({source_size} bytes) -> {} ({target_size} bytes, smart={}, allocated={allocated_bytes}, skipped_free={skipped_free_bytes})",
             src.path.display(),
             target_src.path.display(),
             opts.smart,
-        )?;
+        )];
         if let Some(rp) = &resize_plan_json {
-            writeln!(
-                stdout,
+            lines.push(format!(
                 "Planned resize: {} {} ({} -> {} bytes)",
                 rp["filesystem"].as_str().unwrap_or("?"),
                 rp["direction"].as_str().unwrap_or("?"),
                 rp["current_bytes"].as_u64().unwrap_or(0),
                 rp["target_bytes"].as_u64().unwrap_or(0),
-            )?;
+            ));
         }
-        writeln!(
-            stdout,
+        lines.push(format!(
             "No bytes were written. Pass --allow-write --i-understand-this-erases {} to clone.",
             opts.target.display()
-        )?;
-        return Ok(());
+        ));
+        return Ok(img_mod::Created { report, lines });
     }
 
     // Re-check source and target identity right before opening target read-write.
@@ -2402,23 +2408,18 @@ pub(crate) fn run(opts: CloneArgs, output: Output) -> Result<()> {
         "warnings": warnings,
         "notice": DISK_ONLY_NOTICE_EN,
     });
-    if opts.json {
-        return output.report(&report);
-    }
-    let mut stdout = io::stdout().lock();
-    writeln!(
-        stdout,
+    let mut lines = vec![format!(
         "Cloned {} ({source_size} bytes) -> {} ({target_size} bytes, smart={}, skipped_free={skipped_free_bytes}, verified={})",
         src.path.display(),
         target_src.path.display(),
         opts.smart,
         if verify { "yes" } else { "skipped" },
-    )?;
+    )];
     if let Some(sha) = verified_sha256 {
-        writeln!(stdout, "Verified SHA-256: {sha}")?;
+        lines.push(format!("Verified SHA-256: {sha}"));
     }
-    writeln!(stdout, "{DISK_ONLY_NOTICE_EN}")?;
-    Ok(())
+    lines.push(DISK_ONLY_NOTICE_EN.to_owned());
+    Ok(img_mod::Created { report, lines })
 }
 
 #[cfg(test)]
@@ -2479,7 +2480,7 @@ mod tests {
         let img = dir.path().join("rand.bin");
         fs::write(&img, vec![0xa5u8; 64 * 1024]).unwrap();
         let src = Source::resolve(&img).unwrap();
-        let reader = BlockReader::open_raw(&src.path, &src.metadata).unwrap();
+        let reader = BlockReader::open_raw(&src.path, src.local_metadata().unwrap()).unwrap();
         let m = allocated_ranges(&reader, 0, reader.length);
         assert!(!m.exact_bitmap);
         assert_eq!(m.allocated_bytes, reader.length);
@@ -2501,7 +2502,7 @@ mod tests {
         data[4096..8192].fill(0x42);
         fs::write(&img, &data).unwrap();
         let src = Source::resolve(&img).unwrap();
-        let mut reader = BlockReader::open_raw(&src.path, &src.metadata).unwrap();
+        let mut reader = BlockReader::open_raw(&src.path, src.local_metadata().unwrap()).unwrap();
         let ranges = vec![ByteRange {
             offset: 4096,
             length: 4096,

@@ -393,7 +393,7 @@ impl PartPlan {
     pub(crate) fn load(path: &Path) -> Result<Self> {
         refuse_readonly_container(path)?;
         let src = Source::resolve(path)?;
-        let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+        let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
         let disk_size = reader.length;
         let reported_sector = reader.sector_size();
         let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
@@ -516,7 +516,7 @@ impl PartPlan {
             }
             Scheme::Mbr => {
                 let src = Source::resolve(&self.source_path)?;
-                let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+                let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
                 let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
                 let m = mbr::init(&read_at, self.disk_size, self.sector_size)?;
                 PartTable::Mbr(m)
@@ -1031,7 +1031,7 @@ impl PartPlan {
 
     pub(crate) fn scan_recoverable(&self) -> Result<Vec<recover::RecoveredFs>> {
         let src = Source::resolve(&self.source_path)?;
-        let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+        let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
         let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
         let gaps: Vec<(u64, u64)> = self
             .after
@@ -1064,7 +1064,7 @@ impl PartPlan {
                 Scheme::Gpt => PartTable::Gpt(gpt::init(self.disk_size, self.sector_size)?),
                 Scheme::Mbr => {
                     let src = Source::resolve(&self.source_path)?;
-                    let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+                    let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
                     let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
                     PartTable::Mbr(mbr::init(&read_at, self.disk_size, self.sector_size)?)
                 }
@@ -1444,7 +1444,7 @@ fn save_prewrite_backup(
             "backup file path cannot be the same as the target disk/image".into(),
         ));
     }
-    let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+    let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
     let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
     backup::save(
         &read_at,
@@ -1544,6 +1544,12 @@ pub(crate) fn read_table(
 /// Detected from magic bytes via `crate::disk::container::detect` (never by extension alone,
 /// except to add a helpful `READONLY_CONTAINER` prefix when a corrupt container fails to parse).
 pub(crate) fn refuse_readonly_container(path: &Path) -> Result<()> {
+    if crate::disk::remote::is_remote_url(path) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: {} is a remote HTTP/HTTPS source and cannot be edited in place",
+            path.display()
+        )));
+    }
     let meta = fs::metadata(path)?;
     if !meta.is_file() {
         return Ok(());
@@ -1552,7 +1558,8 @@ pub(crate) fn refuse_readonly_container(path: &Path) -> Result<()> {
     if file.is_device() {
         return Ok(());
     }
-    match crate::disk::container::detect(path, &file, raw_len) {
+    let backing = crate::safety::reader::Backing::Local(file);
+    match crate::disk::container::detect(path, &backing, raw_len) {
         Ok(Some(c)) => Err(Error::Output(format!(
             "READONLY_CONTAINER: {} is a virtual disk or forensic container ({}), which necrofs opens read-only. Convert it to a raw .img file with `necrofs image create` before editing partitions.",
             path.display(),
@@ -2256,7 +2263,7 @@ fn cmd_resize(a: ResizeArgs, output: Output) -> Result<()> {
 fn cmd_list(args: ListArgs, output: Output) -> Result<()> {
     let plan = PartPlan::load(&args.source)?;
     let src = Source::resolve(&plan.source_path)?;
-    let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+    let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
     let json_val = serialize_table(&plan.before, Some(&reader));
     if args.json || output.agent {
         let mut val = json_val;
@@ -2292,7 +2299,7 @@ fn cmd_backup(args: BackupArgs, output: Output) -> Result<()> {
         ));
     }
     let src = Source::resolve(&plan.source_path)?;
-    let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+    let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
     let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
     let header = backup::save(
         &read_at,
@@ -2332,7 +2339,7 @@ fn cmd_restore_backup(args: RestoreBackupArgs, output: Output) -> Result<()> {
     )?;
     refuse_readonly_container(&args.source)?;
     let src = Source::resolve(&args.source)?;
-    let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+    let reader = BlockReader::open_raw(&src.path, src.local_metadata()?)?;
     let disk_size = reader.length;
     drop(reader);
     let loaded = backup::load_and_verify(&args.backup, disk_size)?;

@@ -106,15 +106,17 @@ pub(crate) fn decode(bytes: &[u8], base_vcn: u64, max_runs: usize) -> Result<Vec
 /// Convert NTFS `DataRun` entries into the shared `fs_ext::Run` list used by manifests and TUI.
 ///
 /// Sparse runs become `unwritten: true` with `physical: 0`. Runs whose cluster count does not
-/// fit in `u32` are split cleanly into `u32`-sized pieces.
+/// fit in `u32` are split cleanly into `u32`-sized pieces (capped to avoid hostile run lengths).
 pub(crate) fn to_ext_runs(runs: &[DataRun]) -> Vec<Run> {
+    const MAX_PIECES_PER_RUN: usize = 1024;
     let mut out = Vec::new();
     for r in runs {
         let mut logical = r.vcn;
         let mut physical = r.lcn.unwrap_or(0);
         let mut remaining = r.length;
         let unwritten = r.lcn.is_none();
-        while remaining > 0 {
+        let mut pieces = 0usize;
+        while remaining > 0 && pieces < MAX_PIECES_PER_RUN {
             let chunk = remaining.min(u64::from(u32::MAX)) as u32;
             out.push(Run {
                 logical,
@@ -127,22 +129,31 @@ pub(crate) fn to_ext_runs(runs: &[DataRun]) -> Vec<Run> {
                 physical = physical.saturating_add(u64::from(chunk));
             }
             remaining -= u64::from(chunk);
+            pieces += 1;
         }
     }
     out
 }
 
-/// Split a sorted runlist into compression-unit slices of `unit_clusters` VCNs each.
+/// Split a sorted runlist into compression-unit slices of `unit_clusters` VCNs each,
+/// stopping at `max_vcn` so a hostile run length cannot loop forever or exhaust memory.
 ///
 /// Each returned element is `(unit_start_vcn, slices_inside_unit)`.
-pub(crate) fn slice_by_unit(runs: &[DataRun], unit_clusters: u64) -> Vec<(u64, Vec<DataRun>)> {
-    if unit_clusters == 0 || runs.is_empty() {
+pub(crate) fn slice_by_unit(
+    runs: &[DataRun],
+    unit_clusters: u64,
+    max_vcn: u64,
+) -> Vec<(u64, Vec<DataRun>)> {
+    if unit_clusters == 0 || runs.is_empty() || max_vcn == 0 {
         return Vec::new();
     }
     let mut units: Vec<(u64, Vec<DataRun>)> = Vec::new();
     for &run in runs {
+        if run.vcn >= max_vcn {
+            break;
+        }
         let mut vcn = run.vcn;
-        let mut rem = run.length;
+        let mut rem = run.length.min(max_vcn - run.vcn);
         let mut lcn = run.lcn;
         while rem > 0 {
             let unit_start = (vcn / unit_clusters) * unit_clusters;

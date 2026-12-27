@@ -35,6 +35,31 @@ pub(super) const ENGINES: [Engine; 9] = [
     Engine::Live,
 ];
 
+/// Forensic flags the scan may set on a file, with the short badge shown in the list.
+pub(super) const FLAGS: [(&str, &str); 4] = [
+    (crate::forensics::FLAG_HASHSET_MATCH, "HASH"),
+    (crate::forensics::FLAG_HIGH_ENTROPY_MISMATCH, "ENT!"),
+    (crate::forensics::FLAG_EXT_MIME_MISMATCH, "MIME!"),
+    (crate::forensics::FLAG_TIMESTOMP_SUSPECT, "STOMP"),
+];
+
+/// Badges of the flags a file carries, in the order of `FLAGS`.
+pub(super) fn badges(c: &Candidate) -> Vec<&'static str> {
+    FLAGS
+        .iter()
+        .filter(|(flag, _)| has_flag(c, flag))
+        .map(|(_, badge)| *badge)
+        .collect()
+}
+
+/// Whether the file carries a flag, decided by the filter predicate of the command line.
+pub(super) fn has_flag(c: &Candidate, flag: &str) -> bool {
+    crate::forensics::matches_predicate(&Predicate::Flag(flag.to_owned()), c)
+}
+
+/// The file's own dates, in the order created, modified, changed, accessed.
+pub(super) const MACB: usize = 4;
+
 /// One committed or damaged journal transaction, without its block contents.
 pub(super) struct Transaction {
     pub seq: u32,
@@ -320,6 +345,10 @@ pub(super) struct Filter {
     pub kinds: [bool; 3],
     pub states: [bool; 5],
     pub engines: [bool; 9],
+    /// Flags every shown file must carry. None ticked means no condition.
+    pub flags: [bool; 4],
+    /// From and before for created, modified, changed and accessed.
+    pub macb: [(Option<i64>, Option<i64>); MACB],
 }
 
 impl Default for Filter {
@@ -332,6 +361,8 @@ impl Default for Filter {
             kinds: [true; 3],
             states: [true; 5],
             engines: [true; 9],
+            flags: [false; 4],
+            macb: [(None, None); MACB],
         }
     }
 }
@@ -339,6 +370,22 @@ impl Default for Filter {
 impl Filter {
     pub(super) fn active(&self) -> bool {
         *self != Self::default()
+    }
+    /// The command line's predicates for the file's own dates.
+    fn dates(&self) -> Vec<Predicate> {
+        type Pair = (fn(i64) -> Predicate, fn(i64) -> Predicate);
+        let pairs: [Pair; MACB] = [
+            (Predicate::CreatedAfter, Predicate::CreatedBefore),
+            (Predicate::MtimeAfter, Predicate::MtimeBefore),
+            (Predicate::CtimeAfter, Predicate::CtimeBefore),
+            (Predicate::AtimeAfter, Predicate::AtimeBefore),
+        ];
+        let mut out = Vec::new();
+        for ((from, before), (after, until)) in self.macb.iter().zip(pairs) {
+            out.extend(from.map(after));
+            out.extend(before.map(until));
+        }
+        out
     }
     /// Time and owner use the engine's own predicate. Several kinds, states or engines may be accepted.
     fn accepts(&self, engine: &Scan, c: &Candidate, name: &str) -> bool {
@@ -355,6 +402,10 @@ impl Filter {
                 .iter()
                 .zip(self.engines)
                 .any(|(e, on)| on && *e == c.event.evidence.engine)
+            && FLAGS
+                .iter()
+                .zip(self.flags)
+                .all(|((flag, _), on)| !on || has_flag(c, flag))
             && (self.name.is_empty() || found_in(&self.name, name))
     }
 }
@@ -437,6 +488,7 @@ impl Listing {
         engine
             .predicates
             .extend(self.filter.before.map(Predicate::Before));
+        engine.predicates.extend(self.filter.dates());
         self.accepted = found
             .rows
             .iter()

@@ -9,10 +9,11 @@ use super::{
     form,
     lang::Lang,
     link::{self, DiskRow},
-    model::{Depth, Findings, Item, Listing, deleted},
+    model::{Depth, Findings, Item, Listing, badges, deleted},
     region,
     screen::{Rect, Screen, Style},
     text::{self, grouped, short},
+    tools,
     trace::Tone,
 };
 use crate::progress::Reading;
@@ -286,7 +287,18 @@ fn disk_row(app: &App, d: &DiskRow, width: usize) -> Row {
         ""
     };
     let name = 10;
-    let model = width.saturating_sub(name + 5 + 4 + 6 + 4);
+    let model = width.saturating_sub(name + 5 + 4 + 4 + 6 + 5);
+    let health = app.health.get(&d.path);
+    let t = app.theme;
+    let tone = match health {
+        Some(Some(r)) => match r.status {
+            crate::smart::HealthStatus::Healthy => Some(t.good()),
+            crate::smart::HealthStatus::Warning => Some(t.marked()),
+            crate::smart::HealthStatus::CriticalImagingRecommended => Some(t.damaged()),
+            crate::smart::HealthStatus::Unsupported => None,
+        },
+        _ => None,
+    };
     Row {
         cells: vec![
             (
@@ -296,6 +308,7 @@ fn disk_row(app: &App, d: &DiskRow, width: usize) -> Row {
             (text::head(d.model.as_deref().unwrap_or("-"), model), model),
             (text::right(&short(d.size), 5), 5),
             (text::head(&d.bus, 4), 4),
+            (tools::badge(l, health).to_owned(), 4),
             (state.to_owned(), 6),
         ],
         style: if fresh {
@@ -304,7 +317,7 @@ fn disk_row(app: &App, d: &DiskRow, width: usize) -> Row {
             app.theme.panel()
         },
         state: None,
-        kind: None,
+        kind: tone,
         marked: false,
     }
 }
@@ -355,6 +368,12 @@ fn disks(app: &mut App, s: &mut Screen, r: Rect) {
     };
     let room = r.w.saturating_sub(4);
     let mut lines: Vec<(String, Style)> = Vec::new();
+    if let Some(d) = chosen
+        && tools::failing(app.health.get(&d.path))
+    {
+        let banner = format!("! {} (g)", l.t("Make an image before scanning"));
+        lines.push((text::head(&banner, room), t.damaged()));
+    }
     let note = match (&app.disks, chosen) {
         (None, _) => l.t("Reading the disk list..."),
         (Some(Err(e)), _) => &e.detail,
@@ -699,8 +718,45 @@ fn file_row(
     let status = c.event.status.as_str();
     let kind = c.event.kind.as_str();
     let mut cells = Vec::new();
-    let mut name = width.saturating_sub(5 + 4 + 6 + 3);
     let wide = width >= 60;
+    if app.forensic {
+        let (mime, flags) = forensic_widths(width);
+        let mut name = width.saturating_sub(5 + 4 + flags + 3);
+        if mime > 0 {
+            name = name.saturating_sub(mime + 1);
+        }
+        let mark = if marked { "*" } else { " " };
+        let room = name.saturating_sub(1);
+        let label = if full_path {
+            text::tail(&label, room)
+        } else {
+            text::head(&label, room)
+        };
+        cells.push((format!("{mark}{label}"), name));
+        cells.push((text::right(&short(c.event.size), 5), 5));
+        let entropy = c
+            .entropy
+            .map_or_else(|| "-".to_owned(), |e| format!("{e:.2}"));
+        cells.push((text::right(&entropy, 4), 4));
+        if mime > 0 {
+            let shown = c.mime.as_deref().unwrap_or("-");
+            cells.push((text::head(shown, mime), mime));
+        }
+        let found = badges(c);
+        cells.push((text::head(&found.join(" "), flags), flags));
+        return Row {
+            cells,
+            style: app.theme.panel(),
+            kind: None,
+            state: Some(if found.is_empty() {
+                app.theme.faint()
+            } else {
+                app.theme.damaged()
+            }),
+            marked,
+        };
+    }
+    let mut name = width.saturating_sub(5 + 4 + 6 + 3);
     if wide {
         name = name.saturating_sub(17);
     }
@@ -731,6 +787,16 @@ fn file_row(
     }
 }
 
+/// Widths of the MIME and flag columns in the forensic view. A narrow list has no MIME column.
+fn forensic_widths(width: usize) -> (usize, usize) {
+    if width >= 60 { (12, 21) } else { (0, 11) }
+}
+
+/// Rows under a file list: the divider and its lines. The forensic view adds three hashes.
+fn footer_rows(app: &App) -> usize {
+    if app.forensic { 5 } else { 3 }
+}
+
 /// Details of the file under the cursor, and the marked total when there is one.
 fn file_footer(app: &App, s: &mut Screen, r: Rect, y: usize) {
     let t = app.theme;
@@ -745,6 +811,18 @@ fn file_footer(app: &App, s: &mut Screen, r: Rect, y: usize) {
         _ => listing.items.get(app.file_cursor.at),
     };
     match item {
+        Some(Item::File(row) | Item::Moment(row, _)) if app.forensic => {
+            let c = &found.rows[*row];
+            lines.push((text::tail(&found.path(*row), room), t.folder()));
+            for (label, hash) in [
+                ("SHA-256", Some(c.content_sha256.as_str())),
+                ("SHA-1", c.content_sha1.as_deref()),
+                ("MD5", c.content_md5.as_deref()),
+            ] {
+                let hash = hash.filter(|h| !h.is_empty()).unwrap_or("-");
+                lines.push((text::head(&format!("{label} {hash}"), room), t.panel()));
+            }
+        }
         Some(Item::File(row) | Item::Moment(row, _)) => {
             let c = &found.rows[*row];
             lines.push((text::tail(&found.path(*row), room), t.folder()));
@@ -839,16 +917,34 @@ fn empty(app: &App, s: &mut Screen, r: Rect) {
     }
 }
 
-fn file_header(l: Lang, width: usize, sort: &Listing) -> Vec<(String, usize)> {
+fn file_header(app: &App, width: usize, sort: &Listing) -> Vec<(String, usize)> {
     use super::model::SortKey;
+    let l = app.lang;
     let arrow = |key: SortKey| match (sort.sort == key, sort.descending) {
         (false, _) => "",
         (true, false) => "▼",
         (true, true) => "▲",
     };
+    let size = format!("{}{}", l.t("Size"), arrow(SortKey::Size));
+    if app.forensic {
+        let (mime, flags) = forensic_widths(width);
+        let mut name = width.saturating_sub(5 + 4 + flags + 3);
+        if mime > 0 {
+            name = name.saturating_sub(mime + 1);
+        }
+        let mut cells = vec![
+            (format!(" {}{}", l.t("Name"), arrow(SortKey::Name)), name),
+            (text::right(&size, 5), 5),
+            (text::right(l.t("Ent."), 4), 4),
+        ];
+        if mime > 0 {
+            cells.push(("MIME".to_owned(), mime));
+        }
+        cells.push((l.t("Flags").to_owned(), flags));
+        return cells;
+    }
     let wide = width >= 60;
     let name = width.saturating_sub(5 + 4 + 6 + 3 + if wide { 17 } else { 0 });
-    let size = format!("{}{}", l.t("Size"), arrow(SortKey::Size));
     let mut cells = vec![
         (format!(" {}{}", l.t("Name"), arrow(SortKey::Name)), name),
         (text::right(&size, 5), 5),
@@ -875,14 +971,14 @@ fn files(app: &mut App, s: &mut Screen, r: Rect) {
     };
     title(app, s, r, Side::Left, l.t("Files:"), &place);
     let width = r.w - 2;
-    let header = file_header(l, width, &listing);
+    let header = file_header(app, width, &listing);
     let (cursor, bottom) = list(
         app,
         s,
         r,
         Side::Left,
         Some(&header),
-        3,
+        footer_rows(app),
         listing.items.len(),
         app.file_cursor,
         |app, i| {
@@ -951,7 +1047,7 @@ fn times(app: &mut App, s: &mut Screen, r: Rect) {
         r,
         Side::Left,
         None,
-        3,
+        footer_rows(app),
         listing.times.len(),
         app.time_cursor,
         |app, i| {
@@ -974,7 +1070,7 @@ fn times(app: &mut App, s: &mut Screen, r: Rect) {
                 }
                 Item::File(row) => {
                     let mut line = file_row(app, &found, &listing, row, width, true);
-                    if width >= 60 {
+                    if width >= 60 && !app.forensic {
                         // The time is already in the heading. Show the owner instead.
                         let uid = found.rows[row].event.uid;
                         line.cells[2].0 = uid.map_or_else(String::new, |u| format!("uid {u}"));
@@ -1288,7 +1384,7 @@ fn remaining(r: &Reading, elapsed: Duration) -> Option<u64> {
     let phase = r.phases.last()?;
     if !matches!(
         phase.name,
-        "source_hash_bytes" | "journal_blocks" | "superblock_search"
+        "source_hash_bytes" | "journal_blocks" | "superblock_search" | "image_bytes"
     ) || elapsed.as_secs() < 3
     {
         return None;
@@ -1317,9 +1413,17 @@ fn progress(app: &App, s: &mut Screen) {
         Task::Scan(Depth::Full) => l.t("Full scan"),
         Task::Scan(Depth::Targeted) => l.t("Targeted scan"),
         Task::Export => l.t("Recovering"),
+        Task::Check => l.t("Checking integrity"),
+        Task::Repair => l.t("Repairing"),
+        Task::Image => l.t("Making an image"),
+        Task::Clone(false) => l.t("Planning the clone"),
+        Task::Clone(true) => l.t("Cloning"),
         Task::Read => return,
     };
-    let long = matches!(job.task, Task::Scan(_) | Task::Export | Task::Search);
+    let long = matches!(
+        job.task,
+        Task::Scan(_) | Task::Export | Task::Search | Task::Image
+    );
     let w = 66.min(s.w.saturating_sub(4));
     let past = reading.phases.len().saturating_sub(1).min(8);
     let h = if long {
@@ -1350,7 +1454,12 @@ fn progress(app: &App, s: &mut Screen) {
         return;
     }
     if !long {
-        s.put(x, y, room, l.t("Reading, read-only..."), t.dialog());
+        let note = if matches!(job.task, Task::Repair | Task::Clone(true)) {
+            l.t("Writing. Do not unplug the disk.")
+        } else {
+            l.t("Reading, read-only...")
+        };
+        s.put(x, y, room, note, t.dialog());
         return;
     }
     // Finished phases above the current one, oldest dropped first.
@@ -1398,7 +1507,7 @@ fn progress(app: &App, s: &mut Screen) {
             parts.push(format!("{} {}/{}", l.t("files"), reading.done, phase.total));
             parts.push(format!("{} {}", l.t("processed"), short(reading.bytes)));
         }
-    } else if job.task != Task::Search {
+    } else if !matches!(job.task, Task::Search | Task::Image) {
         parts.push(format!("{} {}", l.t("Found"), reading.found));
     }
     if let Some(speed) = app.speed() {

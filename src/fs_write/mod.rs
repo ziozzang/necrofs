@@ -1,5 +1,5 @@
 //! Mount-free filesystem write operations (`necrofs fs put / mkdir / rm`) for FAT16, FAT32,
-//! exFAT, and Ext2/Ext3/Ext4, plus honest refusal for NTFS, HFS+/HFSX, and APFS.
+//! exFAT, Ext2/Ext3/Ext4, NTFS, and HFS+/HFSX, plus honest refusal for APFS and FAT12.
 //!
 //! Recovery commands (`scan`, `filter`, `dump`, `plan`) remain strictly `O_RDONLY`.
 //! Every mutating operation enforces hard safety gates before opening any target read-write:
@@ -16,6 +16,8 @@
 pub(crate) mod exfat;
 pub(crate) mod ext;
 pub(crate) mod fat;
+pub(crate) mod hfs;
+pub(crate) mod ntfs;
 
 use crate::agent::Output;
 use crate::disk::Selection;
@@ -40,6 +42,11 @@ const REFUSAL_PREFIXES: &[&str] = &[
     "INSUFFICIENT_SPACE",
     "FS_WRITE_UNSUPPORTED",
     "UNSUPPORTED_FEATURE",
+    "BITLOCKER_ENCRYPTED",
+    "NTFS_MFT_FULL",
+    "NTFS_INDEX_SPLIT_UNSUPPORTED",
+    "HFS_BTREE_SPLIT_UNSUPPORTED",
+    "HFS_EXTENTS_OVERFLOW_UNSUPPORTED",
 ];
 
 /// Map known filesystem-write refusal errors to `Error::Output` (exit code 20).
@@ -61,11 +68,11 @@ pub(crate) struct FsArgs {
 
 #[cfg_attr(feature = "cli", derive(Subcommand))]
 pub(crate) enum FsCmd {
-    /// Inject a local file into a FAT16/FAT32, exFAT, or Ext2/3/4 volume (dry-run by default).
+    /// Inject a local file into a FAT16/FAT32, exFAT, Ext2/3/4, NTFS, or HFS+/HFSX volume (dry-run by default).
     Put(PutArgs),
-    /// Create a directory inside a FAT16/FAT32, exFAT, or Ext2/3/4 volume (dry-run by default).
+    /// Create a directory inside a FAT16/FAT32, exFAT, Ext2/3/4, NTFS, or HFS+/HFSX volume (dry-run by default).
     Mkdir(PathArgs),
-    /// Remove a file or empty directory from a FAT16/FAT32, exFAT, or Ext2/3/4 volume (dry-run by default).
+    /// Remove a file or empty directory from a FAT16/FAT32, exFAT, Ext2/3/4, NTFS, or HFS+/HFSX volume (dry-run by default).
     Rm(PathArgs),
 }
 
@@ -246,6 +253,9 @@ pub(crate) fn probe_writable_fs(path: &Path, offset: u64, len: u64) -> Option<&'
         "ext2" => Some("ext2"),
         "ext3" => Some("ext3"),
         "ext4" => Some("ext4"),
+        "ntfs" => Some("ntfs"),
+        "hfs+" => Some("hfs+"),
+        "hfsx" => Some("hfsx"),
         _ => None,
     }
 }
@@ -292,7 +302,7 @@ pub(crate) fn resolve_write_mode(common: &CommonFsArgs, agent: bool) -> Result<M
 /// Refuse unsupported filesystems honestly with `FS_WRITE_UNSUPPORTED` (exit 20).
 fn unsupported_fs(fs_name: &str) -> Error {
     Error::Output(format!(
-        "FS_WRITE_UNSUPPORTED: mount-free write is not supported for '{fs_name}' (read-only recovery remains available). Supported write targets: FAT16, FAT32, exFAT, Ext2/Ext3/Ext4."
+        "FS_WRITE_UNSUPPORTED: mount-free write is not supported for '{fs_name}' (read-only recovery remains available). Supported write targets: FAT16, FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX."
     ))
 }
 
@@ -307,10 +317,65 @@ fn is_block_device(_meta: &fs::Metadata) -> bool {
     false
 }
 
+fn is_bitlocker_selection(path: &Path, region: &Selection) -> bool {
+    let offset = if let Some(off) = region.offset {
+        off
+    } else if let Some(part_num) = region.partition {
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        let Ok(reader) = crate::safety::reader::BlockReader::open_raw(path, &meta) else {
+            return false;
+        };
+        let tables_only = crate::disk::Options {
+            search_bytes: 0,
+            ..crate::disk::Options::default()
+        };
+        let Ok(found) = crate::disk::layout(&reader, &tables_only, &mut |_, _| Ok(())) else {
+            return false;
+        };
+        let Some(r) = found.partition(part_num) else {
+            return false;
+        };
+        r.start
+    } else {
+        0
+    };
+    let Ok(mut ro) = crate::part_resize::SliceIo::open_ro(path, offset, 512) else {
+        return false;
+    };
+    ro.read_vec(0, 512)
+        .is_ok_and(|head| crate::fs_ntfs::layout::is_bitlocker(&head))
+}
+
 /// Enforce container, symlink, system-disk, and mount checks before any write.
 fn check_source_gates(common: &CommonFsArgs, mode: Mode) -> Result<(Source, u64, u64, u64)> {
     crate::part::refuse_readonly_container(&common.source)?;
-    let (src, reader) = common.region.open(&common.source)?;
+    let (src, reader) = match common.region.open(&common.source) {
+        Ok(pair) => pair,
+        Err(e @ (Error::Region(_) | Error::Unlock(_))) => {
+            if is_bitlocker_selection(&common.source, &common.region) {
+                return Err(Error::Output(
+                    "BITLOCKER_ENCRYPTED: volume is BitLocker-encrypted (-FVE-FS-); mount-free writes are refused"
+                        .into(),
+                ));
+            }
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    if reader.volume_format() == Some("bitlocker") {
+        return Err(Error::Output(
+            "BITLOCKER_ENCRYPTED: volume is BitLocker-encrypted (-FVE-FS-); mount-free writes are refused"
+                .into(),
+        ));
+    }
+    if mode == Mode::InPlace && reader.volume_format().is_some() {
+        return Err(Error::Output(
+            "READONLY_CONTAINER: cannot modify an encrypted, LVM2, or mdadm RAID volume in place"
+                .into(),
+        ));
+    }
     let region_base = reader.base();
     let region_len = reader.length;
     let total_len = reader.source_length();
@@ -417,13 +482,25 @@ fn execute_on_slice(
     req: FsRequest<'_>,
     apply: bool,
 ) -> Result<FsWritePlan> {
-    let fs_name = crate::part_resize::detect_fs_at(target_path, span.offset, span.len)?
-        .ok_or_else(|| {
-            Error::Output(
+    let fs_name = match crate::part_resize::detect_fs_at(target_path, span.offset, span.len)? {
+        Some(name) => name,
+        None => {
+            if span.len >= 512 {
+                let mut ro = crate::part_resize::SliceIo::open_ro(target_path, span.offset, 512)?;
+                let head = ro.read_vec(0, 512)?;
+                if crate::fs_ntfs::layout::is_bitlocker(&head) {
+                    return Err(Error::Output(
+                        "BITLOCKER_ENCRYPTED: volume is BitLocker-encrypted (-FVE-FS-); mount-free writes are refused"
+                            .into(),
+                    ));
+                }
+            }
+            return Err(Error::Output(
                 "FS_WRITE_UNSUPPORTED: no supported filesystem signature found in target slice"
                     .into(),
-            )
-        })?;
+            ));
+        }
+    };
     let res = match fs_name.as_str() {
         "fat16" | "fat32" => fat::execute(
             target_path,
@@ -446,6 +523,26 @@ fn execute_on_slice(
             apply,
         ),
         "ext2" | "ext3" | "ext4" => ext::execute(
+            target_path,
+            span.offset,
+            span.len,
+            req.op,
+            req.parts,
+            req.data,
+            req.overwrite,
+            apply,
+        ),
+        "ntfs" => ntfs::execute(
+            target_path,
+            span.offset,
+            span.len,
+            req.op,
+            req.parts,
+            req.data,
+            req.overwrite,
+            apply,
+        ),
+        "hfs+" | "hfsx" => hfs::execute(
             target_path,
             span.offset,
             span.len,
@@ -497,6 +594,12 @@ pub(crate) fn put_file_direct(
     overwrite: bool,
 ) -> Result<FsWritePlan> {
     crate::part::refuse_readonly_container(source_path)?;
+    if crate::disk::remote::is_remote_url(source_path) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: fs write operations cannot modify remote HTTP/HTTPS source {}",
+            source_path.display()
+        )));
+    }
     let meta = fs::symlink_metadata(source_path)?;
     if meta.file_type().is_symlink() {
         return Err(Error::Output(format!(

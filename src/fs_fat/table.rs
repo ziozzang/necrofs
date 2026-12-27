@@ -163,14 +163,6 @@ impl Table {
                 "the FAT is smaller than its cluster count requires",
             ));
         }
-        let mut table = Self {
-            next: vec![FREE; entries],
-            disagree: Bits::new(entries),
-            differing: 0,
-            unreadable_copies: 0,
-            dirty: false,
-            hard_error: false,
-        };
         let copies: Vec<u8> = if g.mirrored {
             std::iter::once(g.active_fat)
                 .chain((0..g.fat_copies).filter(|&c| c != g.active_fat))
@@ -178,7 +170,8 @@ impl Table {
         } else {
             vec![g.active_fat]
         };
-        let mut base_read = false;
+        let mut reachable = Vec::with_capacity(copies.len());
+        let mut unreadable_copies = 0u8;
         for copy in copies {
             let start = u64::from(copy)
                 .checked_mul(g.fat_bytes)
@@ -188,9 +181,32 @@ impl Table {
                 .checked_add(bytes_needed)
                 .is_none_or(|e| e > media.len())
             {
-                table.unreadable_copies += 1;
+                unreadable_copies = unreadable_copies.saturating_add(1);
                 continue;
             }
+            reachable.push(start);
+        }
+        if reachable.is_empty() {
+            return Err(invalid("no copy of the FAT lies inside the selected range"));
+        }
+        // Bound the in-memory table against a crafted cluster count before allocating.
+        // FAT12 packs two entries in 3 bytes; FAT16/32/exFAT use 2 or 4 bytes per entry.
+        let max_entries = media.len().saturating_add(2);
+        if entries as u64 > max_entries {
+            return Err(invalid(
+                "the FAT cluster count exceeds what the source can hold",
+            ));
+        }
+        let mut table = Self {
+            next: vec![FREE; entries],
+            disagree: Bits::new(entries),
+            differing: 0,
+            unreadable_copies,
+            dirty: false,
+            hard_error: false,
+        };
+        let mut base_read = false;
+        for start in reachable {
             let first = !base_read;
             let ok = table.merge_copy(media, g, start, bytes_needed, first)?;
             if ok && first {

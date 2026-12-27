@@ -361,3 +361,37 @@ Read-only container parsers in `src/disk/container/` expose VHD (Fixed/Dynamic),
 - `image create --used-only` skips unallocated free blocks on clean Ext2/3/4, FAT12/16/32, exFAT, NTFS, and HFS+/HFSX volumes (falling back to full copy with `BITMAP_UNAVAILABLE_FULL_COPY` when no trustworthy bitmap is available).
 - `necrofs clone` (`src/clone.rs`) clones disks, partitions, raw images, or supported containers directly onto an unmounted raw target with `--smart`, Backup GPT relocation, `--auto-expand`, safe staged `--auto-shrink` (never modifying `--source`), `--new-uuids`, and read-back verification (`--no-verify` skips).
 - Defaults to `--dry-run`, requires BOTH `--allow-write` and `--i-understand-this-erases <EXACT_TARGET>`, refuses mounted/system/source-overlapping/undersized/container targets, and unconditionally refuses `--agent` (`HUMAN_REQUIRED`, exit 22). Writes go strictly to disk sectors only without notifying the OS kernel.
+
+### 6.30 Two-image forensic diff & ransomware detection (`necrofs diff`, `necrofs::diff`)
+
+- Compares two raw disks, partitions, or supported containers read-only across all 8 filesystem families (permitted in `--agent`).
+- Reports `created`, `deleted`, `modified`, `renamed` (1-to-1 exact non-empty SHA-256 pairing), and `ransomware_suspect` entries (entropy jump `>= 1.5` reaching `>= 7.8`, or matching-prefix high-entropy replacement). `--blocks` (`--block-size`, default 4096) reports merged half-open `changed_ranges`.
+
+### 6.31 Pure-Rust encrypted unlock & volume managers (`src/disk/volmgr/`)
+
+- Adds read-only LUKS1/2 (PBKDF2, Argon2i/Argon2id, AF split, AES-XTS-plain64), BitLocker (48-digit recovery password, AES-128/256-XTS), LVM2 (linear/striped), and mdadm v1.2 (RAID0, RAID1 incl. degraded, RAID5 incl. 1-disk degraded XOR recovery) via `UnlockOptions` and `--member`.
+- Secrets are never echoed. Missing/invalid keys, legacy AES-CBC/Elephant, and TPM-only volumes fail honestly with `UNLOCK_FAILED` (exit 20). In-place writes refuse unlocked/stacked volumes (`READONLY_CONTAINER`).
+
+### 6.32 Remote HTTP-Range reading, streaming stdout imaging & OS artifacts
+
+- `src/disk/remote.rs`: strictly read-only HTTP/HTTPS byte-range `BlockReader` (`HEAD` probe with 1-byte `Range` fallback, 64 KiB LRU cache capped at 16 MiB RAM, up to 1 MiB coalesced fetches) reusing optional `ureq` (`feature = "update"`). Mutating commands refuse remote URLs (`REMOTE_SOURCE_READONLY`, exit 22).
+- `image create --out - [--compress none|zst|gzip] [--meta PATH] [--used-only]` streams image bytes directly to stdout without staging files (`--json`/`--agent` refused when stdout carries image bytes).
+- `src/artifacts/` (`necrofs artifacts`, `necrofs::artifacts`): read-only extraction of SQLite deleted rows (`FREELIST`/`UNALLOCATED_CELL`/`WAL_FRAME`), Windows `.lnk`, Prefetch `.pf` (SCCA/MAM), `.evtx`, Registry `regf` hives, NTFS `Zone.Identifier` ADS, and macOS `com.apple.quarantine` xattrs.
+
+### 6.33 Mount-free NTFS & HFS+/HFSX writes (`src/fs_write/{ntfs,hfs}.rs`)
+
+- Extends `fs put`, `fs mkdir`, `fs rm`, and TUI `P` to NTFS (verified by `/usr/bin/ntfsfix -n` exit 0) and HFS+/HFSX raw disks/images under the same dry-run / `--out-image` / double-flag write gates.
+- Refuses APFS and FAT12 (`FS_WRITE_UNSUPPORTED`), dirty volumes (`DIRTY_FILESYSTEM`), and BitLocker (`BITLOCKER_ENCRYPTED`).
+
+### 6.34 Expanded TUI workflows (`src/tui/tools.rs`)
+
+- Adds `h` (S.M.A.R.T. health view), `k`/`R` (check and safe repair dialog), `g` (imaging/clone wizard), `i` (forensic columns: entropy, MIME, flags, SHA-1/MD5), and `F4` anomaly-flag + MACB filters with 135 new Korean translations.
+
+### 6.35 C ABI library & Python bindings (`ffi/`, `python/`)
+
+- Workspace member `ffi/` (`necrofs-ffi`) exposes read-only JSON-in/JSON-out C functions (`cdylib`/`staticlib`/`rlib`) over `necrofs` (`default-features = false`) with `catch_unwind`, per-thread `necrofs_last_error()`, unknown-key rejection, and hand-written `ffi/include/necrofs.h`.
+- `python/necrofs/` wraps the shared library via stdlib `ctypes` (`extract` defaults to `verify=True`).
+
+### 6.36 Parser fuzz hardening (`src/fuzzing.rs`, `tests/fuzz_all.rs`)
+
+- Deterministic zero-crate mutation-fuzz harness covering 43 targets (filesystems, partition tables, containers, decoders) and 7 regression tests fixing AFF4 Turtle UTF-8 escape panics, HFS+/FAT oversized pre-allocations, LZFSE `n_matches` hangs, and implausible file-size hangs/overflows (`IMPLAUSIBLE_FILE_SIZE`).

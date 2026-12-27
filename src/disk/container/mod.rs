@@ -28,7 +28,7 @@ mod tests;
 
 use crate::{
     error::{Error, Result},
-    safety::platform::{Input, ReadOnlyInput},
+    safety::reader::Backing as Input,
 };
 use serde::Serialize;
 use std::{io, path::Path};
@@ -161,7 +161,7 @@ impl Container {
         }
     }
 
-    /// Read `out.len()` virtual bytes starting at `offset` from the underlying `Input`.
+    /// Read `out.len()` virtual bytes starting at `offset` from the underlying `Backing`.
     ///
     /// Returns an `io::Error` (`InvalidData` for container corruption or decompression errors)
     /// without zero-filling corrupt container structures.

@@ -8,10 +8,7 @@ use super::{
     MAX_BLOCK_BYTES, MAX_TABLE_BYTES, MAX_VIRTUAL_BYTES, SECTOR, err_invalid, invalid_data, le32,
     le64, read_bounded, valid_pow2,
 };
-use crate::{
-    error::Result,
-    safety::platform::{Input, ReadOnlyInput},
-};
+use crate::{error::Result, safety::reader::Backing as Input};
 use std::io;
 
 const SIGNATURE: u32 = 0xbeda_107f;

@@ -19,6 +19,7 @@ use crate::{
         container::{ForensicWriteMeta, aff4, e01},
     },
     error::{Error, Result},
+    progress::{Phase, Progress},
     safety::{
         guard::Source,
         platform::{self, output},
@@ -51,7 +52,7 @@ pub(crate) struct ImageArgs {
 #[cfg_attr(feature = "cli", derive(Subcommand))]
 pub(crate) enum ImageCmd {
     /// Copy a whole disk, partition, or container image read-only into raw, E01 (EWF v1), or AFF4 v1.0 format with SHA-256 metadata.
-    Create(CreateArgs),
+    Create(Box<CreateArgs>),
     /// Restore a raw or container image to an unmounted target device or file (defaults to --dry-run; refuses --agent).
     Write(WriteArgs),
 }
@@ -107,9 +108,12 @@ pub(crate) struct CreateArgs {
     /// Output image format: raw (default), e01 (EWF v1), or aff4 (AFF4 v1.0 ZIP64).
     #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t = ImageFormat::Raw))]
     pub format: ImageFormat,
-    /// Destination path for the new image file (sidecar metadata written to <OUT>.json).
+    /// Destination path for the new image file, or `-` to stream raw/zst/gzip bytes to stdout.
     #[cfg_attr(feature = "cli", arg(long))]
     pub out: PathBuf,
+    /// Explicit path for sidecar JSON metadata (defaults to <OUT>.json; optional with --out -).
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATH"))]
+    pub meta: Option<PathBuf>,
     /// Path for the bad-sector / checkpoint progress JSON map (defaults to <OUT>.map.json; raw only).
     #[cfg_attr(feature = "cli", arg(long))]
     pub map: Option<PathBuf>,
@@ -173,7 +177,7 @@ impl CompressArg {
     }
 }
 
-fn parse_split_bytes(value: &str) -> std::result::Result<u64, String> {
+pub(crate) fn parse_split_bytes(value: &str) -> std::result::Result<u64, String> {
     for (suffix, factor) in [
         ("TiB", 1u64 << 40),
         ("GiB", 1 << 30),
@@ -338,7 +342,7 @@ struct SidecarMeta {
 /// Dispatch `necrofs image <create|write>`.
 pub(crate) fn run(args: ImageArgs, output: Output) -> Result<()> {
     match args.command {
-        ImageCmd::Create(create_args) => create(create_args, output),
+        ImageCmd::Create(create_args) => create(*create_args, output),
         ImageCmd::Write(write_args) => write(write_args, output),
     }
 }
@@ -470,7 +474,88 @@ fn assert_separate_file(src: &Source, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A finished `image create` or `clone`: its JSON report and the lines printed for a person.
+pub(crate) struct Created {
+    pub report: serde_json::Value,
+    pub lines: Vec<String>,
+}
+
+impl Created {
+    /// Print the report as JSON, or the lines as plain text.
+    pub(crate) fn emit(self, json: bool, output: Output) -> Result<()> {
+        if json {
+            return output.report(&self.report);
+        }
+        let mut stdout = io::stdout().lock();
+        for line in &self.lines {
+            writeln!(stdout, "{line}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Tell the screen how far the copy has come. Fails once the screen asked to stop.
+fn step(phase: &mut Option<Phase<'_>>, done: u64) -> Result<()> {
+    phase.as_mut().map_or(Ok(()), |p| p.set(done))
+}
+
 fn create(opts: CreateArgs, output: Output) -> Result<()> {
+    let json = opts.json || output.agent;
+    if let Some(created) = create_inner(opts, None, json)? {
+        created.emit(json, output)?;
+    }
+    Ok(())
+}
+
+/// Make the image and return what `image create` reports, without printing anything.
+/// `progress` follows the copied bytes for the terminal screen.
+pub(crate) fn create_report(opts: CreateArgs, progress: Option<&Progress>) -> Result<Created> {
+    if opts.out == Path::new("-") {
+        return Err(Error::Usage(
+            "--out - streaming stdout imaging is not supported in interactive mode".into(),
+        ));
+    }
+    create_inner(opts, progress, false)?
+        .ok_or_else(|| Error::Invalid("image create returned no report".into()))
+}
+
+fn create_inner(
+    opts: CreateArgs,
+    progress: Option<&Progress>,
+    json: bool,
+) -> Result<Option<Created>> {
+    let to_stdout = opts.out == Path::new("-");
+    if to_stdout {
+        if opts.format != ImageFormat::Raw {
+            return Err(Error::Usage(
+                "--out - streaming stdout imaging is supported only with --format raw".into(),
+            ));
+        }
+        if opts.split.is_some() {
+            return Err(Error::Usage(
+                "--split cannot be combined with --out -".into(),
+            ));
+        }
+        if opts.resume {
+            return Err(Error::Usage(
+                "--resume cannot be combined with --out -".into(),
+            ));
+        }
+        if opts.map.is_some() {
+            return Err(Error::Usage("--map cannot be combined with --out -".into()));
+        }
+        if opts.compression.is_some() {
+            return Err(Error::Usage(
+                "--compression is supported only with --format aff4".into(),
+            ));
+        }
+        if json {
+            return Err(Error::Usage(
+                "--json and --agent cannot be combined with --out - (stdout carries image bytes); pass --meta <PATH> for JSON metadata"
+                    .into(),
+            ));
+        }
+    }
     let (src, mut reader) = if opts.region.is_set() {
         opts.region.open(&opts.source)?
     } else {
@@ -478,28 +563,66 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
     };
     src.access()?;
 
-    let out_path = std::path::absolute(&opts.out)?;
-    let parent = out_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| Error::Output("missing output parent directory".into()))?;
-    if !parent.is_dir() {
-        return Err(Error::Output(format!(
-            "output parent directory {} does not exist",
-            parent.display()
-        )));
-    }
-    assert_separate_file(&src, &out_path)?;
-    let meta_path = sidecar_path(&out_path);
-    assert_separate_file(&src, &meta_path)?;
-    let explicit_map = opts.map.is_some();
-    let map_path = std::path::absolute(opts.map.unwrap_or_else(|| default_map_path(&out_path)))?;
-    assert_separate_file(&src, &map_path)?;
-    if out_path == meta_path || out_path == map_path || meta_path == map_path {
-        return Err(Error::Usage(
-            "--out, --map, and sidecar <OUT>.json must be distinct paths".into(),
-        ));
-    }
+    let (out_path, meta_path_opt, map_path_opt, explicit_map) = if to_stdout {
+        let meta_path = if let Some(ref mp) = opts.meta {
+            let abs = std::path::absolute(mp)?;
+            let parent = abs
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| Error::Output("missing --meta parent directory".into()))?;
+            if !parent.is_dir() {
+                return Err(Error::Output(format!(
+                    "--meta parent directory {} does not exist",
+                    parent.display()
+                )));
+            }
+            assert_separate_file(&src, &abs)?;
+            Some(abs)
+        } else {
+            None
+        };
+        (PathBuf::from("-"), meta_path, None, false)
+    } else {
+        let out_path = std::path::absolute(&opts.out)?;
+        let parent = out_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| Error::Output("missing output parent directory".into()))?;
+        if !parent.is_dir() {
+            return Err(Error::Output(format!(
+                "output parent directory {} does not exist",
+                parent.display()
+            )));
+        }
+        assert_separate_file(&src, &out_path)?;
+        let meta_path = if let Some(ref mp) = opts.meta {
+            let abs = std::path::absolute(mp)?;
+            let mp_parent = abs
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| Error::Output("missing --meta parent directory".into()))?;
+            if !mp_parent.is_dir() {
+                return Err(Error::Output(format!(
+                    "--meta parent directory {} does not exist",
+                    mp_parent.display()
+                )));
+            }
+            abs
+        } else {
+            sidecar_path(&out_path)
+        };
+        assert_separate_file(&src, &meta_path)?;
+        let explicit_map = opts.map.is_some();
+        let map_path =
+            std::path::absolute(opts.map.unwrap_or_else(|| default_map_path(&out_path)))?;
+        assert_separate_file(&src, &map_path)?;
+        if out_path == meta_path || out_path == map_path || meta_path == map_path {
+            return Err(Error::Usage(
+                "--out, --map, and sidecar JSON must be distinct paths".into(),
+            ));
+        }
+        (out_path, Some(meta_path), Some(map_path), explicit_map)
+    };
 
     let (byte_scope, table_kind, fs_name) = detect_byte_scope(&reader);
     let scope = if opts.region.is_set() {
@@ -537,6 +660,33 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         examiner: opts.examiner.clone(),
         description: opts.description.clone(),
     };
+
+    if to_stdout {
+        create_to_stdout(
+            &src,
+            &mut reader,
+            meta_path_opt.as_deref(),
+            scope,
+            opts.region.partition,
+            opts.compress,
+            table_kind,
+            fs_name,
+            container_format,
+            smart_map,
+            warnings,
+        )?;
+        return Ok(None);
+    }
+
+    let meta_path = meta_path_opt.expect("non-stdout always has sidecar path");
+    let map_path = map_path_opt.expect("non-stdout always has map path");
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| Error::Output("missing output parent directory".into()))?;
+    let mut phase = progress
+        .map(|p| p.phase("image_bytes", "", total))
+        .transpose()?;
 
     if opts.format != ImageFormat::Raw {
         if opts.resume {
@@ -580,9 +730,14 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
                     &forensic_meta,
                     opts.split,
                     |p| assert_separate_file(&src, p),
-                    |off, buf| match &smart_map {
-                        Some(m) => crate::clone::read_smart_chunk(&mut reader, &m.ranges, off, buf),
-                        None => reader.read(off, buf),
+                    |off, buf| {
+                        step(&mut phase, off)?;
+                        match &smart_map {
+                            Some(m) => {
+                                crate::clone::read_smart_chunk(&mut reader, &m.ranges, off, buf)
+                            }
+                            None => reader.read(off, buf),
+                        }
                     },
                 )?;
                 let segs: Vec<String> = res
@@ -603,6 +758,7 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
                 let codec = opts.compression.unwrap_or_default().to_aff4();
                 let res =
                     aff4::write_aff4_from(total, &out_path, &forensic_meta, codec, |off, buf| {
+                        step(&mut phase, off)?;
                         match &smart_map {
                             Some(m) => {
                                 crate::clone::read_smart_chunk(&mut reader, &m.ranges, off, buf)
@@ -667,39 +823,34 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         };
         write_json_atomic(&meta_path, &sidecar)?;
 
-        if opts.json || output.agent {
-            let mut report = serde_json::to_value(&sidecar)?;
-            report["output_path"] = serde_json::json!(out_path.to_string_lossy());
-            report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
-            report["warnings"] = serde_json::json!(warnings);
-            return output.report(&report);
-        }
-        let mut stdout = io::stdout().lock();
-        writeln!(
-            stdout,
+        let mut report = serde_json::to_value(&sidecar)?;
+        report["output_path"] = serde_json::json!(out_path.to_string_lossy());
+        report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
+        report["warnings"] = serde_json::json!(warnings);
+        let mut lines = vec![format!(
             "Created {} ({}, {}, {} bytes, SHA-256 {})",
             out_path.display(),
             opts.format.as_str(),
             scope.as_str(),
             total,
             sha256
-        )?;
+        )];
         if let Some(m) = md5 {
-            writeln!(stdout, "MD5: {m}")?;
+            lines.push(format!("MD5: {m}"));
         }
         if let Some(s) = sha1 {
-            writeln!(stdout, "SHA-1: {s}")?;
+            lines.push(format!("SHA-1: {s}"));
         }
         if let Some(u) = urn {
-            writeln!(stdout, "URN: {u}")?;
+            lines.push(format!("URN: {u}"));
         }
         if let Some(segs) = segments
             && segs.len() > 1
         {
-            writeln!(stdout, "Segments: {}", segs.len())?;
+            lines.push(format!("Segments: {}", segs.len()));
         }
-        writeln!(stdout, "Metadata: {}", meta_path.display())?;
-        return Ok(());
+        lines.push(format!("Metadata: {}", meta_path.display()));
+        return Ok(Some(Created { report, lines }));
     }
     if opts.compression.is_some() {
         return Err(Error::Usage(
@@ -726,9 +877,9 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
             container_format,
             smart_map,
             warnings,
-            opts.json,
-            output,
-        );
+            &mut phase,
+        )
+        .map(Some);
     }
 
     if let Some(m) = smart_map {
@@ -748,7 +899,9 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
             let take = (total - pos).min(buf.len() as u64) as usize;
             let slice = &mut buf[..take];
             let before = reader.bad_ranges.len();
-            if let Err(err) = crate::clone::read_smart_chunk(&mut reader, &m.ranges, pos, slice) {
+            if let Err(err) = step(&mut phase, pos)
+                .and_then(|()| crate::clone::read_smart_chunk(&mut reader, &m.ranges, pos, slice))
+            {
                 let _ = fs::remove_file(&out_path);
                 return Err(err);
             }
@@ -813,26 +966,23 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
             complete: true,
         };
         write_json_atomic(&meta_path, &sidecar)?;
-        if opts.json || output.agent {
-            let mut report = serde_json::to_value(&sidecar)?;
-            report["output_path"] = serde_json::json!(out_path.to_string_lossy());
-            report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
-            report["warnings"] = serde_json::json!(warnings);
-            return output.report(&report);
-        }
-        let mut stdout = io::stdout().lock();
-        writeln!(
-            stdout,
-            "Created {} ({}, used-only sparse, logical {} bytes, allocated {} bytes, skipped {} bytes, SHA-256 {})",
-            out_path.display(),
-            scope.as_str(),
-            m.logical_bytes,
-            m.allocated_bytes,
-            m.skipped_free_bytes,
-            sha256
-        )?;
-        writeln!(stdout, "Metadata: {}", meta_path.display())?;
-        return Ok(());
+        let mut report = serde_json::to_value(&sidecar)?;
+        report["output_path"] = serde_json::json!(out_path.to_string_lossy());
+        report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
+        report["warnings"] = serde_json::json!(warnings);
+        let lines = vec![
+            format!(
+                "Created {} ({}, used-only sparse, logical {} bytes, allocated {} bytes, skipped {} bytes, SHA-256 {})",
+                out_path.display(),
+                scope.as_str(),
+                m.logical_bytes,
+                m.allocated_bytes,
+                m.skipped_free_bytes,
+                sha256
+            ),
+            format!("Metadata: {}", meta_path.display()),
+        ];
+        return Ok(Some(Created { report, lines }));
     }
 
     let (mut start_offset, mut bad_ranges, resumed) = if opts.resume {
@@ -922,6 +1072,7 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         total,
         COPY_CHUNK,
         |pos, buf| {
+            step(&mut phase, pos)?;
             let before = reader.bad_ranges.len();
             reader.read(pos, buf)?;
             let new_bad = reader
@@ -1007,31 +1158,133 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
     };
     write_json_atomic(&meta_path, &sidecar)?;
 
-    if opts.json || output.agent {
-        let mut report = serde_json::to_value(&sidecar)?;
-        report["output_path"] = serde_json::json!(out_path.to_string_lossy());
-        report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
-        if explicit_map {
-            report["map_path"] = serde_json::json!(map_path.to_string_lossy());
-        }
-        report["warnings"] = serde_json::json!(warnings);
-        return output.report(&report);
+    let mut report = serde_json::to_value(&sidecar)?;
+    report["output_path"] = serde_json::json!(out_path.to_string_lossy());
+    report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
+    if explicit_map {
+        report["map_path"] = serde_json::json!(map_path.to_string_lossy());
     }
-    let mut stdout = io::stdout().lock();
-    writeln!(
-        stdout,
-        "Created {} ({}, {} bytes, SHA-256 {})",
-        out_path.display(),
-        scope.as_str(),
-        total,
-        sha256
-    )?;
-    writeln!(
-        stdout,
-        "Metadata: {} (bad ranges: {})",
-        meta_path.display(),
-        sidecar.bad_ranges.len()
-    )?;
+    report["warnings"] = serde_json::json!(warnings);
+    let lines = vec![
+        format!(
+            "Created {} ({}, {} bytes, SHA-256 {})",
+            out_path.display(),
+            scope.as_str(),
+            total,
+            sha256
+        ),
+        format!(
+            "Metadata: {} (bad ranges: {})",
+            meta_path.display(),
+            sidecar.bad_ranges.len()
+        ),
+    ];
+    Ok(Some(Created { report, lines }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_to_stdout(
+    src: &Source,
+    reader: &mut BlockReader,
+    meta_path: Option<&Path>,
+    scope: Scope,
+    partition: Option<u32>,
+    compress: CompressArg,
+    table_kind: TableKind,
+    fs_name: Option<String>,
+    container_format: Option<&str>,
+    smart_map: Option<crate::clone::DiskSmartMap>,
+    mut warnings: Vec<String>,
+) -> Result<()> {
+    use crate::forensics::archive::{HashingWriter, StreamEncoder};
+
+    let total = reader.length;
+    let source_offset = reader.base();
+    let mut raw_hasher = Sha256::new();
+    let mut bad_ranges: Vec<RecordedRange> = Vec::new();
+    let mut buf = vec![0u8; COPY_CHUNK];
+
+    let (compressed_size_bytes, compressed_sha256) = {
+        let stdout = io::stdout().lock();
+        let hashing = HashingWriter::new(stdout);
+        let mut encoder = StreamEncoder::new(hashing, compress.mode())?;
+        let mut pos = 0u64;
+        while pos < total {
+            let take = (total - pos).min(buf.len() as u64) as usize;
+            let before = reader.bad_ranges.len();
+            match &smart_map {
+                Some(m) => {
+                    crate::clone::read_smart_chunk(reader, &m.ranges, pos, &mut buf[..take])?
+                }
+                None => reader.read(pos, &mut buf[..take])?,
+            }
+            let slice = &buf[..take];
+            raw_hasher.update(slice);
+            encoder.write_all(slice)?;
+            let new_bad = reader
+                .bad_ranges
+                .get(before..)
+                .unwrap_or(&[])
+                .iter()
+                .map(RecordedRange::from);
+            merge_ranges(&mut bad_ranges, new_bad);
+            pos += take as u64;
+        }
+        let hashing = encoder.finish()?;
+        let (_stdout, written, stream_sha) = hashing.finish_stream()?;
+        (written, stream_sha)
+    };
+
+    let raw_sha256 = format!("{:x}", raw_hasher.finalize());
+    if !bad_ranges.is_empty() {
+        warnings.push("BAD_RANGES".to_owned());
+    }
+    let sidecar = SidecarMeta {
+        schema: 1,
+        scope,
+        source_kind: src.kind.to_owned(),
+        source_path: src.path.to_string_lossy().into_owned(),
+        partition,
+        source_offset,
+        size_bytes: total,
+        sha256: raw_sha256.clone(),
+        compression: Some(compress.as_str().to_owned()),
+        raw_sha256: Some(raw_sha256),
+        compressed_sha256: Some(compressed_sha256),
+        compressed_size_bytes: Some(compressed_size_bytes),
+        parts: Vec::new(),
+        table_kind: table_kind.name().to_owned(),
+        filesystem: fs_name,
+        container_format: container_format.map(str::to_owned),
+        format: Some("raw".to_owned()),
+        md5: None,
+        sha1: None,
+        urn: None,
+        segments: None,
+        case_number: None,
+        evidence_number: None,
+        examiner: None,
+        description: None,
+        used_only: smart_map.as_ref().map(|_| true),
+        logical_bytes: smart_map.as_ref().map(|m| m.logical_bytes),
+        allocated_bytes: smart_map.as_ref().map(|m| m.allocated_bytes),
+        skipped_free_bytes: smart_map.as_ref().map(|m| m.skipped_free_bytes),
+        savings_ratio: smart_map.as_ref().map(|m| m.savings_ratio),
+        partitions: smart_map
+            .as_ref()
+            .map_or_else(Vec::new, |m| m.partitions.clone()),
+        bad_ranges,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        resumed: false,
+        complete: true,
+    };
+    if let Some(path) = meta_path {
+        write_json_atomic(path, &sidecar)?;
+    } else {
+        let mut stderr = io::stderr().lock();
+        serde_json::to_writer(&mut stderr, &sidecar)?;
+        writeln!(stderr)?;
+    }
     Ok(())
 }
 
@@ -1050,9 +1303,8 @@ fn create_streaming(
     container_format: Option<&str>,
     smart_map: Option<crate::clone::DiskSmartMap>,
     mut warnings: Vec<String>,
-    json_mode: bool,
-    output: Output,
-) -> Result<()> {
+    phase: &mut Option<Phase<'_>>,
+) -> Result<Created> {
     use crate::forensics::archive::{HashingFileWriter, SplitWriter, StreamEncoder, part_path};
     let parent = out_path
         .parent()
@@ -1087,10 +1339,10 @@ fn create_streaming(
         while pos < total {
             let take = (total - pos).min(buf.len() as u64) as usize;
             let before = reader.bad_ranges.len();
-            let read_res = match &smart_map {
+            let read_res = step(phase, pos).and_then(|()| match &smart_map {
                 Some(m) => crate::clone::read_smart_chunk(reader, &m.ranges, pos, &mut buf[..take]),
                 None => reader.read(pos, &mut buf[..take]),
-            };
+            });
             if let Err(err) = read_res {
                 if let Ok(mut s) = encoder.finish() {
                     s.cleanup_on_error();
@@ -1125,10 +1377,10 @@ fn create_streaming(
         while pos < total {
             let take = (total - pos).min(buf.len() as u64) as usize;
             let before = reader.bad_ranges.len();
-            let read_res = match &smart_map {
+            let read_res = step(phase, pos).and_then(|()| match &smart_map {
                 Some(m) => crate::clone::read_smart_chunk(reader, &m.ranges, pos, &mut buf[..take]),
                 None => reader.read(pos, &mut buf[..take]),
-            };
+            });
             if let Err(err) = read_res {
                 let _ = fs::remove_file(out_path);
                 return Err(err);
@@ -1198,33 +1450,29 @@ fn create_streaming(
     };
     write_json_atomic(meta_path, &sidecar)?;
 
-    if json_mode || output.agent {
-        let mut report = serde_json::to_value(&sidecar)?;
-        report["output_path"] = serde_json::json!(first_out_label.to_string_lossy());
-        report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
-        report["warnings"] = serde_json::json!(warnings);
-        return output.report(&report);
-    }
-    let mut stdout = io::stdout().lock();
-    writeln!(
-        stdout,
-        "Created {} ({}, compress={}, raw {} bytes SHA-256 {}, stream {} bytes SHA-256 {}, parts: {})",
-        first_out_label.display(),
-        scope.as_str(),
-        compress.as_str(),
-        total,
-        raw_sha256,
-        compressed_size_bytes,
-        compressed_sha256,
-        sidecar.parts.len().max(1)
-    )?;
-    writeln!(
-        stdout,
-        "Metadata: {} (bad ranges: {})",
-        meta_path.display(),
-        sidecar.bad_ranges.len()
-    )?;
-    Ok(())
+    let mut report = serde_json::to_value(&sidecar)?;
+    report["output_path"] = serde_json::json!(first_out_label.to_string_lossy());
+    report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
+    report["warnings"] = serde_json::json!(warnings);
+    let lines = vec![
+        format!(
+            "Created {} ({}, compress={}, raw {} bytes SHA-256 {}, stream {} bytes SHA-256 {}, parts: {})",
+            first_out_label.display(),
+            scope.as_str(),
+            compress.as_str(),
+            total,
+            raw_sha256,
+            compressed_size_bytes,
+            compressed_sha256,
+            sidecar.parts.len().max(1)
+        ),
+        format!(
+            "Metadata: {} (bad ranges: {})",
+            meta_path.display(),
+            sidecar.bad_ranges.len()
+        ),
+    ];
+    Ok(Created { report, lines })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1333,6 +1581,12 @@ fn write(opts: WriteArgs, output: Output) -> Result<()> {
     .unwrap_or(Scope::WholeDisk);
 
     // Resolve and safety-check the destination target.
+    if crate::disk::remote::is_remote_url(&opts.target) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: image write --target {} is a remote HTTP/HTTPS URL; remote sources are strictly read-only",
+            opts.target.display()
+        )));
+    }
     let target_meta = fs::symlink_metadata(&opts.target)
         .map_err(|e| Error::Output(format!("target {} unavailable: {e}", opts.target.display())))?;
     if target_meta.file_type().is_symlink() {
@@ -1377,7 +1631,7 @@ fn write(opts: WriteArgs, output: Output) -> Result<()> {
     } else if is_block {
         os_device_scope(&target_src.path).unwrap_or(Scope::WholeDisk)
     } else {
-        let raw_tgt = BlockReader::open_raw(&target_src.path, &target_src.metadata)?;
+        let raw_tgt = BlockReader::open_raw(&target_src.path, target_src.local_metadata()?)?;
         detect_byte_scope(&raw_tgt).0.unwrap_or(image_scope)
     };
 
@@ -1647,9 +1901,9 @@ pub(crate) fn verify_target_identity(
     }
     if (actual.dev(), actual.ino(), actual.rdev())
         != (
-            expected.metadata.dev(),
-            expected.metadata.ino(),
-            expected.metadata.rdev(),
+            expected.local_metadata()?.dev(),
+            expected.local_metadata()?.ino(),
+            expected.local_metadata()?.rdev(),
         )
     {
         return Err(Error::Output(

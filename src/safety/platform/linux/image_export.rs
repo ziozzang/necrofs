@@ -1,7 +1,7 @@
 //! Build an unmounted Ext filesystem privately, verify it, then publish it to a new
 //! image file or an unmounted block device. Uses the e2fsprogs tools mke2fs and debugfs
 //! at their fixed system paths. Nothing here is needed for directory output.
-use super::guard::Source;
+use crate::safety::guard::Source;
 use crate::{
     cli::{Dump, TargetKind},
     error::{Error, Result},
@@ -59,7 +59,7 @@ fn tool_error(program: &str, error: io::Error) -> Error {
 
 /// Claim the block target read-only for preflight and return its capacity in bytes.
 pub(crate) fn exclusive_capacity(target: &Source) -> Result<u64> {
-    super::exclusive_capacity(&target.path, &target.metadata)
+    super::exclusive_capacity(&target.path, target.local_metadata()?)
 }
 
 fn image_tool(program: &str, image: &File) -> (Command, String) {
@@ -153,8 +153,8 @@ pub(crate) fn publish(
             .map_err(|e| Error::Output(format!("cannot claim exclusive block target: {e}")))?;
         let meta = device.metadata()?;
         if !meta.file_type().is_block_device()
-            || meta.rdev() != planned.metadata.rdev()
-            || meta.ino() != planned.metadata.ino()
+            || meta.rdev() != planned.local_metadata()?.rdev()
+            || meta.ino() != planned.local_metadata()?.ino()
             || device.seek(SeekFrom::End(0))? < size
         {
             return Err(Error::Output("block identity or capacity changed".into()));

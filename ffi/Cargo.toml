@@ -1,0 +1,26 @@
+[package]
+name = "necrofs-ffi"
+# Kept equal to the necrofs version; ffi/tests/abi.rs fails when the two drift apart.
+version = "0.9.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Read-only C ABI (JSON in, JSON out) over the necrofs library, used by the Python bindings"
+
+[lib]
+name = "necrofs_ffi"
+# cdylib: libnecrofs_ffi.so / .dylib / necrofs_ffi.dll for ctypes and dynamic C linking.
+# staticlib: libnecrofs_ffi.a / necrofs_ffi.lib for static C linking.
+# rlib: lets the Rust tests in ffi/tests call the exported C functions directly.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# The core library only: no clap, no terminal UI, no HTTP self-updater.
+necrofs = { path = "..", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# Both already in Cargo.lock for necrofs itself; the shared Ext4 fixture builder needs crc32c.
+crc32c = "0.6.9"
+tempfile = "3.27.0"

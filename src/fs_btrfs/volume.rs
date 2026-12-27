@@ -913,7 +913,8 @@ impl Volume {
         mut event: Event,
         out: &mut dyn Write,
     ) -> Result<Candidate> {
-        let file_size = plan.inode.size;
+        let max_size = media.len().saturating_mul(2).max(16 << 20);
+        let file_size = plan.inode.size.min(max_size);
         let mut hash = forensics::hashes::MultiHasher::new();
         let mut damage: Vec<[u64; 2]> = Vec::new();
         let mut nonzero = false;
@@ -929,6 +930,14 @@ impl Volume {
                 _ => damage.push([start, end]),
             }
         };
+        if plan.inode.size > max_size {
+            push_damage(&mut damage, file_size, plan.inode.size);
+            event.evidence.flags.push("IMPLAUSIBLE_FILE_SIZE".into());
+            event.evidence.details.push(format!(
+                "Claimed file size ({} bytes) exceeds plausible sparse bound ({max_size} bytes)",
+                plan.inode.size
+            ));
+        }
 
         let mut emit = |buf: &[u8], is_nonzero: &mut bool| -> Result<()> {
             if buf.is_empty() {

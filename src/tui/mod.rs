@@ -15,6 +15,7 @@ mod screen;
 mod tests;
 mod text;
 mod theme;
+mod tools;
 mod trace;
 mod view;
 

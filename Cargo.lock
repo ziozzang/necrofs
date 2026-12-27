@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "necrofs"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "clap",
@@ -634,6 +634,17 @@ dependencies = [
  "windows-sys 0.61.2",
  "zstd",
  "zstd-sys",
+]
+
+[[package]]
+name = "necrofs-ffi"
+version = "0.9.0"
+dependencies = [
+ "crc32c",
+ "necrofs",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

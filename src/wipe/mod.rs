@@ -118,7 +118,19 @@ pub(crate) fn run(opts: WipeArgs, output: Output) -> Result<()> {
         ));
     }
     let mode = resolve_mode(&opts, output.agent)?;
+    if mode == Mode::InPlace && crate::disk::remote::is_remote_url(&opts.source) {
+        return Err(Error::RemoteReadOnly(format!(
+            "REMOTE_SOURCE_READONLY: wipe --allow-write cannot modify remote HTTP/HTTPS source {}",
+            opts.source.display()
+        )));
+    }
     let (src, mut reader) = opts.region.open(&opts.source)?;
+    if mode != Mode::OutImage && mode != Mode::DryRun && reader.volume_format().is_some() {
+        return Err(Error::Output(
+            "READONLY_CONTAINER: cannot wipe an encrypted, LVM2, or mdadm RAID volume in place"
+                .into(),
+        ));
+    }
     let access = src.access()?;
     check_source_access(access, src.mounted(), mode)?;
 

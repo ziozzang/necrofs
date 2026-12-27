@@ -1217,11 +1217,22 @@ impl Volume {
         let mut nonzero = false;
         let mut saw_real_data_block = false;
         let is_live = plan.engine == Engine::Live;
+        let max_size = media.len().saturating_mul(2).max(16 << 20);
+        let effective_size = plan.size.min(max_size);
+        let size_capped = plan.size > max_size;
+        if size_capped {
+            damage.push([effective_size, plan.size]);
+            event.evidence.flags.push("IMPLAUSIBLE_FILE_SIZE".into());
+            event.evidence.details.push(format!(
+                "Claimed file size ({} bytes) exceeds plausible sparse bound ({max_size} bytes)",
+                plan.size
+            ));
+        }
 
         // Encrypted files are never guessed or passed off as plaintext.
         if plan.encrypted {
-            let mut left = plan.size;
-            let zeros = vec![0u8; (plan.size.min(64 << 10)) as usize];
+            let mut left = effective_size;
+            let zeros = vec![0u8; (effective_size.min(64 << 10)) as usize];
             while left > 0 {
                 let n = left.min(zeros.len() as u64) as usize;
                 let chunk = zeros.get(..n).unwrap_or_default();
@@ -1229,8 +1240,10 @@ impl Volume {
                 out.write_all(chunk)?;
                 left -= n as u64;
             }
-            if plan.size > 0 {
+            if plan.size > 0 && !size_capped {
                 damage.push([0, plan.size]);
+            } else if size_capped && effective_size > 0 {
+                damage.insert(0, [0, effective_size]);
             }
             event.status = if is_live { "PARTIAL" } else { "UNVERIFIED" }.into();
             let digests = hash.finalize();
@@ -1261,10 +1274,10 @@ impl Volume {
 
         if let Some(inline) = &plan.inline_data {
             saw_real_data_block = plan.inline_data_exist;
-            let need = usize::try_from(plan.size).unwrap_or(inline.len());
+            let need = usize::try_from(effective_size).unwrap_or(inline.len());
             if !plan.inline_data_exist {
                 let zeros = vec![0u8; need.min(F2FS_BLKSIZE)];
-                let mut left = plan.size;
+                let mut left = effective_size;
                 while left > 0 {
                     let n = left.min(zeros.len() as u64) as usize;
                     push_bytes(zeros.get(..n).unwrap_or_default())?;
@@ -1275,9 +1288,9 @@ impl Volume {
                 if avail > 0 {
                     push_bytes(inline.get(..avail).unwrap_or_default())?;
                 }
-                if (avail as u64) < plan.size {
-                    let missing = plan.size - avail as u64;
-                    damage.push([avail as u64, plan.size]);
+                if (avail as u64) < effective_size {
+                    let missing = effective_size - avail as u64;
+                    damage.push([avail as u64, effective_size]);
                     let zeros = vec![0u8; (missing.min(F2FS_BLKSIZE_U64)) as usize];
                     let mut left = missing;
                     while left > 0 {
@@ -1292,10 +1305,10 @@ impl Volume {
             for br in &plan.block_refs {
                 by_lblk.insert(br.logical_blk, br.blkaddr);
             }
-            let total_blks = if plan.size == 0 {
+            let total_blks = if effective_size == 0 {
                 0u64
             } else {
-                plan.size.div_ceil(F2FS_BLKSIZE_U64)
+                effective_size.div_ceil(F2FS_BLKSIZE_U64)
             };
             let cluster_sz = plan.cluster_blocks.unwrap_or(1) as u64;
             let mut lblk = 0u64;
@@ -1333,7 +1346,7 @@ impl Volume {
                     let byte_start = lblk.saturating_mul(F2FS_BLKSIZE_U64);
                     let byte_end = cluster_end_blk
                         .saturating_mul(F2FS_BLKSIZE_U64)
-                        .min(plan.size);
+                        .min(effective_size);
                     let emit_len =
                         usize::try_from(byte_end.saturating_sub(byte_start)).unwrap_or(0);
                     if cluster_ok && !raw_cluster.is_empty() {
@@ -1368,7 +1381,9 @@ impl Volume {
 
                 // Regular direct block (or sparse hole).
                 let byte_start = lblk.saturating_mul(F2FS_BLKSIZE_U64);
-                let byte_end = byte_start.saturating_add(F2FS_BLKSIZE_U64).min(plan.size);
+                let byte_end = byte_start
+                    .saturating_add(F2FS_BLKSIZE_U64)
+                    .min(effective_size);
                 let emit_len = usize::try_from(byte_end.saturating_sub(byte_start)).unwrap_or(0);
                 if start_addr == NULL_ADDR || start_addr == NEW_ADDR {
                     let zeros = vec![0u8; emit_len];

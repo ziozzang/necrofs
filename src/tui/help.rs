@@ -19,6 +19,8 @@ Keys
   F7 / find name     F8 u clear marks  F9 m menu
   F10 q quit         c choose target   l tree/list
   o sort             w scan warnings   L Korean/English
+  i forensic cols    g image or clone  k check / R repair
+  h disk health (on a disk in the list)
   Tab other panel    Enter open        Backspace parent folder
   Space, Insert mark    + - mark, unmark by pattern    * invert
   n N next, previous match    r reread folders and disks

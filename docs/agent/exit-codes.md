@@ -1,6 +1,6 @@
 # Exit codes
 
-0 means inspection finished. Read warnings and bad_ranges. 1 reports an I/O, format or unsupported-layout error, or a source that changed while it was read. Check the image and diagnostic. 2 is a usage error; consult inspect --help. 20 means a checked output is unsafe; select another destination. 22 means the source is writable or its state cannot be determined; follow the message, or use the unmounted disk or an image.
+0 means inspection finished. Read warnings and bad_ranges. 1 reports an I/O, format or unsupported-layout error, or a source that changed while it was read. Check the image and diagnostic. 2 is a usage error; consult inspect --help. 20 means a checked output is unsafe or an encrypted volume failed to unlock (`UNLOCK_FAILED`); select another destination or supply the right key/passphrase/recovery password. 22 means the source is writable or its state cannot be determined; follow the message, or use the unmounted disk or an image.
 
 For disk export, 1 also covers a readback hash or metadata mismatch. Treat the destination as incomplete. For code 20, inspect the diagnostic for overlap, a mounted device, confirmation, or insufficient working or target capacity.
 

@@ -51,6 +51,9 @@ pub struct Selection {
     /// Number of bytes to read from --offset. Defaults to the end of the filesystem found there.
     #[cfg_attr(feature = "cli", arg(long, value_name = "BYTES", value_parser = bytes, requires = "offset"))]
     pub length: Option<u64>,
+    /// Optional volume-manager (LVM2/mdadm) and user-key decryption (LUKS1/2, BitLocker) options.
+    #[cfg_attr(feature = "cli", command(flatten))]
+    pub unlock: super::volmgr::UnlockOptions,
 }
 
 fn describe(region: &Region) -> String {
@@ -79,9 +82,9 @@ fn not_readable(what: &str, fs: FsKind) -> Error {
 }
 
 impl Selection {
-    /// True when the caller asked for a part of the source.
+    /// True when the caller asked for a part of the source or volume-manager/unlock options.
     pub fn is_set(&self) -> bool {
-        self.partition.is_some() || self.offset.is_some()
+        self.partition.is_some() || self.offset.is_some() || self.unlock.is_set()
     }
 
     /// The same choice as command-line arguments, for commands suggested to the user.
@@ -96,6 +99,7 @@ impl Selection {
                 out.extend([flag.to_owned(), value.to_string()]);
             }
         }
+        out.extend(self.unlock.safe_args());
         out
     }
 
@@ -122,7 +126,12 @@ impl Selection {
                     listing(&all)
                 )));
             };
-            if !region.fs.readable() && region.fs != FsKind::Unknown {
+            if !region.fs.readable()
+                && !matches!(
+                    region.fs,
+                    FsKind::Unknown | FsKind::Lvm | FsKind::Raid | FsKind::Encrypted
+                )
+            {
                 return Err(not_readable(&format!("partition {number}"), region.fs));
             }
             return Ok(Some((region.start, region.len)));
@@ -176,7 +185,13 @@ impl Selection {
         }
         if choices.is_empty() {
             return match found.regions.first() {
-                Some(whole) if !whole.fs.readable() && whole.fs != FsKind::Unknown => {
+                Some(whole)
+                    if !whole.fs.readable()
+                        && !matches!(
+                            whole.fs,
+                            FsKind::Unknown | FsKind::Lvm | FsKind::Raid | FsKind::Encrypted
+                        ) =>
+                {
                     Err(not_readable("the source", whole.fs))
                 }
                 _ => Ok(None),
@@ -193,8 +208,16 @@ impl Selection {
     /// the reader is narrowed to that part, so offsets found by looking at it are the
     /// offsets [`Selection::open`] takes for the same path.
     pub fn open_all(path: &Path) -> Result<(Source, BlockReader)> {
+        if super::remote::is_remote_url(path) {
+            let url = path
+                .to_str()
+                .ok_or_else(|| Error::Usage("remote URL must be valid UTF-8".into()))?;
+            let source = Source::resolve_remote(url);
+            let reader = BlockReader::open_remote(url)?;
+            return Ok((source, reader));
+        }
         let source = Source::resolve(path)?;
-        let mut reader = BlockReader::open(&source.path, &source.metadata)?;
+        let mut reader = BlockReader::open(&source.path, source.local_metadata()?)?;
         if let Some((start, len)) = source.implied_region() {
             reader.narrow(start, len)?;
         }
@@ -205,12 +228,20 @@ impl Selection {
     /// safety checks to the chosen region. Fails as `Source::resolve`,
     /// `BlockReader::open` and [`Selection::locate`] do.
     pub fn open(&self, path: &Path) -> Result<(Source, BlockReader)> {
+        if super::remote::is_remote_url(path) {
+            let (mut source, mut reader) = Self::open_all(path)?;
+            if let Some((start, len)) = self.locate(&reader)? {
+                source.select(start, len)?;
+                reader.narrow(start, len)?;
+            }
+            return Ok((source, reader));
+        }
         let raw_window = self.offset.is_some()
             && self.length.is_some()
             && !super::container::has_container_extension(path);
         let (mut source, mut reader) = if raw_window {
             let source = Source::resolve(path)?;
-            let mut reader = BlockReader::open_raw(&source.path, &source.metadata)?;
+            let mut reader = BlockReader::open_raw(&source.path, source.local_metadata()?)?;
             if let Some((start, len)) = source.implied_region() {
                 reader.narrow(start, len)?;
             }
@@ -222,6 +253,7 @@ impl Selection {
             source.select(start, len)?;
             reader.narrow(start, len)?;
         }
+        let reader = super::volmgr::try_open_layers(reader, &self.unlock)?;
         Ok((source, reader))
     }
 }

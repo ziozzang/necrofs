@@ -1,6 +1,6 @@
 # necrofs
 
-Cross-platform, mount-free disk recovery, forensic analysis, S.M.A.R.T. health inspection, smart imaging/cloning, integrity checking, and partition management — as a single static binary **and** an embeddable Rust library crate. necrofs reads physical drives, raw `.img` files, virtual disk containers (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), and forensic images (`.E01`, `.aff4`) directly and **read-only by default** — with zero kernel mounts required on Linux, macOS, and Windows. [한국어](README.ko.md)
+Cross-platform, mount-free disk recovery, forensic analysis, S.M.A.R.T. health inspection, smart imaging/cloning, two-image diff, OS artifact extraction, encrypted-volume unlocking (with user-supplied keys), integrity checking, and partition management — as a single static binary, an embeddable Rust library crate, **and** C/Python bindings. necrofs reads physical drives, raw `.img` files, virtual disk containers (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), forensic images (`.E01`, `.aff4`), and remote HTTP/HTTPS byte-range URLs directly and **read-only by default** — with zero kernel mounts required on Linux, macOS, and Windows. [한국어](README.ko.md)
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 
@@ -26,8 +26,8 @@ Pull the plug, do **not** boot or mount the affected drive, and inspect it stric
 | **F2FS** | Yes (dual checkpoints, NAT/SIT, orphans) | Yes | Yes | Yes | Refused (`F2FS_REPAIR_UNSUPPORTED`) | — | — | — |
 | **FAT12 / FAT16 / FAT32** | Yes (`RECORDED_RUN` / `HEURISTIC`) | Yes | Yes | Yes | Selective safe | FAT16/32 (grow & shrink) | FAT16/32 | Yes |
 | **exFAT** | Yes (`RECORDED_RUN` / `HEURISTIC`) | Yes | Yes | Yes | Selective safe | Yes (grow & shrink) | Yes | Yes |
-| **NTFS** | Yes (`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`) | Yes | Yes | Yes | Selective safe | Yes (grow & shrink) | Refused (`FS_WRITE_UNSUPPORTED`) | Yes (incl. `$UsnJrnl`) |
-| **HFS+ / HFSX** | Yes (`VERIFIED` via journal) | Yes | Yes | Yes | Selective safe | Yes (grow & shrink) | Refused (`FS_WRITE_UNSUPPORTED`) | Yes (incl. journal) |
+| **NTFS** | Yes (`MFT_RESIDENT` / `RECORDED_RUN` / `HEURISTIC`) | Yes | Yes | Yes | Selective safe | Yes (grow & shrink) | Yes | Yes (incl. `$UsnJrnl`) |
+| **HFS+ / HFSX** | Yes (`VERIFIED` via journal) | Yes | Yes | Yes | Selective safe | Yes (grow & shrink) | Yes | Yes (incl. journal) |
 | **APFS (unencrypted)** | Yes (`SNAPSHOT` / `CHECKPOINT` / `MAPPED_ORPHAN`) | Yes | Yes | Yes | Refused (`APFS_REPAIR_UNSUPPORTED`) | Refused (`APFS_RESIZE_UNSUPPORTED`) | Refused (`FS_WRITE_UNSUPPORTED`) | Refused (`APFS_COW_UNSUPPORTED`) |
 
 ### Disk & forensic image containers
@@ -78,9 +78,9 @@ sudo ./necrofs                       # open the two-panel screen and pick a disk
 ./necrofs tui --source disk.img      # open a disk image or forensic container directly
 ```
 
-1. **Choose a target** (left: disks/images, right: partitions & filesystem regions). Press **`p`** to open the Partition Editor (**`s`** to resize).
+1. **Choose a target** (left: disks/images, right: partitions & filesystem regions). Press **`p`** to open the Partition Editor (**`s`** to resize), **`h`** for S.M.A.R.T. health, **`k`**/`R` for integrity check/repair, or **`g`** for the imaging & clone wizard.
 2. **Scan** (`F2`): Quick (journal only), Full (journal + orphan maps + free space), or Find specific file (fast `--only`).
-3. **Inspect & copy**: `F3` previews text/hex; `F4` filters by Kind (`LIVE`/`DEL`/`PREV`) and State; `F6` shows deletion timeline & evidence; Space marks files; **`P`** copies a host file onto FAT16/32, exFAT, or Ext2/3/4 (write-gated).
+3. **Inspect & copy**: `F3` previews text/hex; **`i`** toggles forensic columns (entropy, MIME, flags, SHA-1/MD5); `F4` filters by Kind (`LIVE`/`DEL`/`PREV`), State, anomaly flags, and MACB dates; `F6` shows deletion timeline & evidence; Space marks files; **`P`** copies a host file onto FAT16/32, exFAT, Ext2/3/4, NTFS, or HFS+/HFSX (write-gated).
 4. **Recover** (`F5`): writes marked files to a separate disk (`files/`, `files_partial/`, `manifest.json`).
 
 Press `F1` for all keys (every F-key has a letter equivalent and `Esc`+digit fallback). UI follows the system language (`--lang en` or `--lang ko` overrides); reports and extracted files are identical in both languages.
@@ -201,6 +201,30 @@ necrofs image write --source /other-disk/case01.E01 --target /dev/sdc --dry-run
 # Direct smart disk/partition clone (auto-expand, safe staged auto-shrink, GPT GUID regen)
 necrofs clone --source old.img --target new.img --smart --auto-expand --new-uuids --dry-run
 necrofs clone --source big.img --target small.img --smart --auto-shrink --dry-run
+
+# Stream raw/compressed disk image directly to stdout (no local staging space; --meta saves JSON)
+necrofs image create --source /dev/sdb --out - --compress zst --meta /other-disk/backup.json > backup.img.zst
+```
+
+### Two-image diff, OS artifacts, unlock/volmgr & remote HTTP-Range
+
+All operations below are strictly read-only (0 bytes written; permitted in `--agent` mode):
+
+```sh
+# Compare two images across all 8 filesystem families (flags ransomware suspects & optional --blocks)
+necrofs diff --before before.img --after after.img --blocks --block-size 4096 --json
+
+# Extract OS artifacts (SQLite deleted rows, .lnk, .pf, .evtx, Registry hives, Zone.Identifier, quarantine)
+necrofs artifacts --source disk.img --partition 1 --kind all --json
+
+# Read encrypted/stacked volumes using user-supplied keys only (LUKS1/2, BitLocker, LVM2, mdadm RAID0/1/5)
+necrofs scan --source luks.img --passphrase-file key.txt
+necrofs scan --source bitlocker.img --recovery-key-file recovery48.txt
+necrofs scan --source raid0.img --member raid1.img
+
+# Inspect or recover directly from a remote HTTP/HTTPS byte-range image (transparent containers)
+necrofs devices --source http://127.0.0.1:8080/disk.img
+necrofs artifacts --source http://127.0.0.1:8080/disk.img --partition 1 --kind sqlite --json
 ```
 
 ## Use as a Rust library crate
@@ -209,7 +233,7 @@ Disable default features (`cli`, `tui`, `update`) to embed the lightweight core 
 
 ```toml
 [dependencies]
-necrofs = { version = "0.8.0", default-features = false }
+necrofs = { version = "0.9.0", default-features = false }
 ```
 
 ```rust
@@ -227,7 +251,28 @@ assert_eq!(detect_mime(b"%PDF-1.7"), Some("application/pdf"));
 // Offline S.M.A.R.T. decoding: decode_nvme_smart(&log_page_512, Some(&identify_4096))?;
 ```
 
-Available feature flags: `cli` (`dep:clap`), `tui` (`cli`, `dep:crossterm`, `dep:unicode-width`), `update` (`dep:ureq`); `default = ["cli", "tui", "update"]`. Public facade modules: `disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, plus `BlockReader`, `Error`, and `Result`.
+Available feature flags: `cli` (`dep:clap`), `tui` (`cli`, `dep:crossterm`, `dep:unicode-width`), `update` (`dep:ureq`); `default = ["cli", "tui", "update"]`. Public facade modules: `disk`, `scan` (`catalog`, `filters`), `extract` (`filters`, `verify`), `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, `diff`, `artifacts`, plus `BlockReader`, `Error`, and `Result`.
+
+## Use from C or Python (`ffi/`, `python/`)
+
+The workspace member `ffi/` (`necrofs-ffi`) wraps the read-only library in a small C ABI: every function takes a source path plus an optional JSON options object and returns a JSON document. `cargo build --release -p necrofs-ffi` produces `libnecrofs_ffi.so` / `.dylib` / `necrofs_ffi.dll` and the static `libnecrofs_ffi.a` / `necrofs_ffi.lib` in `target/release/`. The hand-written header [`ffi/include/necrofs.h`](ffi/include/necrofs.h) documents ownership: results are freed with `necrofs_string_free`, `necrofs_last_error()` describes the last failure on the calling thread as `{"code", "message"}`, and no Rust panic ever crosses the boundary. Only read-only operations are exported (`probe`, `scan`, `extract` to separate storage, `check`, `smart_decode`, `hash_file`).
+
+```c
+#include "necrofs.h"
+char *json = necrofs_scan("disk.img", "{\"partition\":1,\"filters\":[\"kind:deleted\"]}");
+if (json) { puts(json); necrofs_string_free(json); } else { puts(necrofs_last_error()); }
+```
+
+The Python package [`python/necrofs`](python/README.md) loads the shared library with `ctypes` (from `$NECROFS_LIB` or the package folder) and returns plain dictionaries, raising `necrofs.NecrofsError` on failure:
+
+```python
+import necrofs  # PYTHONPATH=python NECROFS_LIB=target/release/libnecrofs_ffi.so
+report = necrofs.scan("disk.img", partition=1, only=["*.pdf"])
+result = necrofs.extract("disk.img", "/mnt/other/recovered", partition=1, only=["*.pdf"])
+assert result["verify_failures"] == 0  # every file read back and SHA-256 checked
+```
+
+`cargo test -p necrofs-ffi` (or `cargo test --workspace`) runs the Rust C-ABI tests, links a C smoke program against the static library with the system `cc`, and runs `python/tests` with pytest or unittest on synthetic FAT32 and Ext4 images.
 
 ## Mode 3 — Partition tool (`necrofs part` & TUI `p`)
 
@@ -259,7 +304,7 @@ necrofs part restore-backup --source copy.img --backup table.nfpart --dry-run
 Every normal inspection/recovery command stays strictly `O_RDONLY`. All commands capable of modifying disk bytes require explicit confirmation gates:
 
 ```sh
-# Mount-free file copy, folder creation, and removal (FAT16/32, exFAT, Ext2/3/4)
+# Mount-free file copy, folder creation, and removal (FAT16/32, exFAT, Ext2/3/4, NTFS, HFS+/HFSX)
 necrofs fs put --source disk.img --file report.txt --dest /report.txt --dry-run
 necrofs fs mkdir --source disk.img --path /notes --out-image updated.img
 necrofs fs rm --source disk.img --path /old.txt --dry-run
@@ -275,21 +320,22 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | Command | Default mode | Copy mode (keeps `--source` `O_RDONLY`) | In-place write confirmation | `--agent` in-place write | Mounted / system disk | Containers |
 |---|---|---|---|---|---|---|
 | `smart` / `devices --smart` | Read-only (0 B) | — | — | Allowed (read-only) | Read-only query | Reports `NOT_A_PHYSICAL_DISK` |
-| `check` (no `--repair`) | Read-only (0 B) | — | — | Allowed (read-only) | RO mount warns | Allowed (read-only) |
-| `check --repair` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER`, exit 20) |
-| `fs put/mkdir/rm` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER`, exit 20) |
-| `part` (mutating) / `resize` | `--dry-run` (0 B) | `--out-image NEW_FILE` (`resize`) | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER`, exit 20) |
-| `wipe` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (raw only) |
+| `diff` / `artifacts` | Read-only (0 B) | — | — | Allowed (read-only) | RO mount safe | Allowed (read-only, incl. remote HTTP) |
+| `check` (no `--repair`) | Read-only (0 B) | — | — | Allowed (read-only) | RO mount warns | Allowed (read-only, incl. remote HTTP) |
+| `check --repair` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
+| `fs put/mkdir/rm` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
+| `part` (mutating) / `resize` | `--dry-run` (0 B) | `--out-image NEW_FILE` (`resize`) | `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
+| `wipe` | `--dry-run` (0 B) | `--out-image NEW_FILE` | `--allow-write` + `--i-understand-this-erases` | Refused (exit 22, `HUMAN_REQUIRED`) | Refused (exit 22) | Refused (raw only; remote exit 22) |
 | `image write` | `--dry-run` (0 B) | — | `--allow-write` + `--i-understand-this-erases` | Refused (exit 22, `HUMAN_REQUIRED`) | Target refused (exit 22) | Unpacked read-only as source |
-| `clone` | `--dry-run` (0 B) | — | `--allow-write` + `--i-understand-this-erases <EXACT_TARGET>` | Refused (exit 22, `HUMAN_REQUIRED`) | Target refused (exit 22) | Unpacked read-only as source; target refused (`READONLY_CONTAINER`) |
+| `clone` | `--dry-run` (0 B) | — | `--allow-write` + `--i-understand-this-erases <EXACT_TARGET>` | Refused (exit 22, `HUMAN_REQUIRED`) | Target refused (exit 22) | Unpacked read-only as source; target refused (`READONLY_CONTAINER` / `REMOTE_SOURCE_READONLY`) |
 
 ## Honest limits
 
 - Cannot recover data overwritten in place or erased by SSD TRIM. Logical zero-fill (`wipe`) on SSD/NVMe/USB flash cannot guarantee physical cell erasure because of FTL wear leveling (`SSD_WEAR_LEVELING_CAVEAT`).
-- Cannot decrypt locked BitLocker, EFS, FileVault, or hardware-bound Apple Silicon encrypted APFS volumes.
-- Cannot read LVM volumes, software RAID members, or filesystems outside Ext2/3/4, XFS, Btrfs, F2FS, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, and unencrypted APFS.
+- Cannot unlock encrypted volumes without a user-supplied passphrase, master key, or 48-digit BitLocker recovery password (`UNLOCK_FAILED`, exit 20). Legacy BitLocker AES-CBC/Elephant, TPM-only volumes without recovery protectors, EFS, FileVault, and hardware-bound Apple Silicon encrypted APFS are not supported.
+- Cannot read LVM2 thin pools, RAID6/10, or filesystems outside Ext2/3/4, XFS, Btrfs, F2FS, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, and unencrypted APFS. Remote HTTP/HTTPS sources are strictly read-only (`REMOTE_SOURCE_READONLY`, exit 22) and do not yet apply volume-manager unlocking over remote URLs.
 - Cannot read EWF v2 (`.Ex01`, `EWF_V2_UNSUPPORTED`), encrypted AFF4 (`AFF4_ENCRYPTED`), differencing/backing-file/encrypted VM containers, or zstd QCOW2.
-- Cannot perform in-place repair, resize, mount-free writes, or selective wipe on APFS; XFS, Btrfs, and F2FS are strictly read-only (`XFS_REPAIR_UNSUPPORTED`, `BTRFS_REPAIR_UNSUPPORTED`, `F2FS_REPAIR_UNSUPPORTED`); mount-free `fs` writes are limited to FAT16/32, exFAT, and Ext2/3/4 (NTFS, HFS+/HFSX, APFS, and FAT12 return `FS_WRITE_UNSUPPORTED`).
+- Cannot perform in-place repair, resize, mount-free writes, or selective wipe on APFS; XFS, Btrfs, and F2FS are strictly read-only (`XFS_REPAIR_UNSUPPORTED`, `BTRFS_REPAIR_UNSUPPORTED`, `F2FS_REPAIR_UNSUPPORTED`); mount-free `fs` writes cover FAT16/32, exFAT, Ext2/3/4, NTFS, and HFS+/HFSX (APFS and FAT12 return `FS_WRITE_UNSUPPORTED`; BitLocker returns `BITLOCKER_ENCRYPTED`).
 - Single-device Btrfs cannot reconstruct RAID5/6/10 or missing devices (`BTRFS_RAID_UNSUPPORTED`, `BTRFS_MISSING_DEVICE`); F2FS cannot decrypt `fscrypt` files (`F2FS_ENCRYPTED`); USB S.M.A.R.T. bridges that block pass-through return `SMART_UNSUPPORTED_BY_BRIDGE`.
 - Full NTFS `$LogFile` redo/undo replay is not publicly documented and is not attempted; FAT/exFAT files are never marked `VERIFIED` and lack deletion timestamps.
 - Exporting recovered files to a new Ext image or block device (`dump --target-kind image|block`) requires Linux `mke2fs`/`debugfs` (folder and `--archive` exports work on all OSes).
@@ -301,11 +347,11 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 |---|---|
 | [SPEC.md](docs/SPEC.md) · [한국어](docs/SPEC.ko.md) | Complete feature, schema, container, and safety specification |
 | [ONDISK.md](docs/ONDISK.md) · [한국어](docs/ONDISK.ko.md) | On-disk layout register (Ext, XFS, Btrfs, F2FS, FAT/exFAT, HFS+/HFSX, APFS, NTFS, VM & E01/AFF4 containers, GPT/MBR/`.nfpart`) |
-| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Sequential architectural decisions (`D1`–`D146`) |
+| [DECISIONS.md](docs/DECISIONS.md) · [한국어](docs/DECISIONS.ko.md) | Sequential architectural decisions (`D1`–`D153`) |
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Test strategy, fixtures, and verification suites |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux, macOS, and Windows internals and device-check matrix |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Stage-by-stage verification evidence and test logs |
-| [CHANGELOG.md](CHANGELOG.md) | Release history (`0.2.0`–`0.8.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Release history (`0.2.0`–`0.9.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Embedded manual (`necrofs agent-guide`): workflow, safety, exit codes, filters, engines, outputs, limits, troubleshooting |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Historical v0.2 design review (kept for provenance) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Repository contributor guide |

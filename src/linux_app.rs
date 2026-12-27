@@ -29,6 +29,8 @@ struct Report<'a> {
     container: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     container_info: Option<&'a crate::disk::container::ContainerInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<&'a str>,
     warnings: Vec<&'a str>,
     bad_ranges: &'a [safety::reader::BadRange],
 }
@@ -98,6 +100,7 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
             .map(|(start, length)| RegionReport { start, length }),
         container: reader.container_format(),
         container_info: reader.container_info(),
+        volume: reader.volume_format(),
         warnings,
         bad_ranges: &reader.bad_ranges,
     };
@@ -398,11 +401,13 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
             source: Some(source),
             deep_search,
             same_as,
+            members,
             ..
         } => output.report(&disk::report::regions(
             &source,
             deep_search,
             same_as.as_deref(),
+            &members,
         )?),
         Cmd::Devices {
             usb, watch: true, ..
@@ -459,15 +464,29 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Fs(args) => crate::fs_write::run(args, output),
         Cmd::Smart(args) => crate::smart::run(args, output),
         Cmd::Clone(args) => crate::clone::run(args, output),
+        Cmd::Diff(args) => crate::diff::run(args, output),
+        Cmd::Artifacts(args) => crate::artifacts::run(args, output),
     }
 }
 
 pub(crate) fn run() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    ExitCode::from(run_args(&args, true))
+}
+
+/// Run the command line given in `args` (program name first) and return its exit status.
+///
+/// `check_updates` is false for in-process callers (the robustness harness), which must not
+/// start the background release check or print an update notice.
+pub(crate) fn run_args(args: &[std::ffi::OsString], check_updates: bool) -> u8 {
     let options = || args.iter().skip(1).take_while(|a| *a != "--");
     let agent = options().any(|a| a == "--agent");
     #[cfg(feature = "update")]
-    crate::update::start_background_check(&args, agent);
+    if check_updates {
+        crate::update::start_background_check(args, agent);
+    }
+    #[cfg(not(feature = "update"))]
+    let _ = check_updates;
     let command = cli::with_help(Cli::command()).color(clap::ColorChoice::Never);
     let mut output = Output {
         agent,
@@ -520,19 +539,21 @@ pub(crate) fn run() -> ExitCode {
         }
     });
     let exit = match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             if agent {
                 if output.failure(e.code(), e.key(), &e.to_string()).is_err() {
-                    return ExitCode::FAILURE;
+                    return 1;
                 }
             } else {
                 eprintln!("necrofs: {e}");
             }
-            ExitCode::from(e.code())
+            e.code()
         }
     };
     #[cfg(feature = "update")]
-    crate::update::maybe_notify(&args, agent);
+    if check_updates {
+        crate::update::maybe_notify(args, agent);
+    }
     exit
 }

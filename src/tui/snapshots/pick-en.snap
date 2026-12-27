@@ -1,13 +1,13 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 0.8.0
+   File    Mark    View    Help                                   necrofs 0.9.0
  Target none yet. Choose a disk or an image file.
 ╔══════════ Connected disks ═══════════╗╔══════════ /dev/sdb · 500G ═══════════╗
 ║ [ Open an image file... ]            ║║ No.   Name       Size Kind     State ║
 ║ [ Type a path... ]                   ║║ -     unused     1.0M                ║
-║ nvme0n1   Fast SSD~  1.0T      in use║║ 1     EFI        512M fat            ║
-║ sdb       Portable~  500G USB        ║║ 2     사진       400G ext4           ║
+║ nvme0n1   Fas~  1.0T      -    in use║║ 1     EFI        512M fat            ║
+║ sdb       Por~  500G USB  -          ║║ 2     사진       400G ext4           ║
 ║                                      ║║ 3     -         50.0G encrypt        ║
 ║                                      ║║ -     unused    49.5G                ║
 ║                                      ║║ [ Search for unlisted ext ranges... ]║

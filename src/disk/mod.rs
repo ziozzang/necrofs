@@ -12,12 +12,14 @@
 
 pub(crate) mod container;
 pub(crate) mod probe;
+pub(crate) mod remote;
 pub(crate) mod report;
 mod search;
 mod select;
 mod table;
 #[cfg(test)]
 mod tests;
+pub(crate) mod volmgr;
 
 pub use crate::api::disk::{
     DiskSummary, FilesystemKind, PartitionTableKind, RegionInfo, probe_disk, probe_reader,

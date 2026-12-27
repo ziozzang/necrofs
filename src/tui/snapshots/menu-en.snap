@@ -1,18 +1,18 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 0.8.0
+   File    Mark    View    Help                                   necrofs 0.9.0
  T╔════════════════════════╗isk or an image file.
 ╔═║ Choose target        c ║ ══════════╗╔═══════ Recover to: /recovery ════════╗
 ║ ║ Partition editor     p ║Kind State ║║ ..                                 up║
-║ ║ Scan                F2 ║DEL  verif ║║                                      ║
-║ ║ Recover             F5 ║DEL  part  ║║                                      ║
-║ ║ Refresh              r ║DEL  verif ║║                                      ║
-║ ║ Quit               F10 ║DEL  zeros ║║                                      ║
-║ ╚════════════════════════╝DEL  unver ║║                                      ║
-║                                      ║║                                      ║
-╟──────────────────────────────────────╢╟──────────────────────────────────────╢
-║ /photos/2023/제주.jpg                ║║ F5 creates a new folder here         ║
+║ ║ Disk health          h ║DEL  verif ║║                                      ║
+║ ║ Check integrity      k ║DEL  part  ║║                                      ║
+║ ║ Image or clone       g ║DEL  verif ║║                                      ║
+║ ║ Scan                F2 ║DEL  zeros ║║                                      ║
+║ ║ Recover             F5 ║DEL  unver ║║                                      ║
+║ ║ Refresh              r ║           ║║                                      ║
+╟─║ Quit               F10 ║───────────╢╟──────────────────────────────────────╢
+║ ╚════════════════════════╝           ║║ F5 creates a new folder here         ║
 ║ 3.0M · deleted file (recovery)       ║║ Free 200G (214,748,364,800 B)        ║
 ╚══════════════════════════════════════╝╚══════════════════════════════════════╝
  Full scan · files 5 (live 0, deleted 5) · warnings 1 (w)

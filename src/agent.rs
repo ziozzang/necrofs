@@ -11,10 +11,7 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 macro_rules! manual {
     ($($topic:literal),+) => {
@@ -114,6 +111,14 @@ impl Output {
                 "safety",
                 "Review hardware identity and health warnings. If status is CRITICAL_IMAGING_RECOMMENDED, run necrofs image create immediately before scanning.",
             ),
+            "diff" => (
+                "status",
+                "Review created, deleted, modified, renamed, and ransomware_suspect entries before triage or recovery.",
+            ),
+            "artifacts" => (
+                "outputs",
+                "Review extracted OS artifacts, deleted SQLite record provenance (FREELIST/UNALLOCATED_CELL/WAL_FRAME), Run/RunOnce persistence entries, and Zone.Identifier/quarantine URLs.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -129,7 +134,7 @@ impl Output {
         if self.agent {
             self.report(&json!({"text":message}))
         } else {
-            writeln!(io::stdout().lock(), "{}", message.trim_end())?;
+            crate::with_stdout(|out| writeln!(out, "{}", message.trim_end()))?;
             Ok(())
         }
     }
@@ -524,7 +529,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn doctor_reports_a_source_in_use_as_not_ready_and_still_succeeds() {
-        use crate::safety::guard::Probe;
+        use crate::safety::platform::guard::{Probe, Source as LocalSource};
         use std::{cell::RefCell, fs, os::unix::ffi::OsStrExt, os::unix::fs::symlink, rc::Rc};
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("disk.img");
@@ -543,7 +548,10 @@ mod tests {
         symlink(&node, host.path().join("dev/block/7:1")).unwrap();
         let report = |mounts: &str| {
             let table = Rc::new(RefCell::new(mounts.as_bytes().to_vec()));
-            let source = Source::resolve_with(&image, Probe::fixed(host.path(), table)).unwrap();
+            let source: Source =
+                LocalSource::resolve_with(&image, Probe::fixed(host.path(), table))
+                    .unwrap()
+                    .into();
             diagnose(Some((&image, &source)), Some(&dir.path().join("out"))).unwrap()
         };
         // Mounted read-write: the diagnosis finishes, says no, and says why and what to do.
@@ -742,6 +750,11 @@ mod tests {
             "BITMAP_UNAVAILABLE_FULL_COPY",
             "AUTO_EXPAND_SKIPPED",
             "clone",
+            "diff",
+            "UNLOCK_FAILED",
+            "RAID_DEGRADED",
+            "artifacts",
+            "REMOTE_SOURCE_READONLY",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

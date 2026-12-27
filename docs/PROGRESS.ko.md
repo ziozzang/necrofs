@@ -783,3 +783,36 @@ cargo test --locked --no-fail-fast                                    실행 묶
 ```
 
 하지 않은 것: 실제 NVMe/SATA/USB 장치, Windows·macOS 실행 시험, `mkfs.xfs`·`mkfs.btrfs`·`mkfs.f2fs`·EnCase·FTK Imager·`aff4imager`·QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실물 이미지 시험.
+
+## v0.9.0 릴리스 통합 및 검증 (비교, 암호화 해제·볼륨 관리자, 원격·아티팩트, NTFS/HFS+ 쓰기, TUI, FFI, 퍼징 견고화)
+
+완성된 7개 번들(`21A`~`21G`)을 `origin/main`(`v0.8.0`) 위에 통합했다. macOS `src/smart/nvme.rs` `dead_code` 린트 수정을 유지하고, `BlockReader`(`ReaderBacking::{Raw, Volume}` + `Backing::{Local, Remote}`), `image::create_inner`(`--out -` + TUI `Progress`), `check_report`, `fs_write`(`BITLOCKER_ENCRYPTED` + `READONLY_CONTAINER`), `api::diff`(`CollectRequest`)를 정합하게 맞췄으며, `necrofs`·`necrofs-ffi`·`python/necrofs` 버전을 `0.9.0`으로 올리고 `CHANGELOG.md`, `README.{md,ko.md}`, `docs/{SPEC,ONDISK,DECISIONS,TESTING,PROGRESS}.{md,ko.md}`(`D147`~`D153`), `src/tui/snapshots/*.snap` 7개를 모두 갱신했다.
+
+```text
+충돌 표식 / 민감 정보 grep / 마크다운 링크(39개 파일)               이상 없음(깨진 링크·앵커 0건)
+scripts/third_party_licenses.py (배포 대상 5종 전체)                 통과(신규 외부 크레이트 0개)
+  x86_64-unknown-linux-musl    99 components, 92 license texts
+  aarch64-unknown-linux-musl   99 components, 92 license texts
+  aarch64-apple-darwin         101 components, 95 license texts
+  x86_64-apple-darwin          101 components, 95 license texts
+  x86_64-pc-windows-msvc        93 components, 84 license texts
+cargo fmt --all --check                                               exit 0
+cargo check --locked --no-default-features --lib                      exit 0
+cargo clippy --locked --no-default-features --lib -- -D warnings      exit 0
+cargo clippy --locked --workspace --all-targets -- -D warnings        exit 0 (Linux)
+cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets -- -D warnings  exit 0 (Windows)
+cargo test --locked --doc                                             5 통과, 실패 0, 건너뜀 0
+cargo test --locked --workspace --no-fail-fast                        실행 묶음 51개: 499 통과, 실패 0, 건너뜀 0 (`fs_write` BITLOCKER_ENCRYPTED 수정 후 `fs_write` 5/5·`fs_write_ntfs_hfs` 4/4 재통과)
+  v0.9.0 신규 통합 시험:
+    tests/diff.rs                    4 통과, 실패 0
+    tests/unlock_volmgr.rs          11 통과, 실패 0
+    tests/remote_and_artifacts.rs    3 통과, 실패 0
+    tests/fs_write_ntfs_hfs.rs       4 통과, 실패 0 (`/usr/bin/ntfsfix -n` 종료 0 포함)
+    tests/fuzz_all.rs               14 통과, 실패 0
+    ffi/tests/abi.rs                 7 통과, 실패 0
+    ffi/tests/c_smoke.rs             1 통과, 실패 0 (C99 정적 링크)
+    ffi/tests/python.rs              1 통과, 실패 0 (Python 시험 12건 실행)
+cargo build --locked --release --bin necrofs                          exit 0 (necrofs 0.9.0)
+```
+
+하지 않은 것: 실제 물리 장치, OS가 직접 만든 XFS·Btrfs·F2FS·NTFS·HFS+·BitLocker·LUKS·mdadm·LVM2 실물 이미지, Windows·macOS 실행 시험, 네이티브 `chkdsk`·`fsck_hfs` 검증, 원격 HTTP URL 위 볼륨 관리자 잠금 해제.

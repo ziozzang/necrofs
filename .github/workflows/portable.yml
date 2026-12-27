@@ -38,7 +38,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zstd e2fsprogs strace bubblewrap
       - name: Format and lints
-        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+        run: cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build
         run: cargo build --locked --all-targets
       - name: Whole-disk image flow (runs unchanged on every system)
@@ -46,6 +46,9 @@ jobs:
       - name: All tests
         if: runner.os == 'Linux'
         run: cargo test --locked --no-fail-fast
+      - name: C ABI, C smoke program and Python bindings (ffi/, python/)
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p necrofs-ffi --no-fail-fast
       - name: The screen in a real terminal session (macOS)
         if: runner.os == 'macOS'
         run: cargo test --locked --test tui -- --nocapture

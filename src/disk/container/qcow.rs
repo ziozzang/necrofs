@@ -9,10 +9,7 @@ use super::{
     MAX_BLOCK_BYTES, MAX_TABLE_BYTES, MAX_VIRTUAL_BYTES, SECTOR, be32, be64, err_invalid,
     invalid_data, read_bounded, valid_pow2,
 };
-use crate::{
-    error::Result,
-    safety::platform::{Input, ReadOnlyInput},
-};
+use crate::{error::Result, safety::reader::Backing as Input};
 use flate2::read::DeflateDecoder;
 use std::{
     io::{self, Read},

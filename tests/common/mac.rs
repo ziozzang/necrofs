@@ -1405,3 +1405,116 @@ pub fn build_apfs_image(encrypted: bool) -> ApfsFixture {
         hangul_snap_data,
     }
 }
+
+/// Build a small unencrypted APFS container carrying `com.apple.quarantine` xattrs on both a live
+/// file (`/downloaded.dmg`) and a snapshot-deleted file (`/removed.pkg`).
+pub fn build_apfs_quarantine(live_quarantine: &[u8], deleted_quarantine: &[u8]) -> Vec<u8> {
+    let bs = BS as usize;
+    let total_blocks = 32u64;
+    let mut img = vec![0u8; total_blocks as usize * bs];
+
+    let live_data = b"live-dmg-bytes";
+    let del_data = b"deleted-pkg-bytes";
+    img[24 * bs..24 * bs + live_data.len()].copy_from_slice(live_data);
+    img[25 * bs..25 * bs + del_data.len()].copy_from_slice(del_data);
+
+    // Latest NXSB (xid 20) at block 0 and checkpoint slot block 2.
+    let nxsb_live = make_nxsb(0, 20, total_blocks, 1, 4, 4, 100);
+    img[0..bs].copy_from_slice(&nxsb_live);
+    let nxsb_live_cp = make_nxsb(2, 20, total_blocks, 1, 4, 4, 100);
+    img[2 * bs..3 * bs].copy_from_slice(&nxsb_live_cp);
+
+    let (co_map, co_tree) = make_omap(4, 5, 20, &[(100, 20, 6)]);
+    img[4 * bs..5 * bs].copy_from_slice(&co_map);
+    img[5 * bs..6 * bs].copy_from_slice(&co_tree);
+    let apsb = make_apsb(100, 20, "MacData", 0xAA, false, 7, 200, 11, 1);
+    img[6 * bs..7 * bs].copy_from_slice(&apsb);
+    let (vo_map, vo_tree) = make_omap(7, 8, 20, &[(200, 20, 10)]);
+    img[7 * bs..8 * bs].copy_from_slice(&vo_map);
+    img[8 * bs..9 * bs].copy_from_slice(&vo_tree);
+
+    let live_entries = vec![
+        apfs_inode_kv(
+            2,
+            1,
+            2,
+            0o040755,
+            1_700_000_000_000_000_000,
+            0,
+            0,
+            0,
+            None,
+            None,
+        ),
+        apfs_drec_kv(2, "downloaded.dmg", 10, 8),
+        apfs_inode_kv(
+            10,
+            2,
+            10,
+            0o100644,
+            1_700_000_020_000_000_000,
+            0,
+            0,
+            live_data.len() as u64,
+            Some(live_data.len() as u64),
+            None,
+        ),
+        apfs_extent_kv(10, 0, live_data.len() as u64, 24),
+        apfs_xattr_embedded_kv(10, "com.apple.quarantine", live_quarantine),
+    ];
+    let live_fst = make_apfs_btree_node(200, 20, 0x0E, true, None, &live_entries);
+    img[10 * bs..11 * bs].copy_from_slice(&live_fst);
+
+    let snap_meta = make_apfs_btree_node(
+        11,
+        15,
+        0x10,
+        true,
+        None,
+        &[apfs_snap_meta_kv(
+            15,
+            12,
+            "com.apple.TimeMachine.quarantine",
+        )],
+    );
+    img[11 * bs..12 * bs].copy_from_slice(&snap_meta);
+    let snap_apsb = make_apsb(100, 15, "MacData", 0xAA, false, 13, 201, 0, 0);
+    img[12 * bs..13 * bs].copy_from_slice(&snap_apsb);
+    let (so_map, so_tree) = make_omap(13, 14, 15, &[(201, 15, 15)]);
+    img[13 * bs..14 * bs].copy_from_slice(&so_map);
+    img[14 * bs..15 * bs].copy_from_slice(&so_tree);
+
+    let snap_entries = vec![
+        apfs_inode_kv(
+            2,
+            1,
+            2,
+            0o040755,
+            1_700_000_000_000_000_000,
+            0,
+            0,
+            0,
+            None,
+            None,
+        ),
+        apfs_drec_kv(2, "removed.pkg", 20, 8),
+        apfs_inode_kv(
+            20,
+            2,
+            20,
+            0o100644,
+            1_700_000_015_000_000_000,
+            0,
+            0,
+            del_data.len() as u64,
+            Some(del_data.len() as u64),
+            None,
+        ),
+        apfs_extent_kv(20, 0, del_data.len() as u64, 25),
+        apfs_xattr_embedded_kv(20, "com.apple.quarantine", deleted_quarantine),
+    ];
+    let snap_fst = make_apfs_btree_node(201, 15, 0x0E, true, None, &snap_entries);
+    img[15 * bs..16 * bs].copy_from_slice(&snap_fst);
+
+    img
+}
