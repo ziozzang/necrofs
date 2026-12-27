@@ -138,6 +138,9 @@ pub(crate) enum Cmd {
         /// Full scan (the default): hash the source, read the journal, then search orphan maps and all free space. Builds the catalog and resumes an interrupted scan of the same source.
         #[cfg_attr(feature = "cli", arg(long))]
         full: bool,
+        /// Stream NDJSON file, progress (rate, elapsed, ETA), and summary events as candidates are discovered. Allowed in --agent mode.
+        #[cfg_attr(feature = "cli", arg(long))]
+        stream: bool,
     },
     /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),
@@ -333,6 +336,7 @@ fn instant(s: &str) -> Result<i64, String> {
         .map_err(|_| "expected UTC date, RFC3339 timestamp or Unix seconds".to_string())
 }
 
+#[derive(Clone)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 #[cfg_attr(feature = "cli", group(id = "ScanOptions"))]
 pub(crate) struct Scan {

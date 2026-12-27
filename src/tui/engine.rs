@@ -222,6 +222,7 @@ pub(super) enum Reply {
     Recognized(PathBuf, std::result::Result<Match, Trouble>),
     Opened(PathBuf, std::result::Result<Disk, Trouble>),
     Probed(Box<std::result::Result<Probe, Trouble>>),
+    ScanBatch(Vec<Candidate>),
     Scanned(Box<std::result::Result<Findings, Trouble>>),
     Read(std::result::Result<Slice, Trouble>),
     Checked(u64, std::result::Result<Preflight, Trouble>),
@@ -261,6 +262,18 @@ pub(super) struct Job {
     thread: Option<JoinHandle<()>>,
 }
 
+impl Job {
+    #[cfg(test)]
+    pub(super) fn parked(task: Task, monitor: Arc<Monitor>, started: Instant) -> Self {
+        Self {
+            task,
+            monitor,
+            started,
+            thread: None,
+        }
+    }
+}
+
 impl Drop for Job {
     /// A job may hold a private output folder. Let it finish cleaning up before the program ends.
     fn drop(&mut self) {
@@ -277,6 +290,8 @@ pub(super) struct Engine {
     send: Sender<Reply>,
     pub replies: Receiver<Reply>,
     pub job: Option<Job>,
+    /// Dedicated background slot for live streaming scans so users can browse, preview, and dump concurrently.
+    pub scan_job: Option<Job>,
 }
 
 /// Turn a panic in a worker into an ordinary failure.
@@ -300,6 +315,7 @@ impl Engine {
             send,
             replies,
             job: None,
+            scan_job: None,
         }
     }
 
@@ -395,10 +411,70 @@ impl Engine {
         depth: Depth,
         only: Vec<String>,
     ) {
-        self.start(Task::Scan(depth), move |progress| {
-            Reply::Scanned(Box::new(guarded(|| {
-                scan(&target, &catalog, depth, only, progress)
-            })))
+        const BATCH_MAX: usize = 64;
+        const BATCH_INTERVAL: Duration = Duration::from_millis(120);
+        struct Batcher {
+            send: Sender<Reply>,
+            buf: Vec<Candidate>,
+            last_flush: Instant,
+        }
+        impl Batcher {
+            fn push(&mut self, c: &Candidate) {
+                self.buf.push(c.clone());
+                if self.buf.len() >= BATCH_MAX || self.last_flush.elapsed() >= BATCH_INTERVAL {
+                    self.flush();
+                }
+            }
+            fn flush(&mut self) {
+                if !self.buf.is_empty() {
+                    let batch = std::mem::take(&mut self.buf);
+                    let _ = self.send.send(Reply::ScanBatch(batch));
+                    self.last_flush = Instant::now();
+                }
+            }
+        }
+        let monitor = Arc::new(Monitor::default());
+        monitor.set_total_bytes(target.region.len);
+        let progress_monitor = Arc::clone(&monitor);
+        let send = self.send.clone();
+        let batch_send = self.send.clone();
+        let thread = std::thread::Builder::new()
+            .name(WORKER.into())
+            .spawn(move || {
+                let batcher = Arc::new(std::sync::Mutex::new(Batcher {
+                    send: batch_send,
+                    buf: Vec::with_capacity(BATCH_MAX),
+                    last_flush: Instant::now(),
+                }));
+                let mut progress = Progress::monitored(progress_monitor);
+                let b_push = Arc::clone(&batcher);
+                progress.set_candidate_sink(move |c| {
+                    b_push
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(c);
+                });
+                let b_flush = Arc::clone(&batcher);
+                progress.set_flush_hook(move || {
+                    b_flush
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .flush();
+                });
+                let reply = Reply::Scanned(Box::new(guarded(|| {
+                    scan(&target, &catalog, depth, only, &progress)
+                })));
+                batcher
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .flush();
+                let _ = send.send(reply);
+            });
+        self.scan_job = Some(Job {
+            task: Task::Scan(depth),
+            monitor,
+            started: Instant::now(),
+            thread: thread.ok(),
         });
     }
 
@@ -418,10 +494,41 @@ impl Engine {
             });
     }
 
+    /// Check a destination for an immediate mid-scan partial export without touching the scan's catalog lock.
+    pub(super) fn check_partial(&self, ticket: u64, order: Order) {
+        let send = self.send.clone();
+        let _ = std::thread::Builder::new()
+            .name(WORKER.into())
+            .spawn(move || {
+                let _ = send.send(Reply::Checked(
+                    ticket,
+                    guarded(|| {
+                        let (required, available) =
+                            link::preflight_partial(&order.options(), &mut order.rows())?;
+                        Ok(Preflight {
+                            required,
+                            available,
+                        })
+                    }),
+                ));
+            });
+    }
+
     pub(super) fn export(&mut self, order: Order) {
         self.start(Task::Export, move |progress| {
             Reply::Exported(guarded(|| {
                 let (folder, manifest) = link::export(&order.options(), order.rows(), progress)?;
+                Ok(Exported { folder, manifest })
+            }))
+        });
+    }
+
+    /// Export already-discovered rows directly read-only while a background scan is paused or stopped early.
+    pub(super) fn export_partial(&mut self, order: Order) {
+        let rows: Vec<Candidate> = order.rows().cloned().collect();
+        self.start(Task::Export, move |progress| {
+            Reply::Exported(guarded(|| {
+                let (folder, manifest) = link::export_partial(&order.options(), rows, progress)?;
                 Ok(Exported { folder, manifest })
             }))
         });

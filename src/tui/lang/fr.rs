@@ -2,6 +2,31 @@
 
 pub(super) const TABLE: &[(&str, &str)] = &[
     (crate::tui::help::TEXT, HELP),
+    ("PAUSED", "PAUSE"),
+    ("STALLED", "BLOQUÉ"),
+    ("ETA", "RESTE"),
+    (
+        "Live scan started. Browse and recover while scanning (z pause, Z stop).",
+        "Analyse lancée. Navigation et récup. actives (z pause, Z arrêt).",
+    ),
+    (
+        "Scan paused (z to resume).",
+        "Analyse en pause (z pour reprendre).",
+    ),
+    ("Scan resumed.", "Analyse reprise."),
+    (
+        "Scan paused briefly for recovery...",
+        "Analyse brièvement suspendue pour la récupération...",
+    ),
+    (
+        "Scan stopped. Found files kept for browsing and recovery.",
+        "Analyse arrêtée. Les fichiers trouvés restent disponibles pour navigation et récupération.",
+    ),
+    (
+        "Scanning... found files will appear here as they are discovered.",
+        "Analyse en cours... les fichiers trouvés apparaîtront ici au fur et à mesure.",
+    ),
+    ("Stopping scan...", "Arrêt de l'analyse..."),
     ("layout notes", "notes de structure"),
     (
         "Only the first part of the disk was searched. The last row searches all of it.",

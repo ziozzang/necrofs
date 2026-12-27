@@ -928,7 +928,7 @@ fn a_stopped_full_scan_is_offered_again_and_goes_on() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     // The journal has been read and saved when the search of free space begins.
-    let monitor = std::sync::Arc::clone(&app.engine.job.as_ref().unwrap().monitor);
+    let monitor = std::sync::Arc::clone(&app.engine.scan_job.as_ref().unwrap().monitor);
     *monitor.stop_at.lock().unwrap() = Some("orphan_map_blocks");
     wait(&mut app);
     let text = show(&mut app, 80, 24);
@@ -2719,4 +2719,304 @@ fn language_key_cycles_all_languages_and_reports_active_name() {
             "English"
         ]
     );
+}
+
+#[test]
+fn live_stream_bar_renders_without_clipping_at_80_and_120_cols_across_all_languages() {
+    use crate::progress::{SPARK_CHARS, SPARK_IDLE};
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    for lang in Lang::all() {
+        let mut a = app(lang);
+        let dir = tempfile::tempdir().unwrap();
+        let disk_path = dir.path().join("disk.img");
+        std::fs::write(&disk_path, b"x").unwrap();
+        a.probe = Some(probe(&disk_path, 1));
+        a.place = Place::Files;
+        let mut empty_found = Findings::empty(Depth::Full, Vec::new());
+        let list = Listing::new(&mut empty_found);
+        a.found = Some(empty_found);
+        a.list = Some(list);
+
+        // Start a parked background scan job so we can deterministically inspect the docked bar.
+        let monitor = std::sync::Arc::new(crate::progress::Monitor::default());
+        monitor.set_total_bytes(10 * MIB);
+        monitor.set_block_size(4096);
+        monitor
+            .bytes_read_counter()
+            .store(5 * MIB, std::sync::atomic::Ordering::Relaxed);
+        monitor
+            .current_offset_counter()
+            .store(5 * MIB, std::sync::atomic::Ordering::Relaxed);
+        monitor.set_found(42);
+        a.engine.scan_job = Some(super::engine::Job::parked(
+            Task::Scan(Depth::Full),
+            std::sync::Arc::clone(&monitor),
+            t0,
+        ));
+        a.telemetry = crate::progress::Telemetry::new_at(10 * MIB, t0);
+        a.telemetry.record_with_position_at(
+            MIB,
+            10 * MIB,
+            MIB,
+            4096,
+            t0 + Duration::from_millis(500),
+        );
+        a.telemetry.record_with_position_at(
+            3 * MIB,
+            10 * MIB,
+            3 * MIB,
+            4096,
+            t0 + Duration::from_millis(1000),
+        );
+        a.telemetry.record_with_position_at(
+            5 * MIB,
+            10 * MIB,
+            5 * MIB,
+            4096,
+            t0 + Duration::from_millis(1500),
+        );
+
+        a.reply(Reply::ScanBatch(sample()));
+        for (w, h) in [(80, 24), (120, 30)] {
+            let rendered = show(&mut a, w, h);
+            let lines: Vec<&str> = rendered.lines().collect();
+            assert_eq!(lines.len(), h, "{}: wrong height {w}x{h}", lang.code());
+            for line in &lines {
+                assert!(
+                    super::text::width(line) <= w,
+                    "{}: line overflow at {w}x{h}: {line}",
+                    lang.code()
+                );
+            }
+            let bar_line = lines[h - 2];
+            assert!(
+                bar_line.contains('%'),
+                "{}: missing %: {bar_line}",
+                lang.code()
+            );
+            assert!(
+                bar_line.contains("B/s"),
+                "{}: missing rate: {bar_line}",
+                lang.code()
+            );
+            assert!(
+                bar_line.contains("4K"),
+                "{}: missing block size: {bar_line}",
+                lang.code()
+            );
+            if w >= 120 {
+                assert!(
+                    bar_line.contains("blk 1,280/2,560 (4K)"),
+                    "{}: missing wide block telemetry: {bar_line}",
+                    lang.code()
+                );
+            } else {
+                assert!(
+                    bar_line.contains("1.3k/2.6k(4K)"),
+                    "{}: missing compact block telemetry: {bar_line}",
+                    lang.code()
+                );
+            }
+            assert!(
+                bar_line
+                    .chars()
+                    .any(|c| c == SPARK_IDLE || SPARK_CHARS.contains(&c)),
+                "{}: missing sparkline: {bar_line}",
+                lang.code()
+            );
+            assert!(
+                bar_line.contains(lang.t("ETA")),
+                "{}: missing ETA label: {bar_line}",
+                lang.code()
+            );
+            assert!(
+                bar_line.contains("42"),
+                "{}: missing found count: {bar_line}",
+                lang.code()
+            );
+        }
+
+        // Verify PAUSED badge renders cleanly in every language.
+        monitor.set_paused(true);
+        a.telemetry.set_paused(true);
+        let paused_screen = show(&mut a, 80, 24);
+        let paused_bar = paused_screen.lines().nth(22).unwrap();
+        assert!(
+            paused_bar.contains(lang.t("PAUSED")),
+            "{}: missing PAUSED badge: {paused_bar}",
+            lang.code()
+        );
+        a.engine.scan_job = None;
+    }
+}
+
+#[test]
+fn live_stream_supports_browsing_filtering_marking_pause_stop_and_concurrent_dump() {
+    use super::region::images::unpack;
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("disk.img");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    unpack("images/F1/deleted.img.zst", &image);
+
+    // Prepare a real target and verify immediate browsing, filtering, marking, pause/resume,
+    // and immediate dump while the background scan is held paused.
+    let mut a = App::new(Lang::EN, true, dir.path());
+    a.engine.open(image.clone(), false);
+    wait(&mut a);
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    let real_probe = a.probe.as_ref().unwrap();
+    let target = real_probe.target.clone();
+    let expected_rows = super::link::scan(
+        &target.path,
+        target.range(),
+        &dir.path().join("oracle.sqlite"),
+        Depth::Full,
+        &[],
+        None,
+        &crate::progress::Progress::new(false),
+    )
+    .unwrap()
+    .rows;
+    let first_live_or_verified = expected_rows
+        .iter()
+        .find(|c| matches!(c.event.status.as_str(), "VERIFIED" | "LIVE"))
+        .cloned()
+        .expect("fixture has verified or live file");
+
+    // Enter Files immediately with a live background scan job parked in the background.
+    a.dialogs.clear();
+    a.place = Place::Files;
+    a.side = Side::Left;
+    a.folder = super::files::Folder::open(&out_dir);
+    let mut empty_found = Findings::empty(Depth::Full, Vec::new());
+    let list = Listing::new(&mut empty_found);
+    a.found = Some(empty_found);
+    a.list = Some(list);
+    let monitor = std::sync::Arc::new(crate::progress::Monitor::default());
+    monitor.set_total_bytes(target.region.len);
+    a.engine.scan_job = Some(super::engine::Job::parked(
+        Task::Scan(Depth::Full),
+        std::sync::Arc::clone(&monitor),
+        std::time::Instant::now(),
+    ));
+
+    // Stream first batch of rows, select and mark one file, verify cursor stability on next batch.
+    a.reply(Reply::ScanBatch(vec![first_live_or_verified.clone()]));
+    let file_row = 0usize;
+    let chosen_path = a.found.as_ref().unwrap().path(file_row);
+    a.act(Action::Shape); // Flat view so the file is visible immediately.
+    assert_eq!(a.current(), Some(file_row));
+    press(&mut a, KeyCode::Char(' '));
+    assert_eq!(a.list.as_ref().unwrap().marked, 1);
+
+    // Stream more rows (including ones that sort alphabetically around our marked file).
+    let rest: Vec<_> = expected_rows
+        .iter()
+        .filter(|c| c.content_sha256 != first_live_or_verified.content_sha256)
+        .cloned()
+        .collect();
+    a.reply(Reply::ScanBatch(rest));
+    assert!(a.found.as_ref().unwrap().rows.len() >= 2);
+    assert_eq!(a.list.as_ref().unwrap().marked, 1);
+    assert_eq!(
+        a.found
+            .as_ref()
+            .unwrap()
+            .path(a.list.as_ref().unwrap().marked_rows()[0]),
+        chosen_path
+    );
+
+    // Manual pause/resume toggle with `z`.
+    assert!(!a.scan_paused());
+    press(&mut a, KeyCode::Char('z'));
+    assert!(a.scan_paused());
+    assert!(show(&mut a, 80, 24).contains("PAUSED"));
+    press(&mut a, KeyCode::Char('z'));
+    assert!(!a.scan_paused());
+
+    // Filter while scanning keeps marks and matches target file.
+    press(&mut a, KeyCode::Char('/'));
+    let base_name = first_live_or_verified
+        .event
+        .path
+        .rsplit('/')
+        .next()
+        .unwrap();
+    for ch in base_name.chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(
+        a.found.as_ref().unwrap().path(a.current().unwrap()),
+        chosen_path
+    );
+
+    // Trigger immediate recovery while background scan is still running.
+    // Must auto-pause background scan, export with matching SHA-256, and auto-resume afterward!
+    let dest = out_dir.join("mid-scan-rescue");
+    a.act(Action::Recover);
+    // Replace destination path field cleanly inside the Recover form.
+    if let Some(super::app::Dialog::Form(f)) = a.dialogs.last_mut() {
+        for field in &mut f.fields {
+            if let super::form::Field::Text { input, .. } = field {
+                *input = super::form::Input::new(&dest.to_string_lossy());
+            }
+        }
+    }
+    a.outcome(super::form::Outcome::Changed);
+    let wanted_ticket = a.check.ticket;
+    loop {
+        let reply = a
+            .engine
+            .replies
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let done = matches!(reply, Reply::Checked(t, _) if t == wanted_ticket);
+        a.reply(reply);
+        if done {
+            break;
+        }
+    }
+    press(&mut a, KeyCode::Enter);
+    assert!(
+        monitor.is_paused(),
+        "background scan must auto-pause for HDD head protection during dump"
+    );
+    while a.engine.job.is_some() {
+        let reply = a
+            .engine
+            .replies
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        a.reply(reply);
+    }
+    assert!(
+        !monitor.is_paused(),
+        "background scan must auto-resume after dump completes"
+    );
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dest.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["scan_in_progress"], true);
+    let entry = &manifest["files"][0];
+    let rel = entry["output"].as_str().unwrap();
+    let recovered = rel.split('/').fold(dest.clone(), |p, part| p.join(part));
+    let actual_sha = format!("{:x}", Sha256::digest(std::fs::read(&recovered).unwrap()));
+    assert_eq!(actual_sha, first_live_or_verified.content_sha256);
+
+    // Dismiss the recovery summary notice, then test early stop (`Z`) keeping discovered files.
+    press(&mut a, KeyCode::Enter);
+    press(&mut a, KeyCode::Char('Z'));
+    assert!(monitor.stopped());
+    a.reply(Reply::Scanned(Box::new(Err(Trouble::from(Error::Io(
+        std::io::Error::other("stopped at the user's request"),
+    ))))));
+    assert!(a.scan_partial);
+    assert!(!a.scan_running());
+    assert!(a.found.as_ref().unwrap().rows.len() >= 2);
 }

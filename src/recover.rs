@@ -110,6 +110,26 @@ pub(crate) struct Evidence {
 /// Chunks the reading thread may hold ahead of the hashing thread.
 const READ_AHEAD: usize = 4;
 
+/// Build a CLI progress reporter configured for `output` (including NDJSON streaming when `--stream` is set).
+pub(crate) fn scan_progress(opts: &Scan, output: crate::agent::Output) -> Progress {
+    let mut progress = Progress::from_output(output);
+    if output.stream {
+        let filter = opts.clone();
+        progress.set_candidate_sink(move |c| {
+            if !catalog::selected(&filter, c) {
+                return;
+            }
+            if let Ok(mut val) = serde_json::to_value(c) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("event".into(), serde_json::Value::String("file".into()));
+                }
+                let _ = crate::json(&val);
+            }
+        });
+    }
+    progress
+}
+
 /// Hash the selected bytes front to back. One thread reads ahead in large sequential reads
 /// whose size follows the measured speed; this thread hashes. At most `READ_AHEAD` + 2
 /// chunks of `Pace::MAX` bytes exist at a time. The digest does not depend on the chunking.
@@ -119,6 +139,8 @@ pub(crate) fn digest(
     mut quiet: Option<&mut QuietBlocks>,
 ) -> Result<String> {
     let total = reader.length;
+    progress.attach_reader(reader);
+    progress.set_total_bytes(total);
     let mut hash = Sha256::new();
     let mut phase = progress.phase("source_hash_bytes", "Hashing source bytes", total)?;
     let (ready, queue) = std::sync::mpsc::sync_channel::<Result<(Vec<u8>, usize)>>(READ_AHEAD);
@@ -163,23 +185,33 @@ pub(crate) fn digest(
 }
 
 /// Read journal history and check every journal candidate against the replayed allocation state.
+/// Fast live hits are streamed first before deleted/previous entries while preserving output order.
 fn journal_rows(
     recovery: &mut Recovery<'_>,
     h: &mut history::History,
     progress: &Progress,
 ) -> Result<Vec<Candidate>> {
+    let events = std::mem::take(&mut h.events);
     let mut phase = progress.phase(
         "journal_candidates",
         "Checking journal candidates",
-        h.events.len() as u64,
+        events.len() as u64,
     )?;
-    progress.found(h.events.len());
-    let mut rows = Vec::with_capacity(h.events.len());
-    for event in std::mem::take(&mut h.events) {
-        rows.push(recovery.stream(event, &mut progress.watch(io::sink()))?);
+    progress.found(events.len());
+    let mut slots: Vec<Option<Candidate>> = vec![None; events.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(events.len());
+    order.extend((0..events.len()).filter(|&i| events[i].is_live()));
+    order.extend((0..events.len()).filter(|&i| !events[i].is_live()));
+    let mut events: Vec<Option<history::Event>> = events.into_iter().map(Some).collect();
+    for idx in order {
+        let event = events[idx].take().expect("index visited once");
+        let cand = recovery.stream(event, &mut progress.watch(io::sink()))?;
+        progress.emit_candidate(&cand);
+        slots[idx] = Some(cand);
         phase.advance()?;
     }
-    Ok(rows)
+    progress.flush_candidates();
+    Ok(slots.into_iter().flatten().collect())
 }
 
 /// Result of one inventory: the source digest, the candidates and what the scan covered.
@@ -226,6 +258,9 @@ impl Evidence {
         let Self {
             source, reader, fs, ..
         } = self;
+        progress.attach_reader(reader);
+        progress.set_total_bytes(reader.length);
+        progress.set_block_size(fs.block_size);
         let sentinel = Sentinel::new(source, reader)?;
         // Who this disk is: model and serial as the system reports them, its size and
         // sector size, and a sample of the selected bytes.
@@ -255,10 +290,23 @@ impl Evidence {
         let digest_before = digest(reader, progress, quiet.as_mut())?;
         sentinel.check(reader)?;
         let existing = opts.catalog.try_exists()?;
+        let incomplete = existing && catalog::is_incomplete(&opts.catalog, &digest_before, region)?;
         if existing
+            && (!incomplete || keep == Keep::Nothing)
             && !reader.impaired()
-            && let Some(view) = catalog::load(opts, &digest_before, region)?
+            && let Some(mut view) = catalog::load(opts, &digest_before, region)?
         {
+            if incomplete {
+                view.warnings.push(
+                    "SCAN_IN_PROGRESS catalog was read while a scan is incomplete; more files may be discovered later.".into(),
+                );
+            }
+            if progress.is_streaming() {
+                for row in &view.rows {
+                    progress.emit_candidate(row);
+                }
+                progress.flush_candidates();
+            }
             let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
             return Ok(Inventory {
                 digest: digest_before,
@@ -269,7 +317,7 @@ impl Evidence {
         }
         // Checkpoints are kept only for a scan that will publish a new catalog, and never
         // once a sector was unreadable: such a scan is repeated from the start.
-        let persist = keep != Keep::Nothing && !existing && !reader.impaired();
+        let persist = keep != Keep::Nothing && (!existing || incomplete) && !reader.impaired();
         let (mut resume, saved) = if persist {
             source.guard_catalog(&opts.catalog)?;
             let (resume, saved) = Resume::open(&opts.catalog, &digest_before, region, &disk)?;
@@ -285,6 +333,10 @@ impl Evidence {
             // The source bytes are the same, so the earlier journal results still hold.
             Some(rows) => {
                 h.events.clear();
+                for row in &rows {
+                    progress.emit_candidate(row);
+                }
+                progress.flush_candidates();
                 rows
             }
             None => {
@@ -320,8 +372,30 @@ impl Evidence {
                 catalog::progress_path(&opts.catalog).display()
             )));
         }
+        for row in &saved.inferred {
+            progress.emit_candidate(row);
+        }
         rows.extend(saved.inferred);
         progress.found(rows.len());
+        progress.flush_candidates();
+        // Open incremental WAL writer only for live persistent scans (not Keep::StopAfter tests).
+        let mut wal_writer = if persist && keep == Keep::Progress {
+            let mut w = catalog::IncrementalWriter::open(
+                &opts.catalog,
+                &digest_before,
+                fs.needs_recovery,
+                region,
+                limits,
+            )?;
+            for row in &rows {
+                w.push(row)?;
+            }
+            w.flush()?;
+            Some(w)
+        } else {
+            None
+        };
+        let mut wal_written = rows.len();
         let mut last = Instant::now();
         let mut groups_done = 0;
         #[cfg(test)]
@@ -329,12 +403,27 @@ impl Evidence {
         let mut stopped = None;
         let mut at_boundary = |r: &mut Recovery<'_>, boundary: &Boundary<'_>| -> Result<()> {
             groups_done = boundary.groups_done;
+            progress.flush_candidates();
+            if let Some(w) = &mut wal_writer
+                && !r.has_read_errors()
+                && boundary.rows.len() > wal_written
+            {
+                for row in &boundary.rows[wal_written..] {
+                    w.push(row)?;
+                }
+                wal_written = boundary.rows.len();
+            }
             let every_group = keep != Keep::Progress;
             if !every_group && last.elapsed() < Duration::from_secs(CHECKPOINT_SECONDS) {
                 return Ok(());
             }
             last = Instant::now();
             sentinel.verify(|out| r.raw_read(1024, out))?;
+            if let Some(w) = &mut wal_writer
+                && !r.has_read_errors()
+            {
+                w.flush()?;
+            }
             if let Some(resume) = &mut resume
                 && !r.has_read_errors()
             {
@@ -378,6 +467,7 @@ impl Evidence {
             },
             &mut hook,
         );
+        progress.flush_candidates();
         if let Some(e) = stopped {
             return Err(e);
         }
@@ -393,6 +483,9 @@ impl Evidence {
         h.journal.warnings.extend(warnings);
         r.infer_names(&mut h.clues, &mut rows)?;
         if digest(reader, progress, None)? != digest_before {
+            if let Some(w) = wal_writer.take() {
+                w.abort_remove();
+            }
             return Err(Error::Invalid("source changed during scan".into()));
         }
         sentinel.check(reader)?;
@@ -400,10 +493,32 @@ impl Evidence {
         let plan = prepare(
             &mut rows.iter().filter(|c| catalog::selected(opts, c)),
             &h.journal.warnings,
-            (!existing).then_some((&h, rows.as_slice())),
+            (!existing || incomplete).then_some((&h, rows.as_slice())),
         )?;
         source.guard_catalog(&opts.catalog)?;
-        if !existing && keep != Keep::Nothing {
+        if let Some(w) = wal_writer.take() {
+            let coverage = Coverage {
+                groups_total: fs.groups,
+                groups_done,
+                resumed,
+                limits,
+            };
+            if reader.impaired() {
+                w.abort_remove();
+            } else {
+                w.finalize(
+                    &digest_before,
+                    fs.needs_recovery,
+                    &h,
+                    &rows,
+                    region,
+                    coverage,
+                )?;
+                if let Some(resume) = resume {
+                    resume.finish()?;
+                }
+            }
+        } else if (!existing || incomplete) && keep != Keep::Nothing {
             let coverage = Coverage {
                 groups_total: fs.groups,
                 groups_done,
@@ -595,6 +710,8 @@ pub(crate) fn targeted_evidence(
     progress: &Progress,
 ) -> Result<Quick> {
     let mut input = Evidence::open(source, reader)?;
+    progress.attach_reader(&mut input.reader);
+    progress.set_block_size(input.fs.block_size);
     let Evidence {
         source, reader, fs, ..
     } = &mut input;
@@ -647,7 +764,7 @@ pub(crate) fn targeted_scan(opts: Scan, output: crate::agent::Output, list: bool
             return crate::fs_zfs::app::targeted_scan(&opts, output, list, (source, reader));
         }
     }
-    let progress = Progress::new(output.agent);
+    let progress = scan_progress(&opts, output);
     let quick = targeted_evidence(source, reader, &opts.only, &progress)?;
     let (mut input, mut history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
@@ -725,7 +842,7 @@ pub(crate) fn report_targeted(
         merge(&mut report, coverage);
         return output.report(&report);
     }
-    if opts.json || output.agent {
+    if opts.json || output.agent || output.stream {
         let mut report = json!({
             "metadata_view": view,
             "source_sha256": serde_json::Value::Null,
@@ -781,6 +898,8 @@ pub(crate) fn quick_evidence(
     progress: &Progress,
 ) -> Result<Quick> {
     let mut input = Evidence::open(source, reader)?;
+    progress.attach_reader(&mut input.reader);
+    progress.set_block_size(input.fs.block_size);
     let Evidence {
         source, reader, fs, ..
     } = &mut input;
@@ -833,7 +952,7 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
             return crate::fs_zfs::app::quick_scan(&opts, output, (source, reader));
         }
     }
-    let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
+    let quick = quick_evidence(source, reader, &scan_progress(&opts, output))?;
     let (mut input, history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
@@ -870,7 +989,7 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
         crate::agent::quoted(&opts.catalog.to_string_lossy())
     );
     let view = metadata_view(input.fs.needs_recovery);
-    if opts.json || output.agent {
+    if opts.json || output.agent || output.stream {
         let largest: Vec<_> = rows
             .iter()
             .take(5)
@@ -1035,7 +1154,7 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
         }
     }
     drop((source, reader));
-    let progress = Progress::new(output.agent);
+    let progress = scan_progress(&opts, output);
     let found = full_inventory(&opts, list, &progress, |_| ())?;
     let (mut input, digest, mut view) = (found.input, found.digest, found.view);
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut view.rows);
@@ -1083,7 +1202,7 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
         merge(&mut report, coverage);
         return output.report(&report);
     }
-    if opts.json || output.agent {
+    if opts.json || output.agent || output.stream {
         let kind = |kind: &str| {
             view.rows
                 .iter()

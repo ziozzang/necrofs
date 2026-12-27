@@ -2,7 +2,14 @@ use super::platform::{Fault, Identify, Input, ReadOnlyInput};
 use crate::disk::remote::RemoteReader;
 use crate::error::{Error, Result};
 use serde::Serialize;
-use std::{io, path::Path};
+use std::{
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 
 /// Underlying random-access read-only source: either a local OS handle or a remote HTTP/HTTPS range reader.
 pub(crate) enum Backing {
@@ -82,6 +89,10 @@ pub struct BlockReader {
     total: u64,
     pub(crate) length: u64,
     pub(crate) bad_ranges: Vec<BadRange>,
+    /// Optional shared byte counter incremented on reads for live throughput telemetry.
+    read_counter: Option<Arc<AtomicU64>>,
+    /// Optional shared byte offset updated on reads for live block-position telemetry.
+    offset_counter: Option<Arc<AtomicU64>>,
 }
 
 impl BlockReader {
@@ -107,6 +118,26 @@ impl BlockReader {
         }
         .open(path.as_ref())
         .map(|(_, reader)| reader)
+    }
+
+    /// Attach (or detach) an atomic byte counter updated as bytes are read from the source.
+    pub(crate) fn set_read_counter(&mut self, counter: Option<Arc<AtomicU64>>) {
+        self.read_counter = counter;
+    }
+
+    /// Attach (or detach) an atomic offset counter updated to the end of each read range.
+    pub(crate) fn set_offset_counter(&mut self, counter: Option<Arc<AtomicU64>>) {
+        self.offset_counter = counter;
+    }
+
+    #[inline]
+    fn note_read(&self, end_offset: u64, bytes: usize) {
+        if let Some(counter) = &self.read_counter {
+            counter.fetch_add(bytes as u64, Relaxed);
+        }
+        if let Some(offset) = &self.offset_counter {
+            offset.store(end_offset, Relaxed);
+        }
     }
 
     /// Readable length in bytes of the current view.
@@ -147,6 +178,8 @@ impl BlockReader {
             total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -168,6 +201,8 @@ impl BlockReader {
             total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -184,6 +219,8 @@ impl BlockReader {
             total: length,
             length,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -196,6 +233,8 @@ impl BlockReader {
             total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         }
     }
 
@@ -326,12 +365,14 @@ impl BlockReader {
                         )?;
                     }
                     pos += chunk.len() as u64; // Bounded by the checked end above.
+                    self.note_read(pos, chunk.len());
                 }
             }
             ReaderBacking::Volume(layer) => {
                 for chunk in out.chunks_mut(CHUNK) {
                     layer.read_at(base + pos, chunk)?;
                     pos += chunk.len() as u64;
+                    self.note_read(pos, chunk.len());
                 }
             }
         }
@@ -351,7 +392,7 @@ impl BlockReader {
         if end > self.length {
             return Err(Error::Invalid("read beyond source length".into()));
         }
-        match &self.backing {
+        let result = match &self.backing {
             ReaderBacking::Raw { file, container } => {
                 let container = container.as_deref();
                 settled(&|e: &io::Error| file.fault(e), || match container {
@@ -367,7 +408,11 @@ impl BlockReader {
                 })
             }
             ReaderBacking::Volume(layer) => layer.read_at(self.base + offset, out),
+        };
+        if result.is_ok() {
+            self.note_read(end, out.len());
         }
+        result
     }
 }
 

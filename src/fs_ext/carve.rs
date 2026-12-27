@@ -338,6 +338,7 @@ struct Discovery<'a, 'b> {
     journal_rows: usize,
     quiet: Option<&'a QuietBlocks>,
     limits: Limits,
+    progress: &'a crate::progress::Progress,
 }
 impl Discovery<'_, '_> {
     fn stopped(&mut self) -> bool {
@@ -584,8 +585,9 @@ impl Discovery<'_, '_> {
         };
         self.remaining -= size;
         self.slots -= 1;
-        self.rows
-            .push(self.recovery.stream(event, &mut io::sink())?);
+        let cand = self.recovery.stream(event, &mut io::sink())?;
+        self.progress.emit_candidate(&cand);
+        self.rows.push(cand);
         Ok(true)
     }
     fn orphan(&mut self, home: u64, bytes: &[u8], journal_seq: Option<u32>) -> Result<()> {
@@ -662,6 +664,7 @@ impl Discovery<'_, '_> {
         }
         let mut reported = n;
         while n < end && !self.stopped() {
+            self.progress.set_current_offset(n * bs as u64);
             if n != reported && (n - origin).is_multiple_of(per) {
                 reported = n;
                 let boundary = Boundary {
@@ -827,6 +830,7 @@ impl Recovery<'_> {
             journal_rows,
             quiet,
             limits,
+            progress,
         };
         let mut stage = 0;
         let mut resume_at = None;
@@ -908,8 +912,8 @@ mod tests {
         );
         let mut reader = BlockReader::open(&path, &path.metadata().unwrap()).unwrap();
         let fs = Superblock::read(&mut reader).unwrap();
-        let mut recovery =
-            Recovery::for_dump(&mut reader, &fs, &crate::progress::Progress::new(false)).unwrap();
+        let quiet = crate::progress::Progress::new(false);
+        let mut recovery = Recovery::for_dump(&mut reader, &fs, &quiet).unwrap();
         let mut rows = Vec::new();
         let mut scan = Discovery {
             recovery: &mut recovery,
@@ -925,8 +929,8 @@ mod tests {
             journal_rows: 0,
             quiet: None,
             limits: Limits::default(),
+            progress: &quiet,
         };
-        let quiet = crate::progress::Progress::new(false);
         scan.sweep(
             false,
             u64::from(fs.block_size),

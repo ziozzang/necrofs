@@ -283,6 +283,98 @@ impl Findings {
         found
     }
 
+    pub(super) fn empty(depth: Depth, only: Vec<String>) -> Self {
+        let mut found = Self::new(depth, Vec::new(), Vec::new(), Trace::default());
+        found.only = only;
+        found
+    }
+
+    /// Append a live-streamed batch of candidates while keeping existing row indices,
+    /// folder IDs, selection marks, active filter, and sort order intact.
+    pub(super) fn append_batch(&mut self, batch: Vec<Candidate>, list: &mut Listing) {
+        if batch.is_empty() {
+            return;
+        }
+        let added = batch.len();
+        let rows = Arc::make_mut(&mut self.rows);
+        rows.reserve(added);
+        self.names.reserve(added);
+        self.folder_of.reserve(added);
+        let mut dirty_parents = std::collections::BTreeSet::new();
+        for c in batch {
+            let index = rows.len();
+            let path = c.event.path.clone();
+            let mut parts = path.split('/').filter(|p| !p.is_empty()).peekable();
+            let mut at = 0usize;
+            let mut last = "";
+            while let Some(part) = parts.next() {
+                if parts.peek().is_none() {
+                    last = part;
+                    break;
+                }
+                let shown = text::name(part);
+                let existing = self.folders[at]
+                    .folders
+                    .iter()
+                    .copied()
+                    .find(|&id| self.folders[id].name == shown);
+                at = match existing {
+                    Some(id) => id,
+                    None => {
+                        let new = self.folders.len();
+                        self.folders.push(Folder {
+                            name: shown,
+                            parent: at,
+                            folders: Vec::new(),
+                            files: Vec::new(),
+                            count: 0,
+                            bytes: 0,
+                            marked: 0,
+                        });
+                        self.folders[at].folders.push(new);
+                        dirty_parents.insert(at);
+                        new
+                    }
+                };
+            }
+            self.names.push(text::name(last));
+            self.folder_of.push(at);
+            self.folders[at].files.push(index);
+            rows.push(c);
+        }
+        for parent in dirty_parents {
+            let mut below = std::mem::take(&mut self.folders[parent].folders);
+            below.sort_by(|&a, &b| self.folders[a].name.cmp(&self.folders[b].name));
+            self.folders[parent].folders = below;
+        }
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by(|&a, &b| rows[a].event.path.cmp(&rows[b].event.path).then(a.cmp(&b)));
+        self.rank = ranks(&order);
+        let position: HashMap<u32, usize> = self
+            .trace
+            .transactions
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.seq, i))
+            .collect();
+        let key = |i: usize| {
+            let e = &rows[i].event;
+            let at = e.deleted_seq.and_then(|s| position.get(&s)).copied();
+            (
+                at.is_none(),
+                at,
+                deleted(&rows[i]).is_none(),
+                deleted(&rows[i]),
+                e.ino,
+                self.rank[i],
+            )
+        };
+        order.sort_by_key(|&i| key(i));
+        self.time_rank = ranks(&order);
+        list.marks.resize(rows.len(), false);
+        list.refilter(self);
+    }
+
     pub(super) fn folder_of(&self, row: usize) -> usize {
         self.folder_of.get(row).copied().unwrap_or(0)
     }

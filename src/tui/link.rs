@@ -441,6 +441,8 @@ pub(super) fn scan(
 ) -> Result<Scanned> {
     let options = everything_only(path, range, catalog, only.to_vec(), unlock);
     let (source, mut reader) = options.region.open(path)?;
+    progress.attach_reader(&mut reader);
+    progress.set_total_bytes(reader.length);
     if depth == Depth::Targeted {
         if crate::fs_fat::app::is_fat(&reader) {
             source.access()?;
@@ -941,6 +943,100 @@ pub(super) fn preflight(
     let available = available_bytes(&destination.parent)?;
     let plan = destination.plan(options, rows, &[], 0)?;
     Ok((plan.required_bytes, available))
+}
+
+/// Bytes a partial mid-scan export needs and bytes free at its destination. Skips catalog lock checks.
+pub(super) fn preflight_partial(
+    options: &Dump,
+    rows: &mut dyn Iterator<Item = &Candidate>,
+) -> Result<(u64, u64)> {
+    let (source, _) = options.scan.region.open(&options.scan.source)?;
+    source.access()?;
+    let destination = Destination::check(options, &source)?;
+    if !platform::output::can_write_dir(&destination.parent)? {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    }
+    let available = available_bytes(&destination.parent)?;
+    let plan = destination.plan(options, rows, &[], 0)?;
+    Ok((plan.required_bytes, available))
+}
+
+/// Immediately export already-discovered candidates strictly read-only while a background scan
+/// is paused or stopped early, without touching the scan's catalog or `.progress` files.
+pub(super) fn export_partial(
+    options: &Dump,
+    rows: Vec<Candidate>,
+    progress: &Progress,
+) -> Result<(PathBuf, serde_json::Value)> {
+    let (source, _) = options.scan.region.open(&options.scan.source)?;
+    source.access()?;
+    let destination = Destination::check(options, &source)?;
+    let staging = platform::output::private_dir(&destination.parent, ".necrofs-")?;
+    source.assert_not_on_source(staging.path())?;
+    let range = options.scan.region.offset.zip(options.scan.region.length);
+    let unlock = options.scan.region.unlock.clone();
+    let has_unlock = unlock.passphrase.is_some()
+        || unlock.passphrase_file.is_some()
+        || unlock.key_file.is_some()
+        || unlock.recovery_key.is_some()
+        || unlock.recovery_key_file.is_some();
+    let unlock_ref = has_unlock.then_some(&unlock);
+    let mut names = crate::export::names::Mapper::for_output(options.portable_names);
+    let mut manifest = Vec::with_capacity(rows.len());
+    let mut phase = progress.phase("dump_files", "Writing recovered files", rows.len() as u64)?;
+    for c in rows {
+        let mapped = names.path(&c, options.no_preserve_tree)?;
+        let out_path = staging.path().join(&mapped.relative);
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = std::fs::File::create_new(&out_path)?;
+        let hash = stream(
+            &options.scan.source,
+            range,
+            c.event.clone(),
+            &mut file,
+            unlock_ref,
+            progress,
+        )?;
+        file.flush()?;
+        drop(file);
+        if hash != c.content_sha256 {
+            return Err(Error::Invalid(format!(
+                "recovered output hash mismatch for {}",
+                c.event.path
+            )));
+        }
+        let mut row = serde_json::to_value(&c)?;
+        row["ok"] = serde_json::json!(matches!(c.event.status.as_str(), "VERIFIED" | "LIVE"));
+        mapped.describe(&mut row);
+        manifest.push(row);
+        phase.advance()?;
+    }
+    source.recheck()?;
+    let mut log = std::fs::File::create_new(staging.path().join("recovery.log"))?;
+    writeln!(
+        log,
+        "necrofs {}\nSource SHA-256: pending (mid-scan recovery)\nCandidates written: {}\nMetadata blocks replayed: 0",
+        env!("CARGO_PKG_VERSION"),
+        manifest.len()
+    )?;
+    drop(log);
+    let result = serde_json::json!({
+        "source_sha256": serde_json::Value::Null,
+        "scan_in_progress": true,
+        "warnings": ["SCAN_IN_PROGRESS recovered directly from discovered candidates before full scan finished"],
+        "replayed_blocks": 0,
+        "files": manifest,
+    });
+    let mut manifest_file = std::fs::File::create_new(staging.path().join("manifest.json"))?;
+    serde_json::to_writer_pretty(&mut manifest_file, &result)?;
+    writeln!(manifest_file)?;
+    drop(manifest_file);
+    source.assert_not_on_source(&destination.path)?;
+    platform::output::publish_dir(staging.path(), &destination.path)?;
+    let _published = staging.keep();
+    Ok((destination.path, result))
 }
 
 /// Recover exactly these rows. Returns the folder and its manifest.

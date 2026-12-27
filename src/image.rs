@@ -501,7 +501,8 @@ fn step(phase: &mut Option<Phase<'_>>, done: u64) -> Result<()> {
 
 fn create(opts: CreateArgs, output: Output) -> Result<()> {
     let json = opts.json || output.agent;
-    if let Some(created) = create_inner(opts, None, json)? {
+    let progress = (!json).then(|| Progress::new(output.agent));
+    if let Some(created) = create_inner(opts, progress.as_ref(), json)? {
         created.emit(json, output)?;
     }
     Ok(())
@@ -562,6 +563,9 @@ fn create_inner(
         Selection::open_all(&opts.source)?
     };
     src.access()?;
+    if let Some(p) = progress {
+        p.attach_reader(&mut reader);
+    }
 
     let (out_path, meta_path_opt, map_path_opt, explicit_map) = if to_stdout {
         let meta_path = if let Some(ref mp) = opts.meta {
