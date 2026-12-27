@@ -645,7 +645,7 @@ cargo check --all-targets --target x86_64-unknown-linux-musl            tests/tu
 
 ## HFS+, HFSX, APFS
 
-맥 디스크(HFS+, 저널 복구가 되는 HFS+/HFSX, 스냅샷·체크포인트·남은 B-tree 노드·클론·`com.apple.decmpfs` zlib/LZVN/LZFSE 압축 해제·암호화 볼륨 거부가 들어간 APFS 컨테이너/볼륨)를 새 `src/fs_mac`이 읽는다(SPEC 6.14, D108~D112). 새 외부 크레이트는 추가하지 않았고 Apple의 BSD-3-Clause LZFSE 라이선스 고지는 `docs/licenses/lzfse.txt`에 두었다. 모든 시험 이미지는 Rust 코드로 만들었고 디스크 도구·마운트·실제 장치는 쓰지 않았다.
+맥 디스크(HFS+, 저널 복구가 되는 HFS+/HFSX, 스냅샷·체크포인트·남은 B-tree 노드·클론·`com.apple.decmpfs` zlib/LZVN/LZFSE 압축 해제·비-macOS NFD→NFC 정규화·암호화 볼륨 거부가 들어간 APFS 컨테이너/볼륨)를 새 `src/fs_mac`이 읽는다(SPEC 6.14, D108~D113). Apple의 BSD-3-Clause LZFSE 라이선스 고지는 `docs/licenses/lzfse.txt`에 두었고, 비-macOS NFD→NFC 변환에 `unicode-normalization`을 쓴다. 모든 시험 이미지는 Rust 코드로 만들었고 디스크 도구·마운트·실제 장치는 쓰지 않았다.
 
 최종 게이트 전에 해결한 초기 실패:
 - `tests/mac.rs`가 `necrofs filter`에 `--filter` 대신 `--where`를 넘겨 실패(수정 완료).
@@ -673,3 +673,25 @@ cargo check --locked --target x86_64-pc-windows-msvc --bin necrofs             r
 ```
 
 하지 않은 것: 실제 macOS(`hdiutil`, `newfs_hfs`, `newfs_apfs`)가 만든 볼륨, 실제 `libcompression`이 압축한 `decmpfs` 파일, LZFSE `bvx2` 왕복 인코더 시험(`bvx-`, `bvxn`, `bvx1`만 왕복 시험 있음; `bvx2`는 명세 기반 구현), macOS·Windows 실기 실행 시험.
+
+## NTFS
+
+NTFS 볼륨은 새 `src/fs_ntfs`가 읽는다(SPEC 6.15, D114~D118). 새 의존성과 GPL 소스는 쓰지 않았다. 모든 그림 파일은 Rust 코드(`tests/common/ntfs.rs`)로 만들었고 `mkntfs`, 마운트, 루프 장치, sudo, 실제 장치는 쓰지 않았다. NTFS 후보는 Ext 방식 `VERIFIED`로 표시하지 않는다. Linux 개발 기계에서 확인한 것:
+
+```text
+cargo fmt --check                                                   exit 0
+cargo clippy --locked --all-targets -- -D warnings                  exit 0
+cargo test --locked --no-fail-fast                                  exit 0: 22개 프로그램, 281개 통과, 실패 0, 건너뜀 0
+  새로 생긴 것: fs_ntfs:: 10개(무작위 손상·섹터 삭제 300개 60초 상한 포함), tui::tests::an_ntfs 1개, tests/ntfs.rs 3개
+python3 scripts/third_party_licenses.py (배포 대상 5종)             exit 0
+  linux-musl x86_64/aarch64: 94 components, 88 texts
+  apple-darwin x86_64/aarch64: 96 components, 91 texts
+  windows-msvc x86_64: 88 components, 80 texts
+cargo check --locked --target x86_64-pc-windows-gnu                 exit 0 (12.54초)
+cargo check --locked --target x86_64-unknown-linux-musl --bin necrofs --test ntfs  exit 0 (9.42초)
+cargo check --locked --target aarch64-apple-darwin / x86_64-apple-darwin
+                                                                    ring C 빌드에서 실패(Linux 호스트 cc에 macOS SDK/옵션 없음)
+cargo check --locked --target x86_64-pc-windows-msvc                cc-rs에서 실패(Linux에 lib.exe 없음)
+```
+
+하지 않은 것: Windows나 `mkntfs`가 실제로 포맷한 볼륨 시험, macOS·Windows 실행 시험 및 CI에서의 macOS·MSVC C 컴파일.

@@ -1,6 +1,6 @@
 # necrofs
 
-Recover deleted files, with their names, from Ext3 and Ext4 disks, from the exFAT, FAT32 and FAT16 of USB sticks and memory cards, and from macOS HFS+, HFSX and unencrypted APFS volumes. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
+Recover deleted files, with their names, from Ext3 and Ext4 disks, from the exFAT, FAT32 and FAT16 of USB sticks and memory cards, from macOS HFS+, HFSX and unencrypted APFS volumes, and from Windows NTFS volumes. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 
@@ -59,7 +59,7 @@ Verified files go to `files/`, damaged or uncertain ones to `files_partial/`, an
 - Bring back data that was overwritten, or erased by TRIM, which SSDs do soon after a deletion.
 - Name every file. What is found only in free space often has no name, or a guessed one marked as such.
 - Read LVM volumes, software RAID members and encrypted volumes. It recognizes them and says so.
-- Read anything but Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12, HFS+, HFSX and unencrypted APFS.
+- Read anything but Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12, HFS+, HFSX, unencrypted APFS and NTFS.
 - Read encrypted APFS volumes (FileVault or hardware-bound). Password unlocking is not implemented, and Apple Silicon internal SSDs use hardware-bound encryption that cannot be decrypted offline when removed.
 - Promise that a file from exFAT or FAT is intact. These formats keep no record of deletions, so such files are at best "unverified": the name, size and first cluster survive, and where the rest of a larger file was is often assumed. Files whose space is used again are marked damaged and the file now using it is named. See [FAT and exFAT](#fat-and-exfat).
 - Write recovered files to a new Ext image or a block device outside Linux.
@@ -101,6 +101,14 @@ necrofs dump --source mac-disk.img --catalog /other-disk/mac.sqlite --target /ot
 ```
 
 Only synthetic images built by the tests have been read so far, not real disks formatted by macOS.
+
+## Windows NTFS
+
+necrofs reads NTFS volumes directly and read-only (primary or backup boot sector, MBR, GPT or raw images) from the same commands and two-panel screen:
+
+- Parses `$MFT` (including fragmented `$MFT` and `$MFTMirr` fallback), USA fixups, `$Bitmap`, `$ATTRIBUTE_LIST`, UTF-16LE `$FILE_NAME`, directory B+trees, sparse runs, pure-Rust LZNT1 decompression, named Alternate Data Streams (`file:stream`), `$Extend\$UsnJrnl:$J` (V2/V3) deletion timestamps, and `$LogFile` headers.
+- Uses engine `mft` (`--filter engine:mft`) with honest tiers: `MFT_RESIDENT` for inline deleted payloads, `RECORDED_RUN` for corroborated non-resident runs, `HEURISTIC` for uncorroborated runs, `PARTIAL` with `reused_by` on cluster reuse, and `TRIMMED_SUSPECT` on non-sparse all-zero streams. Full `$LogFile` redo/undo replay is not publicly documented by Microsoft and is not attempted; no NTFS file is marked Ext-style `VERIFIED`.
+- BitLocker (`-FVE-FS-`) and EFS-encrypted streams are reported honestly rather than guessed. Only synthetic images built by the tests have been read so far, not volumes formatted by Windows or `mkntfs`.
 
 ## The screen
 

@@ -1,6 +1,6 @@
 # necrofs
 
-Ext3·Ext4 디스크, USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16, 그리고 macOS의 HFS+·HFSX·비암호화 APFS 볼륨에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
+Ext3·Ext4 디스크, USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16, macOS의 HFS+·HFSX·비암호화 APFS 볼륨, 그리고 Windows NTFS 볼륨에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
 
 ![왼쪽은 지워진 파일, 오른쪽은 복구할 폴더](docs/images/files.ko.png)
 
@@ -59,7 +59,7 @@ necrofs dump --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite -
 - 덮어쓴 자료, 그리고 SSD가 삭제 뒤 곧 하는 TRIM으로 지워진 자료를 되살리는 것.
 - 모든 파일의 이름을 찾는 것. 빈 공간에서만 찾은 것은 이름이 없거나, 추정한 이름이라고 표시된다.
 - LVM 볼륨, 소프트웨어 RAID 구성원, 암호화 볼륨을 읽는 것. 알아보고 그렇다고 알린다.
-- Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12, HFS+, HFSX, 비암호화 APFS가 아닌 파일시스템을 읽는 것.
+- Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12, HFS+, HFSX, 비암호화 APFS, NTFS가 아닌 파일시스템을 읽는 것.
 - 암호화된 APFS 볼륨(FileVault나 하드웨어 묶음 암호화)을 읽는 것. 비밀번호 해제는 아직 없으며, 애플 실리콘 맥 내장 SSD는 하드웨어로 묶여 있어 떼어 낸 디스크로는 풀 수 없다.
 - exFAT·FAT에서 꺼낸 파일이 온전하다고 장담하는 것. 이 형식들은 삭제 기록을 남기지 않아서 이런 파일은 기껏해야 「확인 안 됨」이다. 이름, 크기, 첫 클러스터는 남지만, 큰 파일의 나머지 자리는 짐작하는 경우가 많다. 자리를 다른 파일이 다시 쓴 파일은 손상으로 표시하고 지금 그 자리를 쓰는 파일 이름을 알려 준다. [FAT와 exFAT](#fat와-exfat) 참고.
 - Linux가 아닌 곳에서 새 Ext 이미지나 블록 장치로 내보내는 것.
@@ -101,6 +101,14 @@ necrofs dump --source mac-disk.img --catalog /다른디스크/mac.sqlite --targe
 ```
 
 지금까지는 시험에서 만든 그림 파일만 읽어 봤고, macOS가 실제로 만든 디스크는 아직 읽어 보지 않았다.
+
+## Windows NTFS
+
+necrofs는 NTFS 볼륨(주·예비 부트 섹터, MBR·GPT·원시 이미지)을 같은 명령과 두 칸 화면으로 읽기 전용 직접 읽는다:
+
+- `$MFT`(조각난 `$MFT`와 `$MFTMirr` 대체 포함), USA 픽스업, `$Bitmap`, `$ATTRIBUTE_LIST`, UTF-16LE `$FILE_NAME`, 디렉터리 B+트리, sparse 구간, 순수 Rust LZNT1 압축 해제, 이름 있는 대체 데이터 스트림(`file:stream`), `$Extend\$UsnJrnl:$J`(V2/V3) 삭제 시각, `$LogFile` 머리글을 읽는다.
+- 엔진 `mft`(`--filter engine:mft`)와 정직한 근거 단계를 쓴다: MFT 내부 데이터는 `MFT_RESIDENT`, 보강된 외부 구간은 `RECORDED_RUN`, 미보강 구간은 `HEURISTIC`, 재사용 클러스터는 `PARTIAL`과 `reused_by`, 비-sparse 전부 0 파일은 `TRIMMED_SUSPECT`. Microsoft가 공개하지 않은 `$LogFile` redo/undo 전체 재실행은 시도하지 않으며 Ext 방식 `VERIFIED`는 붙이지 않는다.
+- BitLocker(`-FVE-FS-`)와 EFS 암호화 스트림은 짐작하지 않고 정직하게 알린다. 지금까지는 시험이 만든 그림 파일만 읽어 봤고 Windows나 `mkntfs`가 만든 볼륨은 아직 읽어 보지 않았다.
 
 ## 화면으로 쓰기
 

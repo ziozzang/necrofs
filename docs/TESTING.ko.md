@@ -189,7 +189,17 @@ FAT·exFAT 그림 파일은 모두 코드가 fatgen103과 exFAT 규격대로 한
 
 HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Reference, Apple BSD-3-Clause LZFSE 공개 규격만 근거로 Rust 코드가 바이트 단위로 만든다(`tests/common/mac.rs`). `mkfs`, `hdiutil`, `newfs_*`, `mount`, `losetup`, `sudo`, 실제 장치는 쓰지 않는다.
 
-- `cargo test --locked --bin necrofs fs_mac::`은 저널이 켜진 HFS+ 복구(`EXACT_EXTENT`·`VERIFIED`), 리소스 포크(`.rsrc`), `HFS+ Private Data/iNode<N>` 하드 링크, Extents Overflow B-tree(조각 10개), 다시 쓰인 블록(`PARTIAL`+`reused_by`), 0으로 채워진 블록(`TRIMMED_SUSPECT`), 대소문자 구분 HFSX와 예비 볼륨 헤더·덮인 저널(`JOURNAL_WRAPPED`), APFS 스냅샷(`SNAPSHOT`)·이전 기록 시점(`CHECKPOINT`)·빈 자리에 남은 B-tree 마디(`MAPPED_ORPHAN`), 복제(`CLONED_EXTENT`), `com.apple.decmpfs` 6종(zlib 3/4, LZVN 7/8, LZFSE 11/12), 암호화된 APFS 거부(`ENCRYPTED_APFS`), 그리고 60초 한도의 무작위 손상 200회를 시험한다.
+- `cargo test --locked --bin necrofs fs_mac::`은 저널이 켜진 HFS+ 복구(`EXACT_EXTENT`·`VERIFIED`), 리소스 포크(`.rsrc`), `HFS+ Private Data/iNode<N>` 하드 링크, Extents Overflow B-tree(조각 10개), 다시 쓰인 블록(`PARTIAL`+`reused_by`), 0으로 채워진 블록(`TRIMMED_SUSPECT`), 대소문자 구분 HFSX와 예비 볼륨 헤더·덮인 저널(`JOURNAL_WRAPPED`), APFS 스냅샷(`SNAPSHOT`)·이전 기록 시점(`CHECKPOINT`)·빈 자리에 남은 B-tree 마디(`MAPPED_ORPHAN`), 복제(`CLONED_EXTENT`), `com.apple.decmpfs` 6종(zlib 3/4, LZVN 7/8, LZFSE 11/12), 비-macOS NFD→NFC 정규화, 암호화된 APFS 거부(`ENCRYPTED_APFS`), 그리고 60초 한도의 무작위 손상 200회를 시험한다.
 - `cargo test --locked --test mac`은 PATH를 비운 채 실제 `necrofs` 실행 파일로 `devices --source`, `inspect --live-tree`, `journal`, `timeline`, `scan --quick`, `scan --full`, `filter`(`engine:journal`, `engine:snapshot`, `engine:checkpoint`), `dump`를 돌려 복구된 모든 파일의 SHA-256을 바이트 단위로 맞추고 원본 그림 파일이 바뀌지 않았는지 확인한다.
 
 하지 않은 것: macOS가 직접 만든 볼륨(그리고 `libcompression`으로 압축된 실제 `decmpfs` 파일). 실제 맥에서 만든 이미지로 대조하는 일은 사람에게 남긴다.
+
+## NTFS
+
+모든 NTFS 그림 파일은 공개 온디스크 문서를 바탕으로 코드로 한 바이트씩 만든다(`tests/common/ntfs.rs`). `mkntfs`, `mount`, `losetup`, `sudo`, 실제 장치는 쓰지 않는다.
+
+`cargo test --locked --bin necrofs fs_ntfs::`(10개)는 부트 섹터·BitLocker·가짜 시그니처 구분, 볼륨 끝 예비 부트 섹터 대체, `$MFTMirr` 대체, 부호 있는 runlist·sparse 구간, LZNT1 왕복 압축 해제(반복·비압축·겹침·오류 거부·용량 상한), FILETIME과 USA 픽스업 검증(`FIXUP_MISMATCH`), 조각난 `$MFT`·Win32/DOS 별칭·조각 파일·sparse·LZNT1·ADS·`$ATTRIBUTE_LIST`·`INDX` B+트리·EFS 살아 있는 트리, 지워진 파일(`MFT_RESIDENT`, `$UsnJrnl` V2/V3 보강 `RECORDED_RUN`, 미보강 `HEURISTIC`·`JOURNAL_WRAPPED`, 재사용 `PARTIAL`·`reused_by`, `TRIMMED_SUSPECT`), 그리고 `random_corruption_fuzz_never_panics_or_hangs`(무작위 손상 및 섹터 삭제 300개, 60초 상한)를 확인한다.
+
+`cargo test --locked --test ntfs`(3개)는 PATH를 비운 채 실제 실행 파일로 MBR NTFS(`devices`, `inspect --live-tree`, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, `dump` 해시 대조 및 원본 불변), 예비 부트 섹터 대체·BitLocker 거부, GPT NTFS 파티션 인식을 확인한다. `cargo test --locked --bin necrofs tui::tests::an_ntfs`는 영어·한국어 화면 경로를 확인한다.
+
+하지 않은 것: Windows나 `mkntfs`가 실제로 포맷한 볼륨 시험.

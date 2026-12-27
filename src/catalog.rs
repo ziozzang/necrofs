@@ -195,6 +195,7 @@ pub(crate) fn save(
                     crate::fs_ext::history::Engine::Directory => "directory",
                     crate::fs_ext::history::Engine::Snapshot => "snapshot",
                     crate::fs_ext::history::Engine::Checkpoint => "checkpoint",
+                    crate::fs_ext::history::Engine::Mft => "mft",
                 },
                 e.status,
                 e.uid,

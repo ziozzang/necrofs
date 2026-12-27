@@ -911,8 +911,9 @@ impl App {
         }
     }
 
-    /// Positions in `ENGINES` the filter offers. FAT and exFAT results come from one engine
-    /// only, so the dialog lists it alone; Ext results keep the four Ext engines.
+    /// Positions in `ENGINES` the filter offers. FAT/exFAT and NTFS results come from one
+    /// engine each, macOS results use snapshot/checkpoint/journal/orphan, and Ext keeps the
+    /// four Ext engines.
     fn shown_engines(&self) -> Vec<usize> {
         let fat = self.found.as_ref().is_some_and(|f| {
             f.rows
@@ -928,7 +929,14 @@ impl App {
                 )
             })
         });
-        if fat {
+        let ntfs = self.found.as_ref().is_some_and(|f| {
+            f.rows
+                .iter()
+                .any(|c| c.event.evidence.engine == crate::fs_ext::history::Engine::Mft)
+        });
+        if ntfs {
+            vec![7]
+        } else if fat {
             vec![4]
         } else if mac {
             vec![5, 6, 0, 1]
@@ -957,6 +965,7 @@ impl App {
             "FAT/exFAT",
             l.t("snapshot"),
             l.t("checkpoint"),
+            "NTFS MFT",
         ];
         let fields = vec![
             Field::Note(
@@ -1021,7 +1030,7 @@ impl App {
         };
         let states: [bool; 4] = form.checks(0).try_into().unwrap_or([true; 4]);
         // Engines the dialog did not offer stay accepted.
-        let mut engines = [true; 7];
+        let mut engines = [true; 8];
         for (&i, on) in self.shown_engines().iter().zip(form.checks(1)) {
             if let Some(slot) = engines.get_mut(i) {
                 *slot = on;

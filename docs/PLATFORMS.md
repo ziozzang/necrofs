@@ -60,6 +60,8 @@ The system is chosen at compile time, so the read path has no dynamic dispatch.
 | exFAT or FAT written by Windows, macOS or a camera, on a real stick | not tried | not tried | not tried |
 | HFS+, HFSX (with journal) and unencrypted APFS (snapshots, checkpoints, orphan nodes, clones, `decmpfs` zlib/LZVN/LZFSE) built in tests | checked here (unit tests and the real binary) | compiled only (`cargo check` on Linux host if cross headers present; see progress notes) | compiled only (`cargo check` on Linux host; see progress notes) |
 | HFS+, HFSX or APFS written by macOS on a real disk | not tried | not tried | not tried |
+| NTFS images built in the tests (MBR, GPT, backup boot sector, fragmented `$MFT`, sparse, LZNT1, ADS, `$ATTRIBUTE_LIST`, deleted MFT, `$UsnJrnl`, `$LogFile`, BitLocker, EFS): regions, inspect, journal, timeline, scan, filter, dump, plan, the screen | checked here (unit tests, fuzzing and the real binary) | not built here (`ring`/SQLite need macOS C headers); not run | `x86_64-pc-windows-gnu` checked here (`exit 0`); `msvc` needs `lib.exe`; not run |
+| NTFS written by Windows or `mkntfs` | not tried | not tried | not tried |
 | The screen | checked here through a pseudo-terminal; GitHub | GitHub; Mac: through a pseudo-terminal | GitHub: drawing, keys and mouse without a console. No test drives a real Windows console |
 
 Speed was not measured on a real USB disk on any system. See "Reading speed" below for what was measured.

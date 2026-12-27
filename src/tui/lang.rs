@@ -167,6 +167,7 @@ impl Lang {
             Engine::Directory => self.t("FAT/exFAT directory entry"),
             Engine::Snapshot => self.t("APFS snapshot"),
             Engine::Checkpoint => self.t("APFS checkpoint"),
+            Engine::Mft => self.t("NTFS MFT record"),
         }
     }
 
@@ -189,6 +190,8 @@ impl Lang {
             "apfs_checkpoints" => self.t("Scan APFS checkpoints"),
             "apfs_orphans" => self.t("Scan leftover APFS nodes"),
             "apfs_candidates" => self.t("Check APFS candidates"),
+            "ntfs_mft" => self.t("Read MFT records"),
+            "ntfs_candidates" => self.t("Check deleted MFT records"),
             "dump_files" => self.t("Write recovered files"),
             "verify_files" => self.t("Read back and verify"),
             other => other,

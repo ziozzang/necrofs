@@ -65,6 +65,8 @@ pub(crate) enum Engine {
     Snapshot,
     /// An earlier APFS container checkpoint (crate::fs_mac::apfs). High evidence tier.
     Checkpoint,
+    /// An NTFS MFT record (crate::fs_ntfs), optionally corroborated by $UsnJrnl or $LogFile.
+    Mft,
 }
 
 #[derive(Clone, Serialize, serde::Deserialize)]

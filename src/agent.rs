@@ -223,11 +223,15 @@ fn path_text(p: &Path) -> Result<&str> {
 pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> Result<Value> {
     let (src, mut reader) = region.open(source)?;
     src.access()?;
-    // FAT/exFAT and macOS volumes have no Ext superblock.
+    // FAT/exFAT, macOS (HFS+/APFS), and NTFS volumes have no Ext superblock.
     let fat = crate::fs_fat::app::kind(&reader);
-    let mac = crate::fs_mac::app::kind(&reader);
-    let fs = match (fat, mac) {
-        (None, None) => Some(Superblock::read(&mut reader)?),
+    let mac = fat
+        .is_none()
+        .then(|| crate::fs_mac::app::kind(&reader))
+        .flatten();
+    let ntfs = fat.is_none() && mac.is_none() && crate::fs_ntfs::app::is_ntfs(&reader);
+    let fs = match (fat, mac, ntfs) {
+        (None, None, false) => Some(Superblock::read(&mut reader)?),
         _ => None,
     };
     let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
@@ -260,6 +264,8 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
     let mut warnings = fs.as_ref().map(|f| f.warnings()).unwrap_or_default();
     if fat.is_some() || mac == Some(crate::fs_mac::MacKind::Apfs) {
         warnings.push("NO_JOURNAL");
+    } else if ntfs {
+        warnings.push("NTFS_EVIDENCE");
     }
     warnings.extend(attached.iter().map(String::as_str));
     if !reader.bad_ranges.is_empty() {
@@ -329,8 +335,17 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
             &[t],
         ),
     ]);
+    let fs_label = if let Some(k) = fat {
+        k.name()
+    } else if let Some(k) = mac {
+        k.name()
+    } else if ntfs {
+        "ntfs"
+    } else {
+        "ext"
+    };
     Ok(
-        json!({"schema":1,"warnings":warnings,"needs_recovery":needs_recovery,"filesystem":fat.map_or("ext", |k| k.name()),"source_state":src.state(),"steps":steps}),
+        json!({"schema":1,"warnings":warnings,"needs_recovery":needs_recovery,"filesystem":fs_label,"source_state":src.state(),"steps":steps}),
     )
 }
 

@@ -52,6 +52,9 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if crate::fs_mac::app::is_mac(&reader) {
         return crate::fs_mac::app::inspect(&opts, output, (src, reader));
     }
+    if crate::fs_ntfs::app::is_ntfs(&reader) {
+        return crate::fs_ntfs::app::inspect(&opts, output, (src, reader));
+    }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -172,11 +175,14 @@ fn mac_opened(
 ) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
     let (src, reader) = input.region.open(&input.source)?;
     src.access()?;
-    if crate::fs_mac::app::is_mac(&reader) {
-        Ok(Some((src, reader)))
-    } else {
-        Ok(None)
-    }
+    Ok(crate::fs_mac::app::is_mac(&reader).then_some((src, reader)))
+}
+fn ntfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(crate::fs_ntfs::app::is_ntfs(&reader).then_some((src, reader)))
 }
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts)? {
@@ -184,6 +190,9 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     }
     if let Some(opened) = mac_opened(&opts)? {
         return crate::fs_mac::app::journal(output, opts.json, opened);
+    }
+    if let Some(opened) = ntfs_source(&opts)? {
+        return crate::fs_ntfs::app::journal(output, opts.json, opened);
     }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
@@ -221,6 +230,9 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     }
     if let Some(opened) = mac_opened(&opts.input)? {
         return crate::fs_mac::app::timeline(output, opts.csv, opened);
+    }
+    if let Some(opened) = ntfs_source(&opts.input)? {
+        return crate::fs_ntfs::app::timeline(output, opts.csv, opened);
     }
     let mut h = history(
         &opts.input,

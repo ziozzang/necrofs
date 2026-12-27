@@ -593,6 +593,9 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
     if crate::fs_mac::app::is_mac(&reader) {
         return crate::fs_mac::app::quick_scan(&opts, output, (source, reader));
     }
+    if crate::fs_ntfs::app::is_ntfs(&reader) {
+        return crate::fs_ntfs::app::quick_scan(&opts, output, (source, reader));
+    }
     let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
     let (input, history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
@@ -753,6 +756,9 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
     }
     if crate::fs_mac::app::is_mac(&reader) {
         return crate::fs_mac::app::scan(&opts, output, list, (source, reader));
+    }
+    if crate::fs_ntfs::app::is_ntfs(&reader) {
+        return crate::fs_ntfs::app::scan(&opts, output, list, (source, reader));
     }
     drop((source, reader));
     let found = full_inventory(&opts, list, &Progress::new(output.agent), |_| ())?;
@@ -942,6 +948,16 @@ pub(crate) fn export_files(
     }
     if crate::fs_mac::app::is_mac(&reader) {
         return crate::fs_mac::app::export(
+            opts,
+            picked,
+            progress,
+            planned,
+            (source, reader),
+            destination,
+        );
+    }
+    if crate::fs_ntfs::app::is_ntfs(&reader) {
+        return crate::fs_ntfs::app::export(
             opts,
             picked,
             progress,

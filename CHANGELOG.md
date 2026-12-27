@@ -1,8 +1,8 @@
 # Changes
 
-## Unreleased
+## 0.5.0
 
-Adds read-only support for macOS disks: HFS+, HFSX (with journal recovery) and unencrypted APFS (with snapshots, checkpoints, orphan nodes, clones and `decmpfs` decompression).
+Adds read-only support (without mounting) for macOS disks (HFS+, HFSX with journal recovery, and unencrypted APFS with snapshots, checkpoints, orphan nodes, clones, and `decmpfs` decompression) and Windows NTFS volumes (MFT, backup boot sector, data runs, sparse, LZNT1, ADS, `$UsnJrnl`/`$LogFile`, and honest encryption refusal), alongside Ext and FAT/exFAT.
 
 ### New
 
@@ -10,13 +10,19 @@ Adds read-only support for macOS disks: HFS+, HFSX (with journal recovery) and u
 - **HFS+ journal recovery**: scans the full circular journal ring, checks TN1150 checksums, and recovers pre-deletion catalog/extents records (`EXACT_EXTENT` / `VERIFIED` when intact and unallocated; `PARTIAL` with `reused_by` when reused; `TRIMMED_SUSPECT` when all zeros; honest `JOURNAL_WRAPPED` / `JOURNAL_DAMAGED` / `NO_JOURNAL` reporting).
 - **APFS** (Apple File System Reference): Fletcher-64-verified `NXSB` container superblocks, checkpoint descriptor ring, `omap_phys_t` object maps, `APSB` volume superblocks, FS-trees, clones (`CLONED_EXTENT`), and transparent compression (`com.apple.decmpfs` zlib 3/4, LZVN 7/8, LZFSE 11/12 via pure-Rust decoders; BSD-3-Clause LZFSE notice in `docs/licenses/lzfse.txt`).
 - **Three honest APFS evidence tiers**: `SNAPSHOT` (`engine:snapshot`, highest confidence), `CHECKPOINT` (`engine:checkpoint`, high confidence), and `MAPPED_ORPHAN` (`engine:orphan`, medium confidence, never `VERIFIED`).
+- **Non-macOS Unicode composition (NFD→NFC)**: on Linux and Windows, decomposed NFD names (notably Korean Hangul jamo and combining marks) decoded from HFS+, HFSX, and APFS volumes are composed to NFC via `unicode-normalization` so paths display, filter, and extract cleanly; macOS keeps the on-disk form.
 - **Encrypted APFS refusal**: encrypted APFS volumes are detected and refused honestly with `ENCRYPTED_APFS`.
+- **NTFS**: volumes are recognized from their primary boot sector or the backup copy at the end of the volume (MBR, GPT, and raw images) and work across `devices`, `inspect --live-tree`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `--agent`, and the two-panel screen (English and Korean).
+- **NTFS metadata & streams**: parses `$MFT` (including fragmented `$MFT` and `$MFTMirr` fallback), Update Sequence Array fixups (`FIXUP_MISMATCH`), `$Bitmap`, `$STANDARD_INFORMATION`, `$ATTRIBUTE_LIST` extension records, `$FILE_NAME` (UTF-16LE, preferring Win32/POSIX over DOS 8.3), `$INDEX_ROOT`/`$INDEX_ALLOCATION` B+trees, sparse runs, pure-Rust LZNT1 decompression, and named Alternate Data Streams (`file:stream`).
+- **NTFS change logs & honest evidence**: reads `$Extend\$UsnJrnl:$J` (`USN_RECORD_V2`/`V3`, skipping sparse leading zeros) for deletion timestamps and corroboration, and inspects `$LogFile` (`RSTR`/`RCRD` headers, wrap-around detection, delete-opcode sample) without claiming undocumented replay. Adds engine `mft` (`--filter engine:mft`) and confidence `MFT_RESIDENT` for inline deleted MFT payloads (`RECORDED_RUN` when corroborated, `HEURISTIC` when uncorroborated, `PARTIAL` with `reused_by` on reuse, `TRIMMED_SUSPECT` on non-sparse all-zero streams).
+- **NTFS encryption refusal**: BitLocker (`-FVE-FS-`) and EFS-encrypted streams (`$EFS` / `FILE_ATTRIBUTE_ENCRYPTED`) are reported honestly instead of guessing plaintext.
 
 ### Known limits
 
 - Password unlocking for encrypted APFS volumes is not implemented; Apple Silicon internal SSDs use hardware-bound encryption that cannot be decrypted offline when removed.
-- Tested only on synthetic images built in tests, not on physical drives formatted by macOS (nor cross-tested against Apple's `libcompression` encoder).
 - HFS+ does not record per-file deletion timestamps.
+- Full NTFS `$LogFile` redo/undo replay is not publicly documented by Microsoft and is not attempted; no NTFS candidate is marked Ext-style `VERIFIED`.
+- HFS+, HFSX, APFS, and NTFS support has been tested only on synthetic images built in tests, not on physical drives formatted by macOS, Windows, or `mkntfs` (nor cross-tested against Apple's `libcompression` encoder).
 
 ## 0.4.0
 
