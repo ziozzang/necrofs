@@ -598,6 +598,10 @@ impl NtfsBuilder {
         }
     }
 
+    pub fn set_next_free_cluster(&mut self, cluster: usize) -> usize {
+        std::mem::replace(&mut self.next_free_cluster, cluster)
+    }
+
     pub fn alloc_clusters(&mut self, count: usize) -> u64 {
         let start = self.next_free_cluster;
         assert!(start + count <= self.clusters, "out of test NTFS clusters");

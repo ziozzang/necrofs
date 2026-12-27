@@ -57,6 +57,10 @@ enum PartModal {
         form: Form,
         number: u32,
     },
+    Resize {
+        form: Form,
+        number: u32,
+    },
     Recover {
         form: Form,
         candidates: Vec<RecoveredFs>,
@@ -80,6 +84,7 @@ impl PartModal {
             | Self::Add(f)
             | Self::Edit { form: f, .. }
             | Self::Grow { form: f, .. }
+            | Self::Resize { form: f, .. }
             | Self::Recover { form: f, .. }
             | Self::ConfirmWrite { form: f, .. }
             | Self::Result { form: f, .. }
@@ -93,6 +98,7 @@ impl PartModal {
             | Self::Add(f)
             | Self::Edit { form: f, .. }
             | Self::Grow { form: f, .. }
+            | Self::Resize { form: f, .. }
             | Self::Recover { form: f, .. }
             | Self::ConfirmWrite { form: f, .. }
             | Self::Result { form: f, .. }
@@ -117,6 +123,7 @@ fn badge_text(kind: DiffKind, l: Lang) -> &'static str {
         DiffKind::Delete => l.t("- DEL"),
         DiffKind::Edit => l.t("~ EDIT"),
         DiffKind::Grow => l.t("^ GROW"),
+        DiffKind::Resize => l.t("↔ RESIZE"),
         DiffKind::InitGpt => l.t("! INIT GPT"),
         DiffKind::InitMbr => l.t("! INIT MBR"),
         DiffKind::Repair => l.t("↺ REPAIR"),
@@ -271,6 +278,7 @@ impl PartEditor {
             KeyCode::Char('d') => self.stage_delete_selected(l),
             KeyCode::Char('e') => self.open_edit(l),
             KeyCode::Char('g') => self.open_grow(l),
+            KeyCode::Char('s') => self.open_resize(l),
             KeyCode::Char('r') => self.open_recover(l),
             KeyCode::Char('u') => {
                 if self.plan.undo() {
@@ -575,6 +583,58 @@ impl PartEditor {
         });
     }
 
+    fn open_resize(&mut self, l: Lang) {
+        let Some(PartRow::Entry {
+            entry,
+            deleted: false,
+            ..
+        }) = self.selected_row()
+        else {
+            self.message = Some(l.t("Select an active partition row to resize.").to_owned());
+            return;
+        };
+        let (probe, max_part_bytes) = match self.plan.probe_resize(entry.number) {
+            Ok(info) => info,
+            Err(err) => {
+                self.show_error(l.t("Cannot resize partition"), err.to_string(), l);
+                return;
+            }
+        };
+        let cur_bytes = entry.len_bytes(self.plan.sector_size);
+        let max_cap = match probe.max_bytes {
+            Some(fs_max) => max_part_bytes.min(fs_max),
+            None => max_part_bytes,
+        };
+        let fields = vec![
+            Field::Note(format!("{}: {}", l.t("Filesystem"), probe.filesystem)),
+            Field::Note(format!(
+                "{}: {} · min {} · max {}",
+                l.t("Current size"),
+                short(cur_bytes),
+                short(probe.min_bytes),
+                short(max_cap)
+            )),
+            Field::Note(
+                l.t("Shrinking relocates tail data first; growing expands the table first.")
+                    .into(),
+            ),
+            Field::Gap,
+            Field::Text {
+                label: l.t("Target size (MiB/GiB/bytes/min/max)").into(),
+                input: Input::new(&cur_bytes.to_string()),
+            },
+            Field::Gap,
+            Field::Buttons {
+                labels: vec![l.t("Stage resize").into(), l.t("Cancel").into()],
+                at: 0,
+            },
+        ];
+        self.modal = Some(PartModal::Resize {
+            form: Form::new(FormId::Part, l.t("Resize partition"), fields),
+            number: entry.number,
+        });
+    }
+
     fn open_recover(&mut self, l: Lang) {
         let can_repair = self.plan.after.gpt_needs_repair();
         let candidates = self.plan.scan_recoverable().unwrap_or_default();
@@ -816,6 +876,26 @@ impl PartEditor {
                                 }
                             },
                             Err(e) => self.show_error(l.t("Invalid input"), e, l),
+                        }
+                    }
+                    PartModal::Resize { form, number } => {
+                        let raw = form.input(0).trim();
+                        match self.plan.stage_resize(number, raw) {
+                            Ok(pending) => {
+                                self.message = Some(format!(
+                                    "{} #{} ({}, {} B -> {} B, {} units / {} inodes)",
+                                    l.t("Staged resize for partition"),
+                                    number,
+                                    pending.plan.direction,
+                                    pending.current_len,
+                                    pending.target_len,
+                                    pending.plan.relocated_units,
+                                    pending.plan.relocated_inodes,
+                                ));
+                            }
+                            Err(e) => {
+                                self.show_error(l.t("Cannot resize partition"), e.to_string(), l)
+                            }
                         }
                     }
                     PartModal::Recover {
@@ -1064,6 +1144,7 @@ impl PartEditor {
             ("d", l.t("Del")),
             ("e", l.t("Edit")),
             ("g", l.t("Grow")),
+            ("s", l.t("Resize")),
             ("r", l.t("Recover")),
             ("u", l.t("Undo")),
             ("w", l.t("Write")),

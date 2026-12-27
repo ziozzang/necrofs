@@ -209,19 +209,22 @@ necrofs wipe --source copy.img --match "secret.txt" --allow-write --i-understand
 - **APFS**는 CoW 스냅샷과 연쇄 Fletcher-64 체크섬 때문에 컨테이너를 깨뜨릴 수 있어 정직하게 거부한다(`APFS_COW_UNSUPPORTED`).
 - **물리적 한계(`SSD_WEAR_LEVELING_CAVEAT`)**: SSD·NVMe·USB 플래시에서는 논리 블록을 0으로 덮어도 FTL 웨어 레벨링 때문에 기존 물리 셀에 잔존 데이터가 남을 수 있다.
 
-## 파티션 테이블 편집기 (`part`·TUI)
+## 파티션 테이블 편집기·오프라인 크기 변경 (`part`·TUI)
 
-raw 디스크나 raw `.img` 파일의 GPT/MBR 파티션 테이블을 조회·초기화·추가·수정·확장·삭제하고, 손상된 GPT 사본을 복구하거나 파일시스템 서명(Ext2/3/4, FAT12/16/32/exFAT, NTFS, HFS+/HFSX, APFS)으로 잃어버린 파티션을 되살리며 `.nfpart` 백업·복원을 수행할 수 있다. CLI(`necrofs part ...`)와 TUI 대상 화면의 **`p`** 키(`파일 -> 파티션 편집`)에서 모두 지원한다.
+raw 디스크나 raw `.img` 파일의 GPT/MBR 파티션 테이블을 조회·초기화·추가·수정·확장·**오프라인 크기 변경(파티션+파일시스템 동시)**·삭제하고, 손상된 GPT 사본을 복구하거나 파일시스템 서명(Ext2/3/4, FAT12/16/32/exFAT, NTFS, HFS+/HFSX, APFS)으로 잃어버린 파티션을 되살리며 `.nfpart` 백업·복원을 수행할 수 있다. CLI(`necrofs part ...`)와 TUI 대상 화면의 **`p`** 키(`파일 -> 파티션 편집`, 크기 변경은 **`s`** 키)에서 모두 지원한다.
 
 ```sh
 # 읽기 전용 조회와 드라이런 미리 보기(기본값, 0바이트 기록)
 necrofs part list --source copy.img
 necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
+necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
 necrofs part recover --source copy.img --dry-run
 
 # 실제 디스크 쓰기(두 옵션 모두 필수, 자동 .nfpart 백업, --agent에서는 거부)
-necrofs part init --source copy.img --scheme gpt --allow-write --i-understand-this-erases copy.img
+necrofs part resize --source copy.img --partition 1 --size 32MiB --allow-write --i-understand-this-erases copy.img
 ```
 
-- **디스크 전용 기록**: `necrofs`는 디스크·이미지 섹터에만 기록하고(`sync_all()`), OS 커널에는 알리지 않는다(`BLKPG`, `BLKRRPART`, `IOCTL_DISK_UPDATE_PROPERTIES` 미호출). OS가 새 배치를 인식하게 하려면 디스크를 다시 연결하거나 OS 도구(`partprobe` 등)를 실행하세요.
-- **안전장치**: 가상 디스크 컨테이너(`READONLY_CONTAINER`), 시스템·부팅 디스크(`SYSTEM_DISK`, 종료 22), 마운트된 디스크·파티션(`LIVE_SOURCE`, 종료 22), `--agent` 쓰기(`HUMAN_REQUIRED`, 종료 22)를 거부하며, 쓰기 전 검증된 `.nfpart` 백업을 자동 생성한다(`necrofs part restore-backup`으로 바이트 단위 원복 가능).
+- **오프라인 리사이저 엔진**: **FAT16/FAT32**, **exFAT**(앞쪽 빈 공간이 흩어지면 옮긴 `NoFatChain` 파일 변환), **Ext2/Ext3/Ext4**(데이터·디렉터리·extent 분할·뒤쪽 그룹 inode·하드링크·`metadata_csum` CRC32C), **NTFS**(실행 목록·ADS·`$Bitmap`·USA 픽스업·백업 부트 섹터), **HFS+/HFSX**(데이터·리소스 포크·백업 볼륨 헤더)의 확장과 뒤쪽 데이터 재배치 축소를 지원한다. **APFS**는 정직하게 거부한다(`APFS_RESIZE_UNSUPPORTED`, `diskutil apfs resizeContainer` 안내).
+- **안전한 순서와 디스크 전용 기록**: 축소는 뒤쪽 데이터를 옮기고 파일시스템을 동기화한 **뒤** 파티션 끝을 줄이고, 확장은 파티션 끝을 늘리고 동기화한 **뒤** 파일시스템을 확장한다. `necrofs`는 디스크·이미지 섹터에만 기록하고(`sync_all()`), OS 커널에는 알리지 않는다(`BLKPG`, `BLKRRPART`, `IOCTL_DISK_UPDATE_PROPERTIES` 미호출). OS가 새 배치를 인식하게 하려면 디스크를 다시 연결하거나 OS 도구(`partprobe` 등)를 실행하세요.
+- **안전장치**: 가상 디스크 컨테이너(`READONLY_CONTAINER`), 더러운 파일시스템(`DIRTY_FILESYSTEM`), 공간 부족(`INSUFFICIENT_SPACE`), 겹침 확장(`OVERLAPPING_PARTITION`), 시스템·부팅 디스크(`SYSTEM_DISK`, 종료 22), 마운트된 디스크·파티션(`LIVE_SOURCE`, 종료 22), `--agent` 원본 쓰기(`HUMAN_REQUIRED`, 종료 22)를 거부하며, 쓰기 전 검증된 `.nfpart` 백업을 자동 생성한다(`necrofs part restore-backup`으로 바이트 단위 원복 가능).

@@ -410,14 +410,20 @@ NTFS 볼륨은 Ext·FAT/exFAT·HFS+/APFS 옆의 `src/fs_ntfs`가 읽으며 같�
   - 전체 디스크 SHA-256(`source_hash`), `orphan_map`, `free_block_sweep`을 건너뛰고 일치하는 파일만 읽고 해시한다.
   - `scan_kind: "targeted"`, `only: [...]`, `not_examined: [...]`, `source_sha256: null`을 보고하고, 일치 결과가 없으면 이름 없는 카빙 데이터는 `--full`이 필요하다고 알리는 `TARGETED_NO_MATCH` 경고를 낸다.
 
-### 6.19 안전한 GPT/MBR 파티션 편집기 (`necrofs part`·TUI)
+### 6.19 안전한 GPT/MBR 파티션 편집기와 오프라인 크기 변경 (`necrofs part`·TUI)
 
-- **하위 명령**: `part list`, `init`, `add`, `delete`, `edit`, `grow`, `repair`, `recover`, `backup`, `restore-backup`.
+- **하위 명령**: `part list`, `init`, `add`, `delete`, `edit`, `grow`, `resize`, `repair`, `recover`, `backup`, `restore-backup`.
 - **디스크 전용 기록**: 파티션 테이블 변경은 디스크·이미지 섹터에만 기록하고(`sync_all()`), OS 커널에는 알리지 않는다(`BLKPG`, `BLKRRPART`, `IOCTL_DISK_UPDATE_PROPERTIES` 미호출). CLI와 TUI 완료 안내 모두 커널 미통지를 명시하며 JSON에 `kernel_notified: false`를 남긴다.
+- **오프라인 파일시스템+파티션 크기 변경(`part resize`·TUI `s`)**:
+  - 지원 엔진(`src/part_resize/`): **FAT16/FAT32**, **exFAT**(앞쪽 빈 공간이 흩어져 있으면 옮긴 `NoFatChain` 파일을 FAT 연결 방식으로 변환), **Ext2/Ext3/Ext4**(데이터·디렉터리·htree·외부 xattr·간접 블록·extent 트리 분할·뒤쪽 그룹 inode 및 하드링크 재배치·전체 `metadata_csum` CRC32C 재계산), **NTFS**(데이터·경계 걸친 실행 목록·이름 있는 ADS·`$Bitmap` 재배치·USA 픽스업 재봉인·새 끝 섹터 백업 부트 섹터), **HFS+/HFSX**(Catalog·Extents Overflow B-tree의 데이터·리소스 포크 재배치·MSB Allocation File·`new_end - 1024` 백업 볼륨 헤더). **APFS**는 정직하게 거부한다(`APFS_RESIZE_UNSUPPORTED`, `diskutil apfs resizeContainer` 안내).
+  - `--size`는 `BYTES`, `KiB`/`MiB`/`GiB`/`TiB`, `min`(섹터 정렬 최소 사용 크기), `max`(뒤쪽 연속 빈 공간, 파일시스템 테이블 상한 적용)를 받는다.
+  - 안전한 쓰기 순서: **확장**은 `.nfpart` 백업 → GPT/MBR 끝 LBA 확장 → `sync_all()` → 파일시스템 확장 → `sync_all()`. **축소**는 `.nfpart` 백업 → 뒤쪽 블록·클러스터·inode 재배치 및 파일시스템 축소 → `sync_all()` → GPT/MBR 끝 LBA 축소 → `sync_all()`.
+  - `--out-image <NEW_FILE>`은 `--source`를 엄격히 `O_RDONLY`로 유지하고, 임시 사본을 만든 뒤 사본만 크기 변경·`sync_all()`·`persist_noclobber`로 게시한다.
+  - 0바이트 정직한 거부(종료 20): `READONLY_CONTAINER`, `DIRTY_FILESYSTEM`, `INSUFFICIENT_SPACE`, `OVERLAPPING_PARTITION`, `APFS_RESIZE_UNSUPPORTED`, `ENCRYPTED_FILESYSTEM`, `UNSUPPORTED_RESIZE`, `UNSUPPORTED_FEATURE`, `FAT_TABLE_LIMIT`, `FAT_TYPE_BOUNDARY`, `EXT_GDT_LIMIT`, `EXT_JOURNAL_IN_TAIL`, `EXT_METADATA_IN_TAIL`, `NTFS_FIXED_METADATA_IN_TAIL`, `HFS_METADATA_IN_TAIL`.
 - **안전장치**:
-  - 읽기 전용 가상 디스크 컨테이너(`.vhd`·`.vhdx`·`.qcow`·`.qcow2`·`.vmdk`·`.vdi`·`.dmg`)는 `READONLY_CONTAINER`로 정직하게 거부한다.
-  - 변경 명령은 기본적으로 `--dry-run`(0바이트 기록)이며, 실제 기록은 `--allow-write`와 `--i-understand-this-erases <정확한_원본_경로>` 둘 다 필요하다.
-  - `--agent` 모드는 모든 파티션 쓰기를 무조건 거부한다(`HUMAN_REQUIRED`, 종료 22). `part list`와 `--dry-run`은 허용한다.
-  - 실행 중인 OS의 시스템·부팅 디스크는 `SYSTEM_DISK`(종료 22)로 거부한다. `init`·`repair`·`recover`·`restore-backup`은 디스크의 어느 파티션이라도 마운트돼 있으면 거부하고, `delete`·`edit`·`grow`는 대상 파티션이 마운트돼 있으면 거부한다(`LIVE_SOURCE`, 종료 22).
+  - 읽기 전용 가상 디스크 컨테이너(`.vhd`·`.vhdx`·`.qcow`·`.qcow2`·`.vmdk`·`.vdi`·`.dmg`)는 `READONLY_CONTAINER`(종료 20)로 정직하게 거부한다.
+  - 변경 명령은 기본적으로 `--dry-run`(0바이트 기록)이며, 실제 원본 기록은 `--allow-write`와 `--i-understand-this-erases <정확한_원본_경로>` 둘 다 필요하다.
+  - `--agent` 모드는 모든 원본 쓰기를 무조건 거부한다(`HUMAN_REQUIRED`, 종료 22). `part list`와 `--dry-run`은 허용한다.
+  - 실행 중인 OS의 시스템·부팅 디스크는 `SYSTEM_DISK`(종료 22)로 거부한다. `init`·`repair`·`recover`·`restore-backup`은 디스크의 어느 파티션이라도 마운트돼 있으면 거부하고, `delete`·`edit`·`grow`·`resize`는 대상 파티션이 마운트돼 있으면 거부한다(`LIVE_SOURCE`, 종료 22).
 - **쓰기 전 자동 백업과 롤백**: `--no-backup`을 주지 않으면 기록 전 LBA `0..34`와 끝 34섹터를 덮어쓰지 않는 `.nfpart` 파일(SHA-256 검증)에 저장한다. `part restore-backup`은 매직·헤더·SHA-256·디스크 크기 일치를 검증한 뒤 복원한다.
-- **TUI 대화형 파티션 편집기**: 대상 고르기 화면에서 `p`(또는 `파일 -> 파티션 편집`)로 연다. 메모리 대기 모드로 변경 배지를 미리 보여 주며(`i`/`a`/`d`/`e`/`g`/`r`/`u`/`U`/`w`/`Esc`), `w` 시 대상 파일 이름 직접 입력 확인, 자동 백업, 커널 미통지 안내, 즉시 `app.disk` 다시 읽기를 수행한다.
+- **TUI 대화형 파티션 편집기**: 대상 고르기 화면에서 `p`(또는 `파일 -> 파티션 편집`)로 연다. 메모리 대기 모드로 변경 배지(`↔ 크기변경` 포함)를 미리 보여 주며(`i`/`a`/`d`/`e`/`g`/`s`/`r`/`u`/`U`/`w`/`Esc`), `w` 시 대상 파일 이름 직접 입력 확인, 자동 백업, 커널 미통지 안내, 즉시 `app.disk` 다시 읽기를 수행한다.

@@ -247,4 +247,18 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
   - `.qcow2`·`.vhd` 컨테이너에 대한 정직한 `READONLY_CONTAINER` 거부.
 - `src/tui/tests.rs`(`partition_editor_stages_undos_discards_and_writes_with_confirmation`): `p`로 열기, `init GPT` 예약 후 `Esc` 버리기 확인(0바이트 기록), `init GPT`·`add`·`delete`·`u` 되돌리기, 영어·한국어 렌더링, 잘못된 확인 문구 거부(0바이트 기록), 정확한 파일 이름 확인 후 기록(유효한 GPT·`.nfpart` 백업·커널 미통지 안내), 직후 `app.disk` 다시 읽기 확인.
 
-하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작.
+## 오프라인 파티션·파일시스템 크기 변경 (`necrofs part resize`·TUI `s`)
+
+- `src/part_resize/tests_{fat,ext,ntfs_hfs}.rs`(단위 시험 24개):
+  - **FAT16/FAT32·exFAT**(10개): 뒤쪽 파일·경계 걸친 조각 파일·뒤쪽 하위 디렉터리·불량 클러스터가 섞인 FAT32 루트 재배치, 앞쪽 빈 공간이 흩어진 환경의 exFAT `NoFatChain` -> FAT 연결 변환, 뒤쪽 Allocation Bitmap·Up-case Table 재배치, 비트맵 클러스터 확장, FAT16 65,536섹터 초과 확장, 0바이트 no-op·정직한 거부, Linux 실제 **`/sbin/fsck.vfat -n`**·**`/sbin/fsck.exfat -n`** 종료 0.
+  - **Ext2/Ext3/Ext4**(7개): 뒤쪽 그룹 데이터·디렉터리·htree·xattr·extent·간접 블록 재배치, extent `0 -> 1` 분할, 뒤쪽 그룹 inode·하위 디렉터리·하드링크 재배치와 `metadata_csum` CRC32C 재계산, 마지막 부분 그룹 확장·새 그룹 추가(예약 GDT 소비), 실제 커널 생성 `F1`·`F2` 사본, 정직한 0바이트 거부, Linux 실제 **`/sbin/e2fsck -fn`** 종료 0.
+  - **NTFS·HFS+/HFSX·APFS**(7개): 뒤쪽 구간·경계 걸친 파일·이름 있는 ADS·`$Bitmap` 재배치·USA 픽스업 재봉인·새 끝 섹터 백업 부트 섹터, HFS+/HFSX Catalog·Extents Overflow B-tree 데이터·리소스 포크·MSB Allocation File·`new_end - 1024` 백업 볼륨 헤더, 확장·no-op·`APFS_RESIZE_UNSUPPORTED` 포함 0바이트 거부.
+- `cargo test --locked --test part_resize`(GPT CLI 통합 시험 5개):
+  - FAT32 GPT 뒤쪽 축소(`--dry-run`, 원본 SHA-256 보존 `--out-image`, `.nfpart` 백업 포함 직접 축소, `necrofs scan`/`dump` 바이트 단위 SHA-256 일치, `/sbin/fsck.vfat -n` 종료 0) 및 `--size max` 확장(`/sbin/fsck.vfat -n` 종료 0).
+  - exFAT GPT 뒤쪽 축소(`NoFatChain` 변환, `/sbin/fsck.exfat -n` 종료 0) 및 `--size max` 확장(`/sbin/fsck.exfat -n` 종료 0).
+  - Ext4 GPT(`F2`) 축소(64 MiB -> 32 MiB) 및 확장(32 MiB -> 48 MiB), `inspect --live-tree` SHA-256 일치 및 `/sbin/e2fsck -fn` 종료 0.
+  - NTFS·HFS+ GPT 뒤쪽 축소·확장, 백업 부트 섹터·백업 볼륨 헤더 이동 및 `inspect --live-tree` SHA-256 일치.
+  - 안전장치와 정직한 거부: 확인 플래그 누락·불일치·`--agent` 쓰기(종료 22, 0바이트), `--agent --dry-run`(종료 0), `OVERLAPPING_PARTITION`, `INSUFFICIENT_SPACE`/`FAT_TYPE_BOUNDARY`, `DIRTY_FILESYSTEM`, `APFS_RESIZE_UNSUPPORTED`, `READONLY_CONTAINER`(종료 20, 0바이트).
+- `src/tui/tests.rs`(`partition_editor_resizes_ext4_partition_with_confirmation`): Ext4 `F2`를 담은 GPT `.img`를 열어 `p` -> `s`로 64 MiB -> 32 MiB 축소 예약(`↔ RESIZE`), 정확한 파일 이름 입력 확인 후 기록, `.nfpart` 백업·GPT 길이 32 MiB·슈퍼블록 32 MiB·생존 파일 SHA-256 100% 일치 확인.
+
+하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작, Windows/macOS 네이티브 `chkdsk`/`fsck_hfs` 검증.

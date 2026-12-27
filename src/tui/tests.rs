@@ -1207,3 +1207,159 @@ fn partition_editor_stages_undos_discards_and_writes_with_confirmation() {
     a.reply(reply);
     assert_eq!(a.disk.as_ref().unwrap().as_ref().unwrap().regions.len(), 1);
 }
+
+#[test]
+fn partition_editor_resizes_ext4_partition_with_confirmation() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("tui_resize.img");
+    let packed = std::fs::File::open(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/images/F2/before.img.zst"),
+    )
+    .unwrap();
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(packed).unwrap();
+    let mut f2_raw = Vec::new();
+    decoder.read_to_end(&mut f2_raw).unwrap();
+    let orig_part_len = f2_raw.len() as u64; // 64 MiB
+    let disk_size = 72 * MIB;
+
+    // Build a minimal valid GPT disk placing Ext4 F2 at offset 1 MiB.
+    {
+        let mut f = std::fs::File::create(&img).unwrap();
+        f.set_len(disk_size).unwrap();
+        f.seek(SeekFrom::Start(MIB)).unwrap();
+        f.write_all(&f2_raw).unwrap();
+        let last_lba = disk_size / 512 - 1;
+        let mut mbr = [0u8; 512];
+        mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
+        mbr[446 + 4] = 0xee;
+        mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+        mbr[446 + 12..446 + 16].copy_from_slice(&(last_lba as u32).to_le_bytes());
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&mbr).unwrap();
+        let mut entries = vec![0u8; 128 * 128];
+        let e = &mut entries[..128];
+        e[0..16]
+            .copy_from_slice(b"\xaf\x3d\xc6\x0f\x83\x84\x72\x47\x8e\x79\x3d\x69\xd8\x47\x7d\xe4");
+        e[16] = 1;
+        let start_lba = MIB / 512;
+        let end_lba = start_lba + orig_part_len / 512 - 1;
+        e[32..40].copy_from_slice(&start_lba.to_le_bytes());
+        e[40..48].copy_from_slice(&end_lba.to_le_bytes());
+        let crc = |b: &[u8]| {
+            let mut c = flate2::Crc::new();
+            c.update(b);
+            c.sum()
+        };
+        let ecrc = crc(&entries);
+        for (hdr_lba, alt_lba, tbl_lba) in [(1u64, last_lba, 2u64), (last_lba, 1u64, last_lba - 32)]
+        {
+            let mut h = [0u8; 512];
+            h[0..8].copy_from_slice(b"EFI PART");
+            h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+            h[12..16].copy_from_slice(&92u32.to_le_bytes());
+            h[24..32].copy_from_slice(&hdr_lba.to_le_bytes());
+            h[32..40].copy_from_slice(&alt_lba.to_le_bytes());
+            h[40..48].copy_from_slice(&34u64.to_le_bytes());
+            h[48..56].copy_from_slice(&(last_lba - 33).to_le_bytes());
+            h[56..72].copy_from_slice(&[9u8; 16]);
+            h[72..80].copy_from_slice(&tbl_lba.to_le_bytes());
+            h[80..84].copy_from_slice(&128u32.to_le_bytes());
+            h[84..88].copy_from_slice(&128u32.to_le_bytes());
+            h[88..92].copy_from_slice(&ecrc.to_le_bytes());
+            let hc = crc(&h[..92]);
+            h[16..20].copy_from_slice(&hc.to_le_bytes());
+            f.seek(SeekFrom::Start(hdr_lba * 512)).unwrap();
+            f.write_all(&h).unwrap();
+            f.seek(SeekFrom::Start(tbl_lba * 512)).unwrap();
+            f.write_all(&entries).unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+
+    let expected_json: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/images/F2/expected.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut a = app(Lang::EN);
+    a.reply(Reply::Opened(
+        img.clone(),
+        Ok(Disk {
+            path: img.clone(),
+            size: disk_size,
+            regions: Vec::new(),
+            refused: Vec::new(),
+            notes: Vec::new(),
+            deep: false,
+        }),
+    ));
+    a.side = Side::Right;
+
+    // Open Partition Editor with `p`, select partition 1 (row 1 after initial alignment gap), press `s`.
+    press(&mut a, KeyCode::Char('p'));
+    assert!(a.part_editor.is_some());
+    press(&mut a, KeyCode::Home);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char('s'));
+    // Clear prefilled size and type `32MiB`.
+    for _ in 0..20 {
+        press(&mut a, KeyCode::Backspace);
+    }
+    for ch in "32MiB".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let editor = a.part_editor.as_ref().unwrap();
+    assert_eq!(editor.plan.pending(), 1);
+    assert_eq!(editor.plan.pending_resizes.len(), 1);
+    assert_eq!(editor.plan.pending_resizes[0].plan.direction, "shrink");
+    assert_eq!(editor.plan.pending_resizes[0].target_len, 32 * MIB);
+
+    // Confirm write with exact filename.
+    let shown_stage = show(&mut a, 100, 30);
+    assert!(shown_stage.contains("RESIZE"), "{shown_stage}");
+    press(&mut a, KeyCode::Char('w'));
+    for ch in "tui_resize.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let shown_done = show(&mut a, 100, 30);
+    assert!(shown_done.contains(".nfpart"), "{shown_done}");
+
+    // Verify GPT partition 1 shrunk to 32 MiB and every live file matches F2 expected SHA-256.
+    let plan_after = crate::part::PartPlan::load(&img).unwrap();
+    assert_eq!(plan_after.before.entries()[0].len_bytes(512), 32 * MIB);
+    let meta = std::fs::metadata(&img).unwrap();
+    let mut reader = crate::safety::reader::BlockReader::open_raw(&img, &meta).unwrap();
+    reader.narrow(MIB, 32 * MIB).unwrap();
+    let sb = crate::fs_ext::superblock::Superblock::read(&mut reader).unwrap();
+    assert_eq!(sb.block_count * u64::from(sb.block_size), 32 * MIB);
+    let live_entries = crate::fs_ext::live::walk(&mut reader, &sb).unwrap();
+    let live_map: std::collections::BTreeMap<_, _> = live_entries
+        .into_iter()
+        .filter(|e| e.kind == "file")
+        .map(|e| (e.path, (e.sha256, e.size)))
+        .collect();
+    let rows = expected_json["files"]
+        .as_array()
+        .or_else(|| expected_json.as_array())
+        .unwrap();
+    for row in rows {
+        if row.get("kind").and_then(|v| v.as_str()) == Some("dir") {
+            continue;
+        }
+        if let (Some(p), Some(h)) = (
+            row.get("path").and_then(|v| v.as_str()),
+            row.get("sha256").and_then(|v| v.as_str()),
+        ) {
+            let (got_h, _) = live_map.get(p).unwrap_or_else(|| panic!("missing {p}"));
+            assert_eq!(got_h.as_deref(), Some(h), "hash mismatch for {p}");
+        }
+    }
+}

@@ -21,7 +21,6 @@ pub(crate) mod mbr;
 pub(crate) mod recover;
 
 use crate::agent::Output;
-use crate::disk;
 use crate::error::{Error, Result};
 use crate::safety::access::Access;
 use crate::safety::guard::Source;
@@ -298,8 +297,21 @@ pub(crate) enum DiffKind {
     Delete,
     Edit,
     Grow,
+    Resize,
     Repair,
     Recover,
+}
+
+/// Staged offline filesystem + partition boundary resize operation.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PendingResize {
+    pub partition: u32,
+    pub offset: u64,
+    pub current_len: u64,
+    pub target_len: u64,
+    pub old_end_lba: u64,
+    pub new_end_lba: u64,
+    pub plan: crate::part_resize::ResizePlan,
 }
 
 /// One staged operation recorded in [`PartPlan`].
@@ -348,6 +360,7 @@ type UndoFrame = (
     Vec<(u64, u64)>,
     Vec<String>,
     Vec<PartEntry>,
+    Vec<PendingResize>,
 );
 
 /// In-memory staged partition table plan shared by CLI `--dry-run` and the TUI editor.
@@ -366,6 +379,8 @@ pub(crate) struct PartPlan {
     pub deleted_entries: Vec<PartEntry>,
     /// Per-partition badge for rows in `after.entries()`.
     pub entry_badges: Vec<(u32, DiffKind)>,
+    /// Staged offline filesystem + partition resizes.
+    pub pending_resizes: Vec<PendingResize>,
     undo_stack: Vec<UndoFrame>,
 }
 
@@ -412,6 +427,7 @@ impl PartPlan {
             touched_ranges: Vec::new(),
             deleted_entries: Vec::new(),
             entry_badges: Vec::new(),
+            pending_resizes: Vec::new(),
             undo_stack: Vec::new(),
         })
     }
@@ -424,6 +440,7 @@ impl PartPlan {
             self.touched_ranges.clone(),
             self.warnings.clone(),
             self.deleted_entries.clone(),
+            self.pending_resizes.clone(),
         ));
     }
 
@@ -458,13 +475,16 @@ impl PartPlan {
     }
 
     pub(crate) fn undo(&mut self) -> bool {
-        if let Some((after, ops, whole, touched, warnings, deleted)) = self.undo_stack.pop() {
+        if let Some((after, ops, whole, touched, warnings, deleted, resizes)) =
+            self.undo_stack.pop()
+        {
             self.after = after;
             self.ops = ops;
             self.require_whole_disk_unmounted = whole;
             self.touched_ranges = touched;
             self.warnings = warnings;
             self.deleted_entries = deleted;
+            self.pending_resizes = resizes;
             self.recompute_badges();
             true
         } else {
@@ -479,6 +499,7 @@ impl PartPlan {
         self.touched_ranges.clear();
         self.deleted_entries.clear();
         self.entry_badges.clear();
+        self.pending_resizes.clear();
         self.undo_stack.clear();
     }
 
@@ -804,6 +825,179 @@ impl PartPlan {
         Ok(())
     }
 
+    /// Inspect partition `number`'s filesystem bounds read-only (`min_bytes`, `max_bytes`, etc.).
+    pub(crate) fn probe_resize(
+        &self,
+        number: u32,
+    ) -> Result<(crate::part_resize::ResizePlan, u64)> {
+        let sec = u64::from(self.after.sector_size());
+        let entry = self
+            .after
+            .entries()
+            .iter()
+            .find(|e| e.number == number)
+            .ok_or_else(|| Error::Usage(format!("partition {number} does not exist")))?;
+        let max_end_lba = self.after.max_contiguous_end_lba(number)?;
+        let max_part_bytes = (max_end_lba - entry.start_lba + 1) * sec;
+        let offset = entry.start_byte(self.after.sector_size());
+        let current_len = entry.len_bytes(self.after.sector_size());
+        let probe =
+            crate::part_resize::plan_resize(&self.source_path, offset, current_len, current_len)?;
+        Ok((probe, max_part_bytes))
+    }
+
+    /// Stage an offline filesystem + partition boundary resize (`BYTES|KiB|MiB|GiB|TiB|min|max`).
+    pub(crate) fn stage_resize(&mut self, number: u32, size_spec: &str) -> Result<PendingResize> {
+        let _ = self
+            .after
+            .scheme()
+            .ok_or_else(|| Error::Usage("disk has no partition table".into()))?;
+        if self.pending_resizes.iter().any(|r| r.partition == number) {
+            return Err(Error::Invalid(format!(
+                "partition {number} already has a staged resize; undo it before staging another"
+            )));
+        }
+        let sec = u64::from(self.after.sector_size());
+        let entry = self
+            .after
+            .entries()
+            .iter()
+            .find(|e| e.number == number)
+            .cloned()
+            .ok_or_else(|| Error::Usage(format!("partition {number} does not exist")))?;
+        // Ensure on-disk partition geometry matches `self.before` so filesystem bytes align.
+        let before_entry = self
+            .before
+            .entries()
+            .iter()
+            .find(|e| e.number == number)
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "partition {number} does not exist on disk yet; write staged table changes before resizing"
+                ))
+            })?;
+        if before_entry.start_lba != entry.start_lba || before_entry.end_lba != entry.end_lba {
+            return Err(Error::Invalid(format!(
+                "partition {number} boundary has already been modified in staging; undo or write it before resizing the filesystem"
+            )));
+        }
+
+        let offset = entry.start_byte(self.after.sector_size());
+        let current_len = entry.len_bytes(self.after.sector_size());
+        let max_end_lba = self.after.max_contiguous_end_lba(number)?;
+        let max_part_bytes = (max_end_lba - entry.start_lba + 1) * sec;
+        let trimmed = size_spec.trim();
+        let mut extra_warnings = Vec::new();
+
+        let target_len = if trimmed.eq_ignore_ascii_case("min") {
+            let probe = crate::part_resize::plan_resize(
+                &self.source_path,
+                offset,
+                current_len,
+                current_len,
+            )?;
+            let aligned = probe.min_bytes.next_multiple_of(sec);
+            if aligned == 0 {
+                return Err(Error::Output(
+                    "INSUFFICIENT_SPACE: minimum filesystem size could not be determined".into(),
+                ));
+            }
+            if aligned > current_len {
+                current_len
+            } else {
+                aligned
+            }
+        } else if trimmed.eq_ignore_ascii_case("max") {
+            let probe = crate::part_resize::plan_resize(
+                &self.source_path,
+                offset,
+                current_len,
+                current_len,
+            )?;
+            let cap = match probe.max_bytes {
+                Some(fs_max) if fs_max < max_part_bytes => {
+                    extra_warnings.push(format!(
+                        "Filesystem limit ({fs_max} B) caps grow below contiguous free space ({max_part_bytes} B)."
+                    ));
+                    fs_max
+                }
+                _ => max_part_bytes,
+            };
+            let aligned = (cap / sec) * sec;
+            aligned.max(current_len)
+        } else {
+            let requested = parse_bytes(trimmed).map_err(Error::Usage)?;
+            requested.next_multiple_of(sec)
+        };
+
+        if target_len > max_part_bytes {
+            return Err(Error::Output(format!(
+                "OVERLAPPING_PARTITION: target size {target_len} B for partition {number} exceeds contiguous space up to next partition or usable disk end (max end LBA {max_end_lba}, max size {max_part_bytes} B)"
+            )));
+        }
+
+        let mut fs_plan =
+            crate::part_resize::plan_resize(&self.source_path, offset, current_len, target_len)?;
+        if fs_plan.target_bytes > target_len {
+            let bumped = fs_plan.target_bytes.next_multiple_of(sec);
+            if bumped > max_part_bytes {
+                return Err(Error::Output(format!(
+                    "OVERLAPPING_PARTITION: filesystem requires {bumped} B which exceeds contiguous space ({max_part_bytes} B)"
+                )));
+            }
+        }
+        let new_sectors = (target_len / sec).max(1);
+        let new_end_lba = entry
+            .start_lba
+            .checked_add(new_sectors - 1)
+            .ok_or_else(|| Error::Invalid("resized partition end LBA overflow".into()))?;
+        if new_end_lba > max_end_lba {
+            return Err(Error::Output(format!(
+                "OVERLAPPING_PARTITION: target end LBA {new_end_lba} exceeds max contiguous end LBA {max_end_lba}"
+            )));
+        }
+
+        fs_plan.warnings.extend(extra_warnings);
+
+        let pending = PendingResize {
+            partition: number,
+            offset,
+            current_len,
+            target_len,
+            old_end_lba: entry.end_lba,
+            new_end_lba,
+            plan: fs_plan.clone(),
+        };
+
+        self.push_undo();
+        if let Some(entries) = self.after.entries_mut()
+            && let Some(slot) = entries.iter_mut().find(|e| e.number == number)
+        {
+            slot.end_lba = new_end_lba;
+        }
+        self.touched_ranges.push((offset, current_len));
+        for w in &fs_plan.warnings {
+            if !self.warnings.contains(w) {
+                self.warnings.push(w.clone());
+            }
+        }
+        let summary = format!(
+            "Resize partition {number} ({}, {}): {current_len} B -> {target_len} B (relocated {} units, {} inodes)",
+            fs_plan.filesystem,
+            fs_plan.direction,
+            fs_plan.relocated_units,
+            fs_plan.relocated_inodes
+        );
+        self.ops.push(PlanOp {
+            kind: DiffKind::Resize,
+            partition: Some(number),
+            summary,
+        });
+        self.pending_resizes.push(pending.clone());
+        self.recompute_badges();
+        Ok(pending)
+    }
+
     pub(crate) fn stage_repair(&mut self) -> Result<Vec<String>> {
         let PartTable::Gpt(g) = &self.after else {
             return Err(Error::Invalid(
@@ -996,7 +1190,22 @@ impl PartPlan {
         Ok((src, is_block))
     }
 
-    /// Save automatic backup (unless `no_backup`), write sectors strictly to disk, and `sync_all()`.
+    fn has_table_change(&self) -> bool {
+        self.ops.iter().any(|op| op.kind != DiffKind::Resize)
+            || self
+                .pending_resizes
+                .iter()
+                .any(|r| r.new_end_lba != r.old_end_lba)
+    }
+
+    fn has_effective_resize(&self) -> bool {
+        self.pending_resizes
+            .iter()
+            .any(|r| r.plan.direction != "noop")
+    }
+
+    /// Save automatic backup (unless `no_backup`), execute strict shrink -> table -> grow order,
+    /// and `sync_all()`.
     ///
     /// Never notifies the OS kernel (no `BLKPG`, `BLKRRPART`, or `IOCTL_DISK_UPDATE_PROPERTIES`).
     pub(crate) fn apply(
@@ -1004,19 +1213,251 @@ impl PartPlan {
         backup_override: Option<&Path>,
         no_backup: bool,
     ) -> Result<ApplyResult> {
-        let writes = self.planned_writes()?;
+        let table_changed = self.has_table_change();
+        if !table_changed && !self.has_effective_resize() {
+            return Ok(ApplyResult {
+                backup_path: None,
+                bytes_written: 0,
+                sectors_written: 0,
+                kernel_notified: false,
+                notice: DISK_ONLY_NOTICE_EN.into(),
+            });
+        }
+        let writes = if table_changed {
+            self.planned_writes()?
+        } else {
+            Vec::new()
+        };
         let (src, is_block) = self.check_write_safety()?;
-        apply_writes(
+        validate_sector_writes(&writes, self.disk_size)?;
+
+        // Save automatic pre-write .nfpart backup BEFORE modifying any sector or filesystem byte.
+        let backup_path_used = save_prewrite_backup(
             &src,
             is_block,
             self.disk_size,
             self.sector_size,
             &self.before.extra_backup_ranges(),
-            &writes,
             backup_override,
             no_backup,
-        )
+        )?;
+
+        // Re-check mount/identity state immediately before opening read-write.
+        src.recheck()?;
+
+        // Strict ordering:
+        // 1. Shrink filesystems FIRST (relocate tail blocks/clusters/inodes + sync_all()).
+        for r in self
+            .pending_resizes
+            .iter()
+            .filter(|r| r.plan.direction == "shrink")
+        {
+            crate::part_resize::apply_resize(&src.path, r.offset, r.current_len, r.target_len)?;
+        }
+
+        // 2. Write GPT/MBR partition table sectors + sync_all().
+        let bytes_written = write_sector_list(&src.path, is_block, &writes)?;
+
+        // 3. Grow filesystems AFTER partition table end LBA is expanded and synced.
+        for r in self
+            .pending_resizes
+            .iter()
+            .filter(|r| r.plan.direction == "grow")
+        {
+            crate::part_resize::apply_resize(&src.path, r.offset, r.current_len, r.target_len)?;
+        }
+
+        Ok(ApplyResult {
+            backup_path: backup_path_used.map(|p| p.to_string_lossy().into_owned()),
+            bytes_written,
+            sectors_written: writes.len(),
+            kernel_notified: false,
+            notice: DISK_ONLY_NOTICE_EN.into(),
+        })
     }
+
+    /// Copy `--source` strictly `O_RDONLY` to a new sibling temp file, execute strict
+    /// shrink -> table -> grow order on the copy, `sync_all()`, and `persist_noclobber`.
+    pub(crate) fn apply_out_image(
+        &self,
+        out_path: &Path,
+        backup_override: Option<&Path>,
+    ) -> Result<ApplyResult> {
+        use std::io::Read;
+        let table_changed = self.has_table_change();
+        let writes = if table_changed {
+            self.planned_writes()?
+        } else {
+            Vec::new()
+        };
+        validate_sector_writes(&writes, self.disk_size)?;
+        let src = Source::resolve(&self.source_path)?;
+        let abs_out = std::path::absolute(out_path)?;
+        src.assert_not_on_source(&abs_out)?;
+        let parent = abs_out
+            .parent()
+            .ok_or_else(|| Error::Output("missing parent directory for --out-image".into()))?;
+        if !parent.is_dir() {
+            return Err(Error::Output(
+                "parent directory for --out-image must already exist".into(),
+            ));
+        }
+        src.guard_staging_parent(parent)?;
+        if abs_out.try_exists()? {
+            return Err(Error::Output(format!(
+                "--out-image target already exists and will not be overwritten: {}",
+                abs_out.display()
+            )));
+        }
+        let avail = crate::export::available_bytes(parent)?;
+        if avail < self.disk_size {
+            return Err(Error::Output(format!(
+                "insufficient space for --out-image: need {} bytes, only {avail} available",
+                self.disk_size
+            )));
+        }
+
+        let backup_path_used = if backup_override.is_some() {
+            save_prewrite_backup(
+                &src,
+                false,
+                self.disk_size,
+                self.sector_size,
+                &self.before.extra_backup_ranges(),
+                backup_override,
+                false,
+            )?
+        } else {
+            None
+        };
+
+        // Open source strictly read-only and copy to a temp sibling in target directory.
+        let mut reader = File::open(&src.path)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        let mut buf = vec![0u8; MIB as usize];
+        let mut copied = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            temp.write_all(&buf[..n])?;
+            copied = copied.saturating_add(n as u64);
+        }
+        if copied != self.disk_size {
+            return Err(Error::Invalid(format!(
+                "source length changed while copying ({copied} != {})",
+                self.disk_size
+            )));
+        }
+        temp.as_file_mut().sync_all()?;
+        let temp_path = temp.path().to_path_buf();
+
+        // Execute strict shrink -> table -> grow order on the temporary copy only.
+        for r in self
+            .pending_resizes
+            .iter()
+            .filter(|r| r.plan.direction == "shrink")
+        {
+            crate::part_resize::apply_resize(&temp_path, r.offset, r.current_len, r.target_len)?;
+        }
+        let bytes_written = write_sector_list(&temp_path, false, &writes)?;
+        for r in self
+            .pending_resizes
+            .iter()
+            .filter(|r| r.plan.direction == "grow")
+        {
+            crate::part_resize::apply_resize(&temp_path, r.offset, r.current_len, r.target_len)?;
+        }
+        temp.as_file_mut().sync_all()?;
+        temp.persist_noclobber(&abs_out).map_err(|e| {
+            if e.error.kind() == io::ErrorKind::AlreadyExists {
+                Error::Output(format!(
+                    "--out-image target already exists and will not be overwritten: {}",
+                    abs_out.display()
+                ))
+            } else {
+                Error::Io(e.error)
+            }
+        })?;
+
+        Ok(ApplyResult {
+            backup_path: backup_path_used.map(|p| p.to_string_lossy().into_owned()),
+            bytes_written,
+            sectors_written: writes.len(),
+            kernel_notified: false,
+            notice: DISK_ONLY_NOTICE_EN.into(),
+        })
+    }
+}
+
+fn validate_sector_writes(writes: &[SectorWrite], disk_size: u64) -> Result<()> {
+    for w in writes {
+        let end = w
+            .offset
+            .checked_add(w.bytes.len() as u64)
+            .ok_or_else(|| Error::Invalid("partition table write offset overflow".into()))?;
+        if end > disk_size {
+            return Err(Error::Invalid(format!(
+                "partition table write '{}' [{}, {end}) exceeds disk size {disk_size}",
+                w.label, w.offset
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn save_prewrite_backup(
+    src: &Source,
+    is_block: bool,
+    disk_size: u64,
+    sector_size: u32,
+    extra_backup_ranges: &[(u64, u64)],
+    backup_override: Option<&Path>,
+    no_backup: bool,
+) -> Result<Option<PathBuf>> {
+    if no_backup {
+        return Ok(None);
+    }
+    let path = match backup_override {
+        Some(p) => p.to_path_buf(),
+        None => backup::default_path(&src.path, is_block),
+    };
+    if !is_block
+        && let Ok(canon_target) = fs::canonicalize(&src.path)
+        && let Ok(abs_backup) = std::path::absolute(&path)
+        && abs_backup == canon_target
+    {
+        return Err(Error::Output(
+            "backup file path cannot be the same as the target disk/image".into(),
+        ));
+    }
+    let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
+    let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
+    backup::save(
+        &read_at,
+        &src.path,
+        disk_size,
+        sector_size,
+        extra_backup_ranges,
+        &path,
+    )?;
+    Ok(Some(path))
+}
+
+fn write_sector_list(target_path: &Path, is_block: bool, writes: &[SectorWrite]) -> Result<u64> {
+    if writes.is_empty() {
+        return Ok(0);
+    }
+    let mut file = open_rw_existing(target_path, is_block)?;
+    let mut bytes_written = 0u64;
+    for w in writes {
+        file.seek(SeekFrom::Start(w.offset))?;
+        file.write_all(&w.bytes)?;
+        bytes_written = bytes_written.saturating_add(w.bytes.len() as u64);
+    }
+    file.sync_all()?;
+    Ok(bytes_written)
 }
 
 /// Apply validated [`SectorWrite`]s strictly to the disk/image sectors only (plus `sync_all()`).
@@ -1040,60 +1481,20 @@ pub(crate) fn apply_writes(
             notice: DISK_ONLY_NOTICE_EN.into(),
         });
     }
-    for w in writes {
-        let end = w
-            .offset
-            .checked_add(w.bytes.len() as u64)
-            .ok_or_else(|| Error::Invalid("partition table write offset overflow".into()))?;
-        if end > disk_size {
-            return Err(Error::Invalid(format!(
-                "partition table write '{}' [{}, {end}) exceeds disk size {disk_size}",
-                w.label, w.offset
-            )));
-        }
-    }
-
-    let backup_path_used = if no_backup {
-        None
-    } else {
-        let path = match backup_override {
-            Some(p) => p.to_path_buf(),
-            None => backup::default_path(&src.path, is_block),
-        };
-        if !is_block {
-            // Ensure backup file does not alias the target image itself.
-            if let Ok(canon_target) = fs::canonicalize(&src.path)
-                && let Ok(abs_backup) = std::path::absolute(&path)
-                && abs_backup == canon_target
-            {
-                return Err(Error::Output(
-                    "backup file path cannot be the same as the target disk/image".into(),
-                ));
-            }
-        }
-        let reader = BlockReader::open_raw(&src.path, &src.metadata)?;
-        let read_at = |offset: u64, buf: &mut [u8]| reader.read_shared(offset, buf);
-        backup::save(
-            &read_at,
-            &src.path,
-            disk_size,
-            sector_size,
-            extra_backup_ranges,
-            &path,
-        )?;
-        Some(path)
-    };
+    validate_sector_writes(writes, disk_size)?;
+    let backup_path_used = save_prewrite_backup(
+        src,
+        is_block,
+        disk_size,
+        sector_size,
+        extra_backup_ranges,
+        backup_override,
+        no_backup,
+    )?;
 
     // Re-check mount/identity state immediately before opening read-write.
     src.recheck()?;
-    let mut file = open_rw_existing(&src.path, is_block)?;
-    let mut bytes_written = 0u64;
-    for w in writes {
-        file.seek(SeekFrom::Start(w.offset))?;
-        file.write_all(&w.bytes)?;
-        bytes_written = bytes_written.saturating_add(w.bytes.len() as u64);
-    }
-    file.sync_all()?;
+    let bytes_written = write_sector_list(&src.path, is_block, writes)?;
 
     Ok(ApplyResult {
         backup_path: backup_path_used.map(|p| p.to_string_lossy().into_owned()),
@@ -1140,14 +1541,14 @@ pub(crate) fn refuse_readonly_container(path: &Path) -> Result<()> {
         return Ok(());
     }
     match crate::disk::container::detect(path, &file, raw_len) {
-        Ok(Some(c)) => Err(Error::Invalid(format!(
+        Ok(Some(c)) => Err(Error::Output(format!(
             "READONLY_CONTAINER: {} is a virtual disk container ({}), which necrofs opens read-only. Convert it to a raw .img file with `necrofs image create` before editing partitions.",
             path.display(),
             c.format()
         ))),
         Ok(None) => Ok(()),
         Err(e) if crate::disk::container::has_container_extension(path) => {
-            Err(Error::Invalid(format!(
+            Err(Error::Output(format!(
                 "READONLY_CONTAINER: {} appears to be a virtual disk container that cannot be edited directly ({e}).",
                 path.display()
             )))
@@ -1326,6 +1727,8 @@ pub(crate) enum PartCmd {
     Edit(EditArgs),
     /// Extend a partition into contiguous trailing unallocated space (never shrinks; dry-run by default).
     Grow(GrowArgs),
+    /// Resize both the filesystem inside a partition and its GPT/MBR boundary offline (dry-run by default).
+    Resize(ResizeArgs),
     /// Repair a damaged Primary or Backup GPT, stale backup LBA, or missing Protective MBR (dry-run by default).
     Repair(CommonWriteArgs),
     /// Scan unallocated regions for filesystems (Ext, FAT/exFAT, NTFS, HFS+/HFSX, APFS) and propose/write entries.
@@ -1441,6 +1844,21 @@ pub(crate) struct GrowArgs {
     /// Extend to fill all contiguous trailing unallocated space.
     #[arg(long)]
     pub max: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct ResizeArgs {
+    #[command(flatten)]
+    pub write: CommonWriteArgs,
+    /// Partition number (1-based) to resize offline together with its filesystem.
+    #[arg(long)]
+    pub partition: u32,
+    /// Target partition size as BYTES, KiB/MiB/GiB/TiB (e.g. 16MiB), `min`, or `max`.
+    #[arg(long)]
+    pub size: String,
+    /// Copy --source strictly read-only to a brand-new image file and resize the copy instead.
+    #[arg(long, value_name = "NEW_FILE")]
+    pub out_image: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1574,21 +1992,7 @@ fn detect_entry_fs(reader: &BlockReader, start: u64, len: u64) -> Option<String>
     let head_len = len.min(8192) as usize;
     let mut head = vec![0u8; head_len];
     reader.read_shared(start, &mut head).ok()?;
-    if head.len() >= 2048
-        && let Some(ext) = disk::probe::ext_super(&head[1024..2048])
-    {
-        return Some(ext.kind.name().into());
-    }
-    if let Some((fat, _)) = crate::fs_fat::probe_head(&head) {
-        return Some(fat.name().into());
-    }
-    if let Some((mac, _)) = crate::fs_mac::probe_head(&head) {
-        return Some(mac.name().into());
-    }
-    if head.len() >= 512 && crate::fs_ntfs::probe(&head[..512]).is_some() {
-        return Some("ntfs".into());
-    }
-    None
+    crate::part_resize::detect_fs_head(&head)
 }
 
 fn print_table(out: &mut impl Write, title: &str, table: &PartTable) -> io::Result<()> {
@@ -1723,6 +2127,7 @@ pub(crate) fn run(args: PartArgs, output: Output) -> Result<()> {
             plan.stage_grow(a.partition, a.size, a.max)?;
             finish_plan(&plan, &a.write, do_write, output, None)
         }
+        PartCmd::Resize(a) => cmd_resize(a, output),
         PartCmd::Repair(w) => {
             let do_write = resolve_write_mode(
                 &w.source,
@@ -1763,6 +2168,71 @@ pub(crate) fn run(args: PartArgs, output: Output) -> Result<()> {
         PartCmd::Backup(a) => cmd_backup(a, output),
         PartCmd::RestoreBackup(a) => cmd_restore_backup(a, output),
     }
+}
+
+fn cmd_resize(a: ResizeArgs, output: Output) -> Result<()> {
+    if output.agent && (a.write.allow_write || a.write.i_understand_this_erases.is_some()) {
+        return Err(Error::AgentOverride);
+    }
+    if a.out_image.is_some() && (a.write.allow_write || a.write.i_understand_this_erases.is_some())
+    {
+        return Err(Error::Usage(
+            "cannot combine --out-image with in-place write flags (--allow-write / --i-understand-this-erases)".into(),
+        ));
+    }
+    let do_in_place = if a.out_image.is_some() {
+        false
+    } else {
+        resolve_write_mode(
+            &a.write.source,
+            a.write.dry_run,
+            a.write.allow_write,
+            a.write.i_understand_this_erases.as_deref(),
+            output.agent,
+        )?
+    };
+    let mut plan = PartPlan::load(&a.write.source)?;
+    let pending = plan.stage_resize(a.partition, &a.size)?;
+    let extra = serde_json::json!({ "resize_plan": pending.plan });
+
+    if let Some(ref out_path) = a.out_image
+        && !a.write.dry_run
+    {
+        let res = plan.apply_out_image(out_path, a.write.backup.as_deref())?;
+        let report = serde_json::json!({
+            "mode": "out_image",
+            "written": true,
+            "source_modified": false,
+            "out_image": out_path.to_string_lossy(),
+            "bytes_written": res.bytes_written,
+            "sectors_written": res.sectors_written,
+            "backup_path": res.backup_path,
+            "source": plan.source_path.to_string_lossy(),
+            "operations": plan.ops,
+            "resize_plan": pending.plan,
+            "before": serialize_table(&plan.before, None),
+            "after": serialize_table(&plan.after, None),
+            "kernel_notified": false,
+            "notice": res.notice,
+            "warnings": plan.warnings,
+        });
+        if a.write.json || output.agent {
+            return output.report(&report);
+        }
+        let mut out = io::stdout().lock();
+        for op in &plan.ops {
+            writeln!(out, "Applied (copy): {}", op.summary)?;
+        }
+        writeln!(out, "Resized copy written to: {}", out_path.display())?;
+        writeln!(out, "Source image remained strictly read-only.")?;
+        for warn in &plan.warnings {
+            writeln!(out, "Warning: {warn}")?;
+        }
+        writeln!(out, "{}", res.notice)?;
+        return Ok(());
+    }
+
+    finish_plan(&plan, &a.write, do_in_place, output, Some(extra))
 }
 
 fn cmd_list(args: ListArgs, output: Output) -> Result<()> {

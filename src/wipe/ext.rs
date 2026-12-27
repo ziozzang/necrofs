@@ -191,7 +191,7 @@ fn dirblock_csum(fs: &Superblock, dir_ino: u32, dir_gen: u32, block: &[u8]) -> O
         .unwrap_or_else(|| kernel_crc32c(u32::MAX, &fs.uuid));
     let mut sum = kernel_crc32c(seed, &dir_ino.to_le_bytes());
     sum = kernel_crc32c(sum, &dir_gen.to_le_bytes());
-    sum = kernel_crc32c(sum, &block[..block.len() - 4]);
+    sum = kernel_crc32c(sum, &block[..tail]);
     Some(sum)
 }
 

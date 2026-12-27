@@ -14,6 +14,7 @@ mod image;
 mod linux_app;
 mod match_path;
 mod part;
+mod part_resize;
 mod progress;
 mod recover;
 mod safety;

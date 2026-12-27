@@ -80,15 +80,17 @@ necrofs plan --source copy.img --only report.pdf --target /recovery/selected
 
 맞는 파일이 없으면 `TARGETED_NO_MATCH` 경고를 낸다. 이름 없는 빈 공간 데이터는 `--full` 전체 검사가 필요하다.
 
-## 파티션 테이블 편집 (읽기 전용 계획 및 디스크 전용 쓰기)
+## 파티션 테이블 편집 및 오프라인 크기 변경 (읽기 전용 계획·디스크 전용 쓰기)
 
-raw 디스크나 raw `.img` 파일의 GPT/MBR 파티션 테이블을 조회·계획·복구·백업하려면 `part` 하위 명령을 쓴다:
+raw 디스크나 raw `.img` 파일의 GPT/MBR 파티션 테이블과 지원 파일시스템(FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS는 정직하게 거부)을 조회·계획·크기 변경·복구·백업하려면 `part` 하위 명령을 쓴다:
 
 ```sh
 necrofs part list --source copy.img --json
 necrofs part init --source copy.img --scheme gpt --dry-run
+necrofs part resize --source copy.img --partition 1 --size 32MiB --dry-run
+necrofs part resize --source copy.img --partition 1 --size min --out-image resized.img
 necrofs part recover --source copy.img --dry-run
 necrofs part backup --source copy.img --out table.nfpart
 ```
 
-에이전트는 `part list`, `part backup`, `--dry-run` 미리 보기를 실행할 수 있으나 쓰기 플래그(`--allow-write`, `--i-understand-this-erases`)는 무조건 `HUMAN_REQUIRED`(종료 22)로 거부된다. 사람이 직접 기록해도 OS 커널에는 통지하지 않고 디스크 섹터에만 쓴다(`kernel_notified: false`).
+에이전트는 `part list`, `part backup`, `--dry-run` 미리 보기, 원본을 `O_RDONLY`로 유지하는 `part resize --out-image`를 실행할 수 있으나 원본 쓰기 플래그(`--allow-write`, `--i-understand-this-erases`)는 무조건 `HUMAN_REQUIRED`(종료 22)로 거부된다. 사람이 직접 기록해도 OS 커널에는 통지하지 않고 디스크 섹터에만 쓴다(`kernel_notified: false`).

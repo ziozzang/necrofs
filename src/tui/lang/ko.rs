@@ -1012,6 +1012,25 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Write complete", "쓰기 완료"),
     ("Write failed", "쓰기 실패"),
+    ("↔ RESIZE", "↔ 크기변경"),
+    (
+        "Select an active partition row to resize.",
+        "크기를 바꿀 활성 파티션 행을 선택하세요.",
+    ),
+    ("Cannot resize partition", "파티션 크기를 바꿀 수 없습니다"),
+    ("Filesystem", "파일시스템"),
+    (
+        "Shrinking relocates tail data first; growing expands the table first.",
+        "축소는 뒤쪽 데이터를 먼저 옮기고, 확장은 파티션 표를 먼저 늘립니다.",
+    ),
+    (
+        "Target size (MiB/GiB/bytes/min/max)",
+        "목표 크기 (MiB/GiB/바이트/min/max)",
+    ),
+    ("Stage resize", "크기 변경 예약"),
+    ("Resize partition", "파티션 크기 변경"),
+    ("Staged resize for partition", "파티션 크기 변경 예약됨"),
+    ("Resize", "크기변경"),
 ];
 
 const HELP: &str = "\
