@@ -141,3 +141,4 @@ ZFS_ENCRYPTED	One or more ZFS datasets, snapshots, or block pointers use native 
 ZFS_MISSING_VDEV	The ZFS pool uses RAID-Z or multiple top-level vdevs absent from this single-disk image; only single-vdev or single-member mirror pools can be read here.
 ZFS_BLK_CHECKSUM_BAD	A ZFS block pointer failed Fletcher-4 or SHA-256 checksum verification.
 READONLY_FS_REPAIR_UNSUPPORTED	ISO 9660, UDF, and SquashFS v4 are read-only optical or compressed filesystems; offline repair is not supported.
+PARTITION_TOO_SMALL	The partition is too small to hold a valid filesystem of the requested type.

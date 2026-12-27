@@ -1365,6 +1365,115 @@ fn partition_editor_resizes_ext4_partition_with_confirmation() {
 }
 
 #[test]
+fn partition_editor_inits_adds_and_formats_ext4_with_confirmation() {
+    use std::io::{Read, Seek, SeekFrom};
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("tui_format.img");
+    let size = 32 * MIB;
+    {
+        let f = std::fs::File::create(&img).unwrap();
+        f.set_len(size).unwrap();
+    }
+
+    let mut a = app(Lang::EN);
+    a.reply(Reply::Opened(
+        img.clone(),
+        Ok(Disk {
+            path: img.clone(),
+            size,
+            regions: Vec::new(),
+            refused: Vec::new(),
+            notes: Vec::new(),
+            deep: false,
+        }),
+    ));
+    a.side = Side::Right;
+
+    // Open Partition Editor with `p`, stage init GPT (`i`), add partition (`a`), then format (`f`).
+    press(&mut a, KeyCode::Char('p'));
+    press(&mut a, KeyCode::Char('i'));
+    press(&mut a, KeyCode::Enter);
+    press(&mut a, KeyCode::Char('a'));
+    press(&mut a, KeyCode::Enter);
+
+    // Select partition 1 (row 1 after alignment gap) and open Format dialog with `f`.
+    press(&mut a, KeyCode::Home);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char('f'));
+
+    // Choices: 0=FAT32 (default), 1=exFAT, 2=Ext4, 3=NTFS, 4=FAT16.
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char(' ')); // select Ext4
+    // Advance past NTFS, FAT16 to Volume label text field.
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Down);
+    for ch in "TUIFORMAT".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Down); // Stage format button
+    press(&mut a, KeyCode::Enter);
+
+    assert_eq!(a.part_editor.as_ref().unwrap().plan.pending(), 3);
+    // Render one frame in both English and Korean to ensure clean layout with no panics.
+    let mut scr_en = Screen::new(100, 30, Charset::Full);
+    view::draw(&mut a, &mut scr_en);
+    a.lang = Lang::KO;
+    let mut scr_ko = Screen::new(100, 30, Charset::Full);
+    view::draw(&mut a, &mut scr_ko);
+    a.lang = Lang::EN;
+
+    // Apply via typed confirmation modal (`w`).
+    press(&mut a, KeyCode::Char('w'));
+    for ch in "tui_format.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let shown_done = show(&mut a, 100, 30);
+    assert!(shown_done.contains(".nfpart"), "{shown_done}");
+
+    // Verify GPT partition 1 via `crate::check` (necrofs check) and `/sbin/e2fsck -fn`.
+    let plan_after = crate::part::PartPlan::load(&img).unwrap();
+    let entry = &plan_after.before.entries()[0];
+    let start = entry.start_byte(plan_after.sector_size);
+    let len = entry.len_bytes(plan_after.sector_size);
+    assert_eq!(
+        crate::part::gpt::format_guid(&entry.type_guid),
+        crate::part::gpt::GUID_LINUX_FS
+    );
+    let meta = std::fs::metadata(&img).unwrap();
+    let mut reader = crate::safety::reader::BlockReader::open_raw(&img, &meta).unwrap();
+    reader.narrow(start, len).unwrap();
+    let check_out = crate::check::ext::check(&reader);
+    assert!(
+        check_out.issues.is_empty(),
+        "necrofs check issues on TUI-formatted Ext4: {:#?}",
+        check_out.issues
+    );
+
+    let e2fsck = Path::new("/sbin/e2fsck");
+    assert!(e2fsck.exists(), "expected /sbin/e2fsck to be installed");
+    let slice_path = dir.path().join("p1.ext4");
+    let mut src = std::fs::File::open(&img).unwrap();
+    src.seek(SeekFrom::Start(start)).unwrap();
+    let mut dst = std::fs::File::create(&slice_path).unwrap();
+    std::io::copy(&mut src.take(len), &mut dst).unwrap();
+    dst.sync_all().unwrap();
+    let out = std::process::Command::new(e2fsck)
+        .arg("-fn")
+        .arg(&slice_path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "/sbin/e2fsck -fn failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn tui_copy_local_file_to_ext4_requires_typed_confirmation_and_writes() {
     let dir = tempfile::tempdir().unwrap();
     let img = dir.path().join("f1_tui.img");

@@ -750,10 +750,11 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "part",
-        "Inspects or safely edits GPT/MBR partition tables and resizes supported filesystems offline (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused with APFS_RESIZE_UNSUPPORTED) on raw disks or raw .img files (refuses virtual disk containers with READONLY_CONTAINER). Mutating subcommands including `part resize` default to --dry-run (0 bytes written), save an automatic .nfpart backup before writing, write strictly to disk sectors only without notifying the OS kernel, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE for read-only copy resize), refuse mounted/system disks (exit 22), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED).",
+        "Inspects or safely edits GPT/MBR partition tables, formats partitions cleanly (FAT16, FAT32, exFAT, Ext4, NTFS) in pure Rust, and resizes supported filesystems offline (FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, HFS+/HFSX; APFS is honestly refused with APFS_RESIZE_UNSUPPORTED) on raw disks or raw .img files (refuses virtual disk containers with READONLY_CONTAINER). Mutating subcommands including `part resize` and `part format` default to --dry-run (0 bytes written), save an automatic .nfpart backup before writing, write strictly to disk sectors only without notifying the OS kernel, require BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE for read-only copy operations), refuse mounted/system disks (exit 22), refuse undersized partitions (PARTITION_TOO_SMALL, exit 20), and refuse all writes in --agent mode (exit 22, HUMAN_REQUIRED).",
         "safety",
         "list --source disk.img",
         "init --source disk.img --scheme gpt --dry-run",
+        "format --source disk.img --partition 1 --fs ext4 --label DATA --dry-run",
         "resize --source disk.img --partition 1 --size 16MiB --dry-run"
     ),
     entry!(

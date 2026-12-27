@@ -808,6 +808,7 @@ mod tests {
             "RAID_DEGRADED",
             "artifacts",
             "REMOTE_SOURCE_READONLY",
+            "PARTITION_TOO_SMALL",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

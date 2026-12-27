@@ -1048,6 +1048,22 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Resize partition", "파티션 크기 변경"),
     ("Staged resize for partition", "파티션 크기 변경 예약됨"),
     ("Resize", "크기변경"),
+    ("! FORMAT", "! 포맷"),
+    (
+        "Select an active partition row to format.",
+        "포맷할 활성 파티션 행을 선택하세요.",
+    ),
+    ("Format partition", "파티션 포맷"),
+    (
+        "Formatting erases all data inside this partition (staged until write).",
+        "포맷하면 이 파티션 안의 모든 데이터가 지워집니다(쓰기 전까지 대기 상태).",
+    ),
+    ("Partition", "파티션"),
+    ("Volume label (optional)", "볼륨 레이블 (선택)"),
+    ("Stage format", "포맷 예약"),
+    ("Staged format for partition", "파티션 포맷 예약됨"),
+    ("Cannot format partition", "파티션을 포맷할 수 없습니다"),
+    ("part:Format", "포맷"),
     (
         "Select a local file on the right side first.",
         "먼저 오른쪽에서 로컬 파일을 선택하세요.",

@@ -63,6 +63,7 @@ pub mod image;
 mod linux_app;
 mod match_path;
 pub mod part;
+pub(crate) mod part_format;
 pub mod part_resize;
 mod progress;
 mod recover;
