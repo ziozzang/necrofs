@@ -69,6 +69,7 @@ pub(super) enum Action {
     PartEditor,
     SectorMap,
     Health,
+    MetaEdit,
     Check,
     Image,
     Unlock,
@@ -100,6 +101,7 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
             (Action::Pick, "Choose target", "c"),
             (Action::PartEditor, "Partition editor", "p"),
             (Action::SectorMap, "Disk sector map", "M"),
+            (Action::MetaEdit, "Edit volume metadata", "E"),
             (Action::Health, "Disk health", "h"),
             (Action::Check, "Check integrity", "k"),
             (Action::Image, "Image or clone", "g"),
@@ -265,6 +267,7 @@ pub(super) struct App {
     pub unlock_target: Option<Target>,
     pub unlock_bitlocker: bool,
     pub diff_target: Option<Target>,
+    pub meta_state: Option<super::meta_ui::MetaUiState>,
     /// The file list shows entropy, MIME type, flags and hashes.
     pub forensic: bool,
     /// The left panel shows local folders instead of disks, to open an image file.
@@ -380,6 +383,7 @@ impl App {
             unlock_target: None,
             unlock_bitlocker: false,
             diff_target: None,
+            meta_state: None,
             forensic: false,
             browsing: false,
             images: Folder::open(home),
@@ -2272,6 +2276,7 @@ impl App {
             }
             Action::PartEditor => self.open_part_editor(),
             Action::SectorMap => self.open_sector_map(),
+            Action::MetaEdit => self.meta_dialog(),
             Action::Health => self.health_dialog(),
             Action::Check => self.start_check(),
             Action::Image => self.wizard_form(),
@@ -2483,6 +2488,7 @@ impl App {
                     'r' => Action::Refresh,
                     'p' if self.place == Place::Pick => Action::PartEditor,
                     'M' if matches!(self.place, Place::Pick | Place::Files) => Action::SectorMap,
+                    'E' if self.place == Place::Pick => Action::MetaEdit,
                     'k' => Action::Check,
                     'g' => Action::Image,
                     'U' if self.place == Place::Pick => Action::Unlock,
@@ -2813,6 +2819,11 @@ impl App {
             (FormId::Unlock, _) => self.unlock_target = None,
             (FormId::Diff, 0) => self.start_diff(form),
             (FormId::Diff, _) => self.diff_target = None,
+            (FormId::MetaEdit, 0) => self.meta_submit(form, true),
+            (FormId::MetaEdit, 1) => self.meta_submit(form, false),
+            (FormId::MetaEdit, _) => self.meta_state = None,
+            (FormId::MetaConfirm, 0) => self.meta_confirm(form.input(0)),
+            (FormId::MetaConfirm, _) => self.meta_state = None,
             _ => {}
         }
     }

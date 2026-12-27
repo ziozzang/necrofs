@@ -1593,6 +1593,42 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Unlesbarer Sektor (E/A-Fehler)",
     ),
     ("Raw sector data", "Rohe Sektordaten"),
+    ("Edit volume metadata", "Volumen-Metadaten bearbeiten"),
+    ("Cannot read metadata", "Metadaten nicht lesbar"),
+    ("Volume metadata", "Volumen-Metadaten"),
+    (
+        "Metadata changes are written to disk only. The OS kernel is not notified.",
+        "Änderungen werden nur auf den Datenträger geschrieben. Der Kernel wird nicht benachrichtigt.",
+    ),
+    ("Label", "Bezeichnung"),
+    ("UUID / Serial", "UUID / Seriennr."),
+    ("GPT Partition Name", "GPT-Partitionsname"),
+    ("Dirty flag", "Dirty-Flag"),
+    ("Clear dirty flag", "Dirty-Flag löschen"),
+    ("Preview (dry-run)", "Vorschau (Probelauf)"),
+    ("Confirm metadata edit", "Metadatenänderung bestätigen"),
+    (
+        "Type the exact filename to write metadata to disk only:",
+        "Exakten Dateinamen eingeben, um nur auf den Datenträger zu schreiben:",
+    ),
+    ("Filename", "Dateiname"),
+    (
+        "Metadata preview (0 bytes written)",
+        "Metadatenvorschau (0 Bytes geschrieben)",
+    ),
+    (
+        "Metadata updated on disk only",
+        "Metadaten nur auf Datenträger geändert",
+    ),
+    (
+        "Filename did not match; metadata was not modified.",
+        "Dateiname stimmt nicht überein; keine Änderung.",
+    ),
+    (
+        "No metadata fields changed.",
+        "Keine Metadatenfelder geändert.",
+    ),
+    ("Metadata edit failed", "Metadatenänderung fehlgeschlagen"),
 ];
 
 const HELP: &str = "\

@@ -62,7 +62,8 @@ pub mod image;
 // several branches of work touch it at once.
 #[cfg(feature = "cli")]
 mod linux_app;
-mod match_path;
+pub(crate) mod match_path;
+pub mod meta;
 pub(crate) mod overlay;
 pub mod part;
 pub(crate) mod part_format;

@@ -444,6 +444,7 @@ mod tests {
             include_str!("view.rs"),
             include_str!("help.rs"),
             include_str!("model.rs"),
+            include_str!("meta_ui.rs"),
             include_str!("part_ui.rs"),
             include_str!("map_ui.rs"),
             include_str!("tools.rs"),

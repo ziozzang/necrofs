@@ -1482,6 +1482,42 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "읽을 수 없는 섹터 (I/O 오류)",
     ),
     ("Raw sector data", "원본 섹터 데이터"),
+    ("Edit volume metadata", "볼륨 메타데이터 편집"),
+    ("Cannot read metadata", "메타데이터를 읽을 수 없습니다"),
+    ("Volume metadata", "볼륨 메타데이터"),
+    (
+        "Metadata changes are written to disk only. The OS kernel is not notified.",
+        "메타데이터 변경은 디스크에만 기록됩니다. 운영체제 커널에는 알리지 않습니다.",
+    ),
+    ("Label", "레이블"),
+    ("UUID / Serial", "UUID / 일련번호"),
+    ("GPT Partition Name", "GPT 파티션 이름"),
+    ("Dirty flag", "더티 플래그"),
+    ("Clear dirty flag", "더티 플래그 지우기"),
+    ("Preview (dry-run)", "미리 보기(dry-run)"),
+    ("Confirm metadata edit", "메타데이터 편집 확인"),
+    (
+        "Type the exact filename to write metadata to disk only:",
+        "디스크에만 기록하려면 정확한 파일 이름을 입력하세요:",
+    ),
+    ("Filename", "파일 이름"),
+    (
+        "Metadata preview (0 bytes written)",
+        "메타데이터 미리 보기 (0바이트 기록)",
+    ),
+    (
+        "Metadata updated on disk only",
+        "메타데이터가 디스크에만 반영됨",
+    ),
+    (
+        "Filename did not match; metadata was not modified.",
+        "파일 이름이 일치하지 않아 메타데이터를 바꾸지 않았습니다.",
+    ),
+    (
+        "No metadata fields changed.",
+        "바뀐 메타데이터 항목이 없습니다.",
+    ),
+    ("Metadata edit failed", "메타데이터 편집 실패"),
 ];
 
 const HELP: &str = "\

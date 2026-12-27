@@ -1387,6 +1387,36 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Sector Hex Viewer", "扇区十六进制查看器"),
     ("Unreadable sector (I/O error)", "无法读取的扇区 (I/O 错误)"),
     ("Raw sector data", "原始扇区数据"),
+    ("Edit volume metadata", "编辑卷元数据"),
+    ("Cannot read metadata", "无法读取元数据"),
+    ("Volume metadata", "卷元数据"),
+    (
+        "Metadata changes are written to disk only. The OS kernel is not notified.",
+        "元数据更改仅写入磁盘，不会通知操作系统内核。",
+    ),
+    ("Label", "卷标"),
+    ("UUID / Serial", "UUID / 序列号"),
+    ("GPT Partition Name", "GPT 分区名称"),
+    ("Dirty flag", "脏标志"),
+    ("Clear dirty flag", "清除脏标志"),
+    ("Preview (dry-run)", "预览(空运行)"),
+    ("Confirm metadata edit", "确认元数据修改"),
+    (
+        "Type the exact filename to write metadata to disk only:",
+        "输入准确的文件名以仅写入磁盘:",
+    ),
+    ("Filename", "文件名"),
+    (
+        "Metadata preview (0 bytes written)",
+        "元数据预览 (写入 0 字节)",
+    ),
+    ("Metadata updated on disk only", "元数据已仅写入磁盘"),
+    (
+        "Filename did not match; metadata was not modified.",
+        "文件名不匹配，未修改元数据。",
+    ),
+    ("No metadata fields changed.", "没有元数据字段发生变化。"),
+    ("Metadata edit failed", "元数据修改失败"),
 ];
 
 const HELP: &str = "\

@@ -1160,7 +1160,7 @@ impl App {
 
     // ---- diff against another image (D) ----
 
-    fn active_target(&self) -> Option<Target> {
+    pub(super) fn active_target(&self) -> Option<Target> {
         if self.place != Place::Pick {
             return self.probe.as_ref().map(|p| p.target.clone());
         }

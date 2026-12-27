@@ -1519,6 +1519,42 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "読取不能セクタ (I/Oエラー)",
     ),
     ("Raw sector data", "生セクタデータ"),
+    ("Edit volume metadata", "ボリュームメタデータ編集"),
+    ("Cannot read metadata", "メタデータを読み取れません"),
+    ("Volume metadata", "ボリュームメタデータ"),
+    (
+        "Metadata changes are written to disk only. The OS kernel is not notified.",
+        "メタデータの変更はディスクのみに書き込まれます。OSカーネルには通知されません。",
+    ),
+    ("Label", "ラベル"),
+    ("UUID / Serial", "UUID / シリアル"),
+    ("GPT Partition Name", "GPT パーティション名"),
+    ("Dirty flag", "ダーティフラグ"),
+    ("Clear dirty flag", "ダーティフラグを解除"),
+    ("Preview (dry-run)", "プレビュー(dry-run)"),
+    ("Confirm metadata edit", "メタデータ編集の確認"),
+    (
+        "Type the exact filename to write metadata to disk only:",
+        "ディスクのみに書き込むため正確なファイル名を入力:",
+    ),
+    ("Filename", "ファイル名"),
+    (
+        "Metadata preview (0 bytes written)",
+        "メタデータプレビュー (0バイト書込)",
+    ),
+    (
+        "Metadata updated on disk only",
+        "メタデータをディスクのみに更新",
+    ),
+    (
+        "Filename did not match; metadata was not modified.",
+        "ファイル名が一致しないため変更しませんでした。",
+    ),
+    (
+        "No metadata fields changed.",
+        "変更されたメタデータ項目はありません。",
+    ),
+    ("Metadata edit failed", "メタデータ編集に失敗"),
 ];
 
 const HELP: &str = "\
