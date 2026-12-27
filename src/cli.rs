@@ -129,6 +129,8 @@ pub(crate) enum Cmd {
     /// Replace this executable with a newer GitHub release verified against SHA256SUMS.
     #[command(visible_alias = "self-update")]
     Update(crate::update::UpdateArgs),
+    /// Create a raw backup image or write an image to an unmounted target.
+    Image(crate::image::ImageArgs),
 }
 
 #[derive(clap::Args)]
@@ -506,6 +508,14 @@ const HELP: &[ManualEntry] = &[
         "--check",
         "",
         "--version v0.4.0 --force"
+    ),
+    entry!(
+        "image",
+        "Creates raw .img backups from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume, and SHA-256 sidecar metadata), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "outputs",
+        "create --source disk.img --out backup.img",
+        "create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume",
+        "write --source backup.img --target /dev/sdX --dry-run"
     ),
 ];
 

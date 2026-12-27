@@ -18,9 +18,10 @@ pub(crate) struct BadRange {
 /// Reads one byte range of the source. Offsets are relative to the range and never leave it.
 pub(crate) struct BlockReader {
     file: Input,
+    container: Option<Box<crate::disk::container::Container>>,
     /// First byte of the selected region within the opened source. Zero for the whole source.
     base: u64,
-    /// Size of the whole opened source, whatever part of it is selected.
+    /// Size of the whole opened source (virtual size for containers), whatever part of it is selected.
     total: u64,
     pub(crate) length: u64,
     pub(crate) bad_ranges: Vec<BadRange>,
@@ -33,15 +34,48 @@ impl BlockReader {
     }
 
     /// Open the previously identified evidence read-only and reject a changed identity.
+    /// Regular files whose magic bytes match a supported virtual disk container are exposed
+    /// transparently as their linear virtual block stream.
     pub(crate) fn open(path: &Path, expected: &impl Identify) -> Result<Self> {
+        let (file, raw_length) = Input::open(path, expected.identify(path)?.as_ref())?;
+        let container = if !file.is_device() {
+            crate::disk::container::detect(path, &file, raw_length)?.map(Box::new)
+        } else {
+            None
+        };
+        let total = container.as_ref().map_or(raw_length, |c| c.virtual_size());
+        Ok(Self {
+            file,
+            container,
+            base: 0,
+            total,
+            length: total,
+            bad_ranges: Vec::new(),
+        })
+    }
+
+    /// Open a previously identified file or device strictly as raw bytes, without container
+    /// detection or recursion (used for VMDK flat extents and post-write verification).
+    pub(crate) fn open_raw(path: &Path, expected: &impl Identify) -> Result<Self> {
         let (file, length) = Input::open(path, expected.identify(path)?.as_ref())?;
         Ok(Self {
             file,
+            container: None,
             base: 0,
             total: length,
             length,
             bad_ranges: Vec::new(),
         })
+    }
+
+    /// Format name when the opened source is a virtual disk container (e.g. `"qcow2-v3"`).
+    pub(crate) fn container_format(&self) -> Option<&'static str> {
+        self.container.as_ref().map(|c| c.format())
+    }
+
+    /// Non-fatal warnings recorded when parsing a virtual disk container header.
+    pub(crate) fn container_warnings(&self) -> &[String] {
+        self.container.as_ref().map_or(&[], |c| c.warnings())
     }
 
     /// Logical sector size of the opened source in bytes.
@@ -98,15 +132,26 @@ impl BlockReader {
         // `end` was checked against the region, and the region against the source.
         let base = self.base;
         let file = &self.file;
+        let container = self.container.as_deref();
         for chunk in out.chunks_mut(CHUNK) {
-            read_with_fallback(
-                &mut |buf, at| file.read_exact_at(buf, base + at),
-                &|e| file.fault(e),
-                &|| file.present(),
-                pos,
-                chunk,
-                &mut self.bad_ranges,
-            )?;
+            if let Some(container) = container {
+                container.read_at(file, base + pos, chunk).map_err(|e| {
+                    if file.fault(&e) == Fault::Gone || !file.present() {
+                        gone(pos, &e)
+                    } else {
+                        e.into()
+                    }
+                })?;
+            } else {
+                read_with_fallback(
+                    &mut |buf, at| file.read_exact_at(buf, base + at),
+                    &|e| file.fault(e),
+                    &|| file.present(),
+                    pos,
+                    chunk,
+                    &mut self.bad_ranges,
+                )?;
+            }
             pos += chunk.len() as u64; // Bounded by the checked end above.
         }
         Ok(())
@@ -125,8 +170,10 @@ impl BlockReader {
         if end > self.length {
             return Err(Error::Invalid("read beyond source length".into()));
         }
-        settled(&|e: &io::Error| self.file.fault(e), || {
-            self.file.read_exact_at(out, self.base + offset)
+        let container = self.container.as_deref();
+        settled(&|e: &io::Error| self.file.fault(e), || match container {
+            Some(c) => c.read_at(&self.file, self.base + offset, out),
+            None => self.file.read_exact_at(out, self.base + offset),
         })
         .map_err(|e| {
             if self.file.fault(&e) == Fault::Gone || !self.file.present() {

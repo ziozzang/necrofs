@@ -11,3 +11,5 @@ inspect는 기하 정보, 기능 비트와 이름, 위험 신호, 읽기 오류 
 출력 파일시스템에서 만들 수 없는 이름이 있다. Windows는 `< > : " \ | ? *`, 제어 문자, 끝의 점과 공백, CON 같은 장치 이름을 거부하고, Windows와 macOS는 대소문자만 다른 이름을 같은 파일로 본다. 이런 이름은 `%HH` 표기나 접미사로 바꿔 쓰고, 해당 파일의 매니페스트 줄에 `output_changes`로 원래 이름, 쓴 이름, 이유를 남긴다. Linux에서는 `--portable-names`를 주지 않으면 아무것도 바꾸지 않는다. 이 옵션은 exFAT 드라이브 같은 대상에 Windows 규칙을 적용한다. `output` 경로는 언제나 `/`로 구분한다. Windows와 macOS에서는 매니페스트에 `not_preserved`도 들어가며, 그곳의 폴더 출력이 담지 못하는 것을 적는다.
 
 폴더로 복구할 때는 원래 파일에 기록된 정밀도로 수정 시각을 설정합니다. 대상 파일시스템이 지원하면 1초 미만의 값도 보존합니다.
+
+`image create`는 `<OUT>.json` 부가 메타데이터에 `scope`(`whole_disk` 또는 `partition`), `size_bytes`, `sha256`, `table_kind`, `filesystem`, `container_format`, `bad_ranges`, `complete`를 남깁니다. 중단되면 체크포인트 지도(`--map` 또는 `<OUT>.map.json`)를 통해 크기·위치·범위·표본 해시를 확인한 뒤 `--resume`으로 이어 복사합니다. `image write`는 기본 dry-run에서 대상 수정 없이 범위·크기·원본 SHA-256만 보여 주고, 실제 기록 뒤 `bytes_written`, `source_sha256`, `verified`, `verified_sha256`을 보고합니다.

@@ -90,3 +90,5 @@ NTFS_USN_UNREADABLE	Part of $UsnJrnl:$J could not be read.
 NTFS_USN_LIMITED	$UsnJrnl:$J scanning reached the safety cap; older entries were skipped.
 NTFS_LOGFILE_LIMITED	$LogFile exceeded the scan cap; later pages were not inspected.
 NTFS_LOGFILE_NO_RESTART	No valid RSTR restart page was found in $LogFile.
+CONTAINER_DIRTY	The QCOW2 v3 container image has its dirty flag set; refcounts may be stale, so data is read as stored.
+SCOPE_METADATA_DIFFERS	The image sidecar metadata scope disagrees with the partition table or filesystem signature in the image bytes.

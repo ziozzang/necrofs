@@ -110,6 +110,19 @@ necrofs reads NTFS volumes directly and read-only (primary or backup boot sector
 - Uses engine `mft` (`--filter engine:mft`) with honest tiers: `MFT_RESIDENT` for inline deleted payloads, `RECORDED_RUN` for corroborated non-resident runs, `HEURISTIC` for uncorroborated runs, `PARTIAL` with `reused_by` on cluster reuse, and `TRIMMED_SUSPECT` on non-sparse all-zero streams. Full `$LogFile` redo/undo replay is not publicly documented by Microsoft and is not attempted; no NTFS file is marked Ext-style `VERIFIED`.
 - BitLocker (`-FVE-FS-`) and EFS-encrypted streams are reported honestly rather than guessed. Only synthetic images built by the tests have been read so far, not volumes formatted by Windows or `mkntfs`.
 
+## Virtual disk containers and imaging
+
+necrofs transparently opens read-only virtual disk containers detected from magic bytes (not file extensions): **VHD** (fixed/dynamic), **VHDX** (fixed/dynamic with CRC-32C validation), **QCOW / QCOW2** (v1/v2/v3 with zlib deflate), **VMDK** (`KDMV` monolithicSparse, streamOptimized, and safe single-extent flat descriptors), **VDI** (fixed/dynamic), and **DMG** (Apple UDIF with raw, zero, zlib, and LZFSE). All existing commands (`devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`) read partitions and Ext/FAT/exFAT/HFS+/APFS/NTFS volumes inside them directly. Differencing/backing-file, encrypted, pending-log-replay, and unsupported-codec containers are refused honestly.
+
+```sh
+necrofs image create --source /dev/sdb --out /other-disk/backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out /other-disk/part1.img --map /other-disk/part1.map.json --resume
+necrofs image write --source /other-disk/backup.img --target /dev/sdc --dry-run
+```
+
+- `necrofs image create` copies a `whole_disk` or `partition` read-only into raw `.img` with bad-sector retry, zero-filling, merged `bad_ranges`, atomic checkpoint/resume, streaming SHA-256, and sidecar `<OUT>.json` metadata.
+- `necrofs image write` restores raw `.img` or supported containers (unpacked on the fly) to an unmounted, non-system target, refuses `SCOPE_MISMATCH` and oversized images, defaults to `--dry-run`, requires BOTH `--allow-write` and `--i-understand-this-erases`, is unconditionally refused in `--agent` mode (exit 22), and verifies written bytes by reading back SHA-256 by default. Only synthetic images have been tested so far.
+
 ## The screen
 
 Run `necrofs` in a terminal, or `necrofs tui --source disk.img` to open a disk or image directly.

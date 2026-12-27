@@ -10,6 +10,7 @@
 //! superblocks. Hostile tables cannot cause a panic, an unbounded loop or a read past
 //! the end: every count is capped and every sum is checked.
 
+pub(crate) mod container;
 mod probe;
 pub(crate) mod report;
 mod search;

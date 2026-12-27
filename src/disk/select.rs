@@ -204,7 +204,19 @@ impl Selection {
     /// safety checks to the chosen region. Fails as `Source::resolve`,
     /// `BlockReader::open` and [`Selection::locate`] do.
     pub fn open(&self, path: &Path) -> Result<(Source, BlockReader)> {
-        let (mut source, mut reader) = Self::open_all(path)?;
+        let raw_window = self.offset.is_some()
+            && self.length.is_some()
+            && !super::container::has_container_extension(path);
+        let (mut source, mut reader) = if raw_window {
+            let source = Source::resolve(path)?;
+            let mut reader = BlockReader::open_raw(&source.path, &source.metadata)?;
+            if let Some((start, len)) = source.implied_region() {
+                reader.narrow(start, len)?;
+            }
+            (source, reader)
+        } else {
+            Self::open_all(path)?
+        };
         if let Some((start, len)) = self.locate(&reader)? {
             source.select(start, len)?;
             reader.narrow(start, len)?;

@@ -86,3 +86,5 @@ HARD_LINK	HFS+: resolved through an indirect node in HFS+ Private Data.
 RESOURCE_FORK	HFS+: recovered resource fork stored alongside the data fork with a .rsrc suffix.
 JOURNAL_PARTIAL_RING	HFS+: the journal ring had overwritten or damaged entries, so older records may be missing.
 JOURNAL_CHECKSUM_BAD	HFS+: the journal block list failed TN1150 checksum verification; its records cannot be verified.
+SCOPE_MISMATCH	The image scope (whole_disk vs partition) disagrees with the target scope. Check --target and --target-scope before overriding.
+container	Virtual disk container format detected by magic bytes (vhd-fixed, vhd-dynamic, vhdx-fixed, vhdx-dynamic, qcow, qcow2, qcow2-v3, vmdk-sparse, vmdk-stream-optimized, vmdk-flat, vdi-fixed, vdi-dynamic, or dmg).

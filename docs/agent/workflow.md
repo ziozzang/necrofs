@@ -53,3 +53,15 @@ necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loo
 ```
 
 Both outputs contain a single Ext filesystem starting at byte zero. The block write replaces the leading filesystem-sized region. Bytes beyond that region remain on a larger device. Use `--size` to choose a larger filesystem. Reserve space for the planned image, the full recovery tree and any new catalog on the same filesystem on the image parent filesystem, or on the catalog parent filesystem for a block export. Block export prepares and checks a compact image there before opening the destination for writing. An interrupted device write can leave an incomplete target. Only exit 0 confirms readback. The manifest still distinguishes partial recoveries. [Options and capacity calculation](../SPEC.md#69-dump)
+
+### Virtual disk containers and imaging
+
+Any supported container image (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG) is detected by magic bytes and read transparently by `devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, and `tui`. To back up a disk or partition read-only or restore an image with safety checks:
+
+```sh
+necrofs image create --source disk.img --out backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume
+necrofs image write --source backup.img --target dest.img --dry-run
+```
+
+`image write` requires BOTH `--allow-write` and `--i-understand-this-erases` for actual writes, checks `whole_disk` vs `partition` scope (`SCOPE_MISMATCH`), verifies written bytes by reading back SHA-256 by default, and is unconditionally refused with `--agent`.

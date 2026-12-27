@@ -53,3 +53,15 @@ necrofs dump --source copy.img --catalog /recovery/case.sqlite --target /dev/loo
 ```
 
 이미지와 장치 모두 첫 바이트에서 단일 Ext 파일시스템이 시작한다. 블록 장치는 만든 파일시스템 길이만큼 앞부분을 덮어쓰며 그 뒤의 바이트는 남는다. 더 큰 파일시스템은 `--size`로 지정한다. 이미지의 상위 폴더, 블록 복구의 경우 카탈로그의 상위 폴더에 이미지 예정 크기, 전체 복구 파일과 부가 자료, 같은 파일시스템에 새로 만들 카탈로그를 합친 여유 공간이 필요하다. 블록 장치는 임시 이미지를 검증한 뒤 쓰기 시작한다. 도중에 전원이 끊기면 대상 기록이 불완전할 수 있다. 종료 코드 0을 확인하고 부분 복구 여부는 매니페스트에서 확인한다. [옵션과 용량 계산](../SPEC.ko.md)
+
+### 가상 디스크 컨테이너와 이미지 복제
+
+지원하는 컨테이너 이미지(VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG)는 매직 바이트로 자동 판별되어 `devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`에서 그대로 읽힌다. 읽기 전용 원본 백업과 안전 복원은 다음과 같이 쓴다:
+
+```sh
+necrofs image create --source disk.img --out backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume
+necrofs image write --source backup.img --target dest.img --dry-run
+```
+
+`image write`는 실제 기록에 `--allow-write`와 `--i-understand-this-erases` 둘 다 필요하고, `whole_disk`와 `partition` 범위 일치(`SCOPE_MISMATCH`)를 검사하며, 기본으로 재읽기 SHA-256 검증을 수행한다. `--agent` 모드에서는 무조건 거부된다.

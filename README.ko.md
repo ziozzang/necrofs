@@ -110,6 +110,19 @@ necrofs는 NTFS 볼륨(주·예비 부트 섹터, MBR·GPT·원시 이미지)을
 - 엔진 `mft`(`--filter engine:mft`)와 정직한 근거 단계를 쓴다: MFT 내부 데이터는 `MFT_RESIDENT`, 보강된 외부 구간은 `RECORDED_RUN`, 미보강 구간은 `HEURISTIC`, 재사용 클러스터는 `PARTIAL`과 `reused_by`, 비-sparse 전부 0 파일은 `TRIMMED_SUSPECT`. Microsoft가 공개하지 않은 `$LogFile` redo/undo 전체 재실행은 시도하지 않으며 Ext 방식 `VERIFIED`는 붙이지 않는다.
 - BitLocker(`-FVE-FS-`)와 EFS 암호화 스트림은 짐작하지 않고 정직하게 알린다. 지금까지는 시험이 만든 그림 파일만 읽어 봤고 Windows나 `mkntfs`가 만든 볼륨은 아직 읽어 보지 않았다.
 
+## 가상 디스크 컨테이너와 이미지 복제
+
+necrofs는 파일 확장자가 아니라 매직 바이트로 **VHD**(고정/동적), **VHDX**(고정/동적, CRC-32C 검증), **QCOW / QCOW2**(v1/v2/v3, zlib deflate), **VMDK**(`KDMV` monolithicSparse·streamOptimized·안전한 단일 평면 서술 파일), **VDI**(고정/동적), **DMG**(Apple UDIF: raw·zero·zlib·LZFSE) 컨테이너를 읽기 전용으로 자동 판별한다. 기존 명령(`devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`)이 컨테이너 안의 파티션과 Ext·FAT/exFAT·HFS+/APFS·NTFS 볼륨을 그대로 읽는다. 차분·backing file·암호화·로그 재실행 필요·미지원 압축 컨테이너는 정직하게 거부한다.
+
+```sh
+necrofs image create --source /dev/sdb --out /다른디스크/backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out /다른디스크/part1.img --map /다른디스크/part1.map.json --resume
+necrofs image write --source /다른디스크/backup.img --target /dev/sdc --dry-run
+```
+
+- `necrofs image create`는 `whole_disk`와 `partition`을 구분해 읽기 전용으로 raw `.img`를 뜨며, 불량 섹터 재시도·0 채움·병합 `bad_ranges` 지도, 원자적 체크포인트/이어받기, 스트리밍 SHA-256, `<OUT>.json` 부가 메타데이터를 남긴다.
+- `necrofs image write`는 raw `.img`나 지원 컨테이너(실시간 해제)를 마운트되지 않고 시스템 디스크가 아닌 대상에 기록한다. `SCOPE_MISMATCH`와 크기 초과를 거부하며, 기본은 `--dry-run`, 실제 기록에는 `--allow-write`와 `--i-understand-this-erases` 둘 다 필수고 `--agent`에서는 무조건 거부한다(종료 22). 완료 뒤 재읽기 SHA-256 검증이 기본이다. 지금까지는 합성 이미지로만 시험했다.
+
 ## 화면으로 쓰기
 
 터미널에서 `necrofs`를 실행한다. 디스크나 이미지를 바로 열려면 `necrofs tui --source disk.img`를 쓴다.

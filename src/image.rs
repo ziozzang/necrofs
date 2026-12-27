@@ -1,0 +1,1196 @@
+//! Read-only imaging (`image create`) and explicitly authorized restoration (`image write`).
+//!
+//! Supports both `whole_disk` (with MBR/GPT partition tables) and `partition` (single
+//! filesystem) scopes. Container images (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG) are
+//! transparently unpacked on the fly through `BlockReader`.
+//!
+//! `image write` defaults to `--dry-run`, enforces scope compatibility (`SCOPE_MISMATCH`),
+//! refuses mounted/system/source-overlapping targets, requires BOTH `--allow-write` and
+//! `--i-understand-this-erases` to write, unconditionally refuses `--agent` mode (exit 22),
+//! and verifies written bytes with a read-back SHA-256 by default.
+
+use crate::{
+    agent::Output,
+    cli,
+    disk::{self, FsKind, Origin, Selection, TableKind},
+    error::{Error, Result},
+    safety::{
+        guard::Source,
+        platform::{self, output},
+        reader::{BadRange, BlockReader},
+    },
+};
+use clap::{Args, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const COPY_CHUNK: usize = 1024 * 1024;
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
+const SAMPLE_HEAD: u64 = 1024 * 1024;
+const SAMPLE_TAIL: u64 = 64 * 1024;
+const MAX_SIDECAR_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Args)]
+pub(crate) struct ImageArgs {
+    #[command(subcommand)]
+    pub command: ImageCmd,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ImageCmd {
+    /// Copy a whole disk, partition, or container image read-only into a raw .img file with bad-sector mapping, resume support, and SHA-256 metadata.
+    Create(CreateArgs),
+    /// Restore a raw or container image to an unmounted target device or file (defaults to --dry-run; refuses --agent).
+    Write(WriteArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct CreateArgs {
+    /// Source disk, partition, raw image, or supported container image. Opened read-only.
+    #[arg(long)]
+    pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
+    /// Destination path for the new raw .img file (sidecar metadata written to <OUT>.json).
+    #[arg(long)]
+    pub out: PathBuf,
+    /// Path for the bad-sector / checkpoint progress JSON map (defaults to <OUT>.map.json).
+    #[arg(long)]
+    pub map: Option<PathBuf>,
+    /// Resume an interrupted copy from its checkpoint map after verifying source identity.
+    #[arg(long)]
+    pub resume: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Scope {
+    #[value(name = "whole_disk")]
+    WholeDisk,
+    #[value(name = "partition")]
+    Partition,
+}
+
+impl Scope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::WholeDisk => "whole_disk",
+            Self::Partition => "partition",
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct WriteArgs {
+    /// Raw .img or supported container image (.vhd/.vhdx/.qcow2/.vmdk/.vdi/.dmg) to restore.
+    #[arg(long)]
+    pub source: PathBuf,
+    /// Unmounted destination block device or pre-sized regular file.
+    #[arg(long)]
+    pub target: PathBuf,
+    /// Explicit destination scope (whole_disk or partition). Auto-detected when omitted.
+    #[arg(long, value_enum)]
+    pub target_scope: Option<Scope>,
+    /// Allow writing even when the image scope and target scope disagree.
+    #[arg(long)]
+    pub allow_scope_mismatch: bool,
+    /// Print plan, scopes, sizes, and source SHA-256 without writing any bytes (default without write flags).
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Authorize writing bytes to --target (must be combined with --i-understand-this-erases).
+    #[arg(long)]
+    pub allow_write: bool,
+    /// Confirm that existing contents on --target will be erased (must be combined with --allow-write).
+    #[arg(long)]
+    pub i_understand_this_erases: bool,
+    /// Skip post-write read-back SHA-256 verification.
+    #[arg(long)]
+    pub no_verify: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct RecordedRange {
+    offset: u64,
+    length: u64,
+}
+
+impl From<&BadRange> for RecordedRange {
+    fn from(r: &BadRange) -> Self {
+        Self {
+            offset: r.offset,
+            length: r.length,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CopyCheckpoint {
+    version: u32,
+    scope: Scope,
+    source_offset: u64,
+    source_size: u64,
+    source_sample_sha256: Option<String>,
+    copied_bytes: u64,
+    bad_ranges: Vec<RecordedRange>,
+    complete: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SidecarMeta {
+    schema: u32,
+    scope: Scope,
+    source_kind: String,
+    source_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partition: Option<u32>,
+    source_offset: u64,
+    size_bytes: u64,
+    sha256: String,
+    table_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filesystem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container_format: Option<String>,
+    bad_ranges: Vec<RecordedRange>,
+    created_at: String,
+    resumed: bool,
+    complete: bool,
+}
+
+/// Dispatch `necrofs image <create|write>`.
+pub(crate) fn run(args: ImageArgs, output: Output) -> Result<()> {
+    match args.command {
+        ImageCmd::Create(create_args) => create(create_args, output),
+        ImageCmd::Write(write_args) => write(write_args, output),
+    }
+}
+
+fn sidecar_path(image: &Path) -> PathBuf {
+    let mut name = image.as_os_str().to_os_string();
+    name.push(".json");
+    PathBuf::from(name)
+}
+
+fn default_map_path(image: &Path) -> PathBuf {
+    let mut name = image.as_os_str().to_os_string();
+    name.push(".map.json");
+    PathBuf::from(name)
+}
+
+fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut tmp, value)?;
+    writeln!(tmp)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| Error::Io(e.error))?;
+    Ok(())
+}
+
+fn read_json_bounded<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_SIDECAR_BYTES {
+        return Err(Error::Invalid(format!(
+            "metadata file {} exceeds {MAX_SIDECAR_BYTES}-byte limit",
+            path.display()
+        )));
+    }
+    let bytes = fs::read(path)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn sample_digest(reader: &BlockReader) -> Option<String> {
+    let total = reader.length;
+    if total == 0 {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let head_len = total.min(SAMPLE_HEAD) as usize;
+    let mut buf = vec![0u8; head_len];
+    reader.read_shared(0, &mut buf).ok()?;
+    hasher.update(&buf);
+    if total > SAMPLE_HEAD {
+        let tail_len = total.saturating_sub(SAMPLE_HEAD).min(SAMPLE_TAIL) as usize;
+        let tail_off = total - tail_len as u64;
+        let mut tail = vec![0u8; tail_len];
+        reader.read_shared(tail_off, &mut tail).ok()?;
+        hasher.update(&tail);
+    }
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+fn detect_byte_scope(reader: &BlockReader) -> (Option<Scope>, TableKind, Option<String>) {
+    let opts = disk::Options {
+        search_bytes: 0,
+        ..disk::Options::default()
+    };
+    let Ok(found) = disk::layout(reader, &opts, &mut |_, _| Ok(())) else {
+        return (None, TableKind::None, None);
+    };
+    if found.table != TableKind::None {
+        return (Some(Scope::WholeDisk), found.table, None);
+    }
+    if let Some(whole) = found.regions.iter().find(|r| r.origin == Origin::Whole)
+        && whole.fs != FsKind::Unknown
+    {
+        return (
+            Some(Scope::Partition),
+            TableKind::None,
+            Some(whole.fs.name().to_owned()),
+        );
+    }
+    (None, TableKind::None, None)
+}
+
+fn os_device_scope(path: &Path) -> Option<Scope> {
+    let listed = platform::devices(false).ok()?;
+    let canon = fs::canonicalize(path).ok()?;
+    listed
+        .into_iter()
+        .find(|d| fs::canonicalize(&d.source).ok().as_ref() == Some(&canon))
+        .and_then(|d| match d.kind {
+            "disk" => Some(Scope::WholeDisk),
+            "partition" => Some(Scope::Partition),
+            _ => None,
+        })
+}
+
+fn merge_ranges(
+    ranges: &mut Vec<RecordedRange>,
+    incoming: impl IntoIterator<Item = RecordedRange>,
+) {
+    for r in incoming {
+        if r.length == 0 {
+            continue;
+        }
+        ranges.push(r);
+    }
+    ranges.sort_by_key(|r| (r.offset, r.length));
+    let mut merged: Vec<RecordedRange> = Vec::with_capacity(ranges.len());
+    for r in ranges.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            let last_end = last.offset.saturating_add(last.length);
+            let r_end = r.offset.saturating_add(r.length);
+            if r.offset <= last_end {
+                last.length = last_end.max(r_end).saturating_sub(last.offset);
+                continue;
+            }
+        }
+        merged.push(r);
+    }
+    *ranges = merged;
+}
+
+fn assert_separate_file(src: &Source, path: &Path) -> Result<()> {
+    src.assert_not_on_source(path)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        src.guard_image_parent(parent)?;
+    }
+    Ok(())
+}
+
+fn create(opts: CreateArgs, output: Output) -> Result<()> {
+    let (src, mut reader) = if opts.region.is_set() {
+        opts.region.open(&opts.source)?
+    } else {
+        Selection::open_all(&opts.source)?
+    };
+    src.access()?;
+
+    let out_path = std::path::absolute(&opts.out)?;
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| Error::Output("missing output parent directory".into()))?;
+    if !parent.is_dir() {
+        return Err(Error::Output(format!(
+            "output parent directory {} does not exist",
+            parent.display()
+        )));
+    }
+    assert_separate_file(&src, &out_path)?;
+    let meta_path = sidecar_path(&out_path);
+    assert_separate_file(&src, &meta_path)?;
+    let explicit_map = opts.map.is_some();
+    let map_path = std::path::absolute(opts.map.unwrap_or_else(|| default_map_path(&out_path)))?;
+    assert_separate_file(&src, &map_path)?;
+    if out_path == meta_path || out_path == map_path || meta_path == map_path {
+        return Err(Error::Usage(
+            "--out, --map, and sidecar <OUT>.json must be distinct paths".into(),
+        ));
+    }
+
+    let (byte_scope, table_kind, fs_name) = detect_byte_scope(&reader);
+    let scope = if opts.region.is_set() {
+        Scope::Partition
+    } else if let Some(s) = byte_scope {
+        s
+    } else if src.kind == "BlockDevice" {
+        os_device_scope(&src.path).unwrap_or(Scope::WholeDisk)
+    } else {
+        Scope::WholeDisk
+    };
+    let total = reader.length;
+    let source_offset = reader.base();
+    let sample = sample_digest(&reader);
+    let container_format = reader.container_format();
+    let mut warnings: Vec<String> = reader.container_warnings().to_vec();
+    warnings.extend(src.warnings());
+
+    let (mut start_offset, mut bad_ranges, resumed) = if opts.resume {
+        if !map_path.is_file() {
+            return Err(Error::Invalid(format!(
+                "cannot resume: checkpoint map {} not found",
+                map_path.display()
+            )));
+        }
+        let cp: CopyCheckpoint = read_json_bounded(&map_path)?;
+        if cp.version != 1 {
+            return Err(Error::Invalid("unsupported checkpoint map version".into()));
+        }
+        if cp.source_size != total || cp.source_offset != source_offset || cp.scope != scope {
+            return Err(Error::Invalid(
+                "checkpoint map does not match this source size, offset, or scope".into(),
+            ));
+        }
+        if let (Some(a), Some(b)) = (&cp.source_sample_sha256, &sample)
+            && a != b
+        {
+            return Err(Error::Invalid(
+                "checkpoint map sample hash does not match this source".into(),
+            ));
+        }
+        if cp.copied_bytes > total {
+            return Err(Error::Invalid(
+                "checkpoint copied_bytes exceeds source size".into(),
+            ));
+        }
+        if !out_path.is_file() {
+            return Err(Error::Invalid(format!(
+                "cannot resume: partial image {} not found",
+                out_path.display()
+            )));
+        }
+        let out_len = fs::metadata(&out_path)?.len();
+        if out_len < cp.copied_bytes {
+            return Err(Error::Invalid(format!(
+                "partial image {} ({out_len} bytes) is shorter than checkpoint ({} bytes)",
+                out_path.display(),
+                cp.copied_bytes
+            )));
+        }
+        (cp.copied_bytes, cp.bad_ranges, true)
+    } else {
+        if out_path.exists() {
+            return Err(Error::Output(format!(
+                "output image {} already exists; pass --resume to continue or pick a new path",
+                out_path.display()
+            )));
+        }
+        (0, Vec::new(), false)
+    };
+
+    let remaining = total.saturating_sub(start_offset);
+    if output::available_bytes(parent)? < remaining {
+        return Err(Error::Output(format!(
+            "insufficient free space in {} for {remaining} bytes",
+            parent.display()
+        )));
+    }
+
+    let mut out_file = if opts.resume {
+        open_rw_nofollow(&out_path)?
+    } else {
+        open_create_new_nofollow(&out_path)?
+    };
+    let mut hasher = Sha256::new();
+    if start_offset > 0 {
+        hash_prefix(&mut out_file, start_offset, &mut hasher)?;
+    }
+
+    let mut checkpoint = CopyCheckpoint {
+        version: 1,
+        scope,
+        source_offset,
+        source_size: total,
+        source_sample_sha256: sample.clone(),
+        copied_bytes: start_offset,
+        bad_ranges: bad_ranges.clone(),
+        complete: false,
+    };
+
+    let copy_res = copy_loop(
+        &mut start_offset,
+        total,
+        COPY_CHUNK,
+        |pos, buf| {
+            let before = reader.bad_ranges.len();
+            reader.read(pos, buf)?;
+            let new_bad = reader
+                .bad_ranges
+                .get(before..)
+                .unwrap_or(&[])
+                .iter()
+                .map(RecordedRange::from)
+                .collect();
+            Ok(new_bad)
+        },
+        &mut out_file,
+        &mut hasher,
+        &mut bad_ranges,
+        &mut checkpoint,
+        &map_path,
+    );
+    if let Err(err) = copy_res {
+        // Persist progress so a subsequent --resume can pick up right where we stopped.
+        let _ = out_file.sync_all();
+        checkpoint.copied_bytes = start_offset;
+        checkpoint.bad_ranges = bad_ranges;
+        checkpoint.complete = false;
+        let _ = write_json_atomic(&map_path, &checkpoint);
+        return Err(err);
+    }
+
+    out_file.sync_all()?;
+    if start_offset == total && out_file.metadata()?.len() != total {
+        out_file.set_len(total)?;
+        out_file.sync_all()?;
+    }
+    let sha256 = format!("{:x}", hasher.finalize());
+    if !bad_ranges.is_empty() {
+        warnings.push("BAD_RANGES".to_owned());
+    }
+
+    checkpoint.copied_bytes = total;
+    checkpoint.bad_ranges = bad_ranges.clone();
+    checkpoint.complete = true;
+    if explicit_map {
+        write_json_atomic(&map_path, &checkpoint)?;
+    } else {
+        let _ = fs::remove_file(&map_path);
+    }
+
+    let sidecar = SidecarMeta {
+        schema: 1,
+        scope,
+        source_kind: src.kind.to_owned(),
+        source_path: src.path.to_string_lossy().into_owned(),
+        partition: opts.region.partition,
+        source_offset,
+        size_bytes: total,
+        sha256: sha256.clone(),
+        table_kind: table_kind.name().to_owned(),
+        filesystem: fs_name,
+        container_format: container_format.map(str::to_owned),
+        bad_ranges,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        resumed,
+        complete: true,
+    };
+    write_json_atomic(&meta_path, &sidecar)?;
+
+    if opts.json || output.agent {
+        let mut report = serde_json::to_value(&sidecar)?;
+        report["output_path"] = serde_json::json!(out_path.to_string_lossy());
+        report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
+        if explicit_map {
+            report["map_path"] = serde_json::json!(map_path.to_string_lossy());
+        }
+        report["warnings"] = serde_json::json!(warnings);
+        return output.report(&report);
+    }
+    let mut stdout = io::stdout().lock();
+    writeln!(
+        stdout,
+        "Created {} ({}, {} bytes, SHA-256 {})",
+        out_path.display(),
+        scope.as_str(),
+        total,
+        sha256
+    )?;
+    writeln!(
+        stdout,
+        "Metadata: {} (bad ranges: {})",
+        meta_path.display(),
+        sidecar.bad_ranges.len()
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_loop(
+    pos: &mut u64,
+    total: u64,
+    chunk_size: usize,
+    mut read_chunk: impl FnMut(u64, &mut [u8]) -> Result<Vec<RecordedRange>>,
+    out_file: &mut File,
+    hasher: &mut Sha256,
+    bad_ranges: &mut Vec<RecordedRange>,
+    checkpoint: &mut CopyCheckpoint,
+    map_path: &Path,
+) -> Result<()> {
+    out_file.seek(SeekFrom::Start(*pos))?;
+    let mut buf = vec![0u8; chunk_size.max(512)];
+    let mut last_cp = Instant::now();
+    while *pos < total {
+        let take = (total - *pos).min(buf.len() as u64) as usize;
+        let slice = &mut buf[..take];
+        let new_bad = read_chunk(*pos, slice)?;
+        out_file.write_all(slice)?;
+        hasher.update(&*slice);
+        merge_ranges(bad_ranges, new_bad);
+        *pos += take as u64;
+        if last_cp.elapsed() >= CHECKPOINT_INTERVAL || *pos == total {
+            out_file.flush()?;
+            checkpoint.copied_bytes = *pos;
+            checkpoint.bad_ranges = bad_ranges.clone();
+            write_json_atomic(map_path, checkpoint)?;
+            last_cp = Instant::now();
+        }
+    }
+    Ok(())
+}
+
+fn hash_prefix(file: &mut File, len: u64, hasher: &mut Sha256) -> Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; COPY_CHUNK];
+    let mut rem = len;
+    while rem > 0 {
+        let take = rem.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..take])?;
+        hasher.update(&buf[..take]);
+        rem -= take as u64;
+    }
+    Ok(())
+}
+
+fn write(opts: WriteArgs, output: Output) -> Result<()> {
+    // Unconditionally refuse image write in --agent mode (exit 22, HUMAN_REQUIRED).
+    if output.agent {
+        return Err(Error::AgentOverride);
+    }
+    let write_requested = !opts.dry_run && (opts.allow_write || opts.i_understand_this_erases);
+    if write_requested && !(opts.allow_write && opts.i_understand_this_erases) {
+        return Err(Error::Live(
+            "writing an image requires BOTH --allow-write and --i-understand-this-erases. Run without them for a --dry-run."
+                .into(),
+        ));
+    }
+    let do_write = !opts.dry_run && opts.allow_write && opts.i_understand_this_erases;
+
+    let (src, mut reader) = Selection::open_all(&opts.source)?;
+    src.access()?;
+    let image_size = reader.length;
+    if image_size == 0 {
+        return Err(Error::Invalid("source image is empty".into()));
+    }
+    let container_format = reader.container_format().map(str::to_owned);
+    let mut warnings: Vec<String> = reader.container_warnings().to_vec();
+    warnings.extend(src.warnings());
+
+    // Load sidecar metadata when present alongside raw images.
+    let meta_path = sidecar_path(&src.path);
+    let sidecar: Option<SidecarMeta> = if meta_path.is_file() {
+        Some(read_json_bounded(&meta_path)?)
+    } else {
+        None
+    };
+
+    let (byte_scope, img_table, img_fs) = detect_byte_scope(&reader);
+    let image_scope = match (sidecar.as_ref().map(|s| s.scope), byte_scope) {
+        (Some(meta_s), Some(byte_s)) if meta_s != byte_s => {
+            warnings.push("SCOPE_METADATA_DIFFERS".to_owned());
+            if !opts.allow_scope_mismatch {
+                return Err(Error::Output(format!(
+                    "SCOPE_MISMATCH: sidecar metadata says {}, but image bytes look like {}. Pass --allow-scope-mismatch to override.",
+                    meta_s.as_str(),
+                    byte_s.as_str()
+                )));
+            }
+            Some(byte_s)
+        }
+        (Some(meta_s), _) => Some(meta_s),
+        (None, byte_s) => byte_s,
+    }
+    .unwrap_or(Scope::WholeDisk);
+
+    // Resolve and safety-check the destination target.
+    let target_meta = fs::symlink_metadata(&opts.target)
+        .map_err(|e| Error::Output(format!("target {} unavailable: {e}", opts.target.display())))?;
+    if target_meta.file_type().is_symlink() {
+        return Err(Error::Output(format!(
+            "target {} must not be a symlink",
+            opts.target.display()
+        )));
+    }
+    let is_block = is_block_device(&target_meta);
+    if !is_block && !target_meta.is_file() {
+        return Err(Error::Output(format!(
+            "target {} must be an existing block device or regular file",
+            opts.target.display()
+        )));
+    }
+
+    let (target_src, target_size) = if is_block {
+        let tgt = src.guard_block(&opts.target)?;
+        refuse_system_disk(&tgt.path)?;
+        let cap = block_capacity(&tgt)?;
+        (tgt, cap)
+    } else {
+        let tgt = Source::resolve(&opts.target)?;
+        if src.same_storage(&tgt) {
+            return Err(Error::Output(
+                "target cannot be the same file as the source image".into(),
+            ));
+        }
+        src.assert_not_on_source(&opts.target)?;
+        if tgt.mounted() {
+            return Err(Error::Live(format!(
+                "target {} is currently mounted or loop-attached and cannot be overwritten",
+                opts.target.display()
+            )));
+        }
+        let len = target_meta.len();
+        (tgt, len)
+    };
+
+    let target_scope = if let Some(explicit) = opts.target_scope {
+        explicit
+    } else if is_block {
+        os_device_scope(&target_src.path).unwrap_or(Scope::WholeDisk)
+    } else {
+        let raw_tgt = BlockReader::open_raw(&target_src.path, &target_src.metadata)?;
+        detect_byte_scope(&raw_tgt).0.unwrap_or(image_scope)
+    };
+
+    if image_scope != target_scope && !opts.allow_scope_mismatch {
+        return Err(Error::Output(format!(
+            "SCOPE_MISMATCH: image scope is {} but target scope is {}. Pass --allow-scope-mismatch to override.",
+            image_scope.as_str(),
+            target_scope.as_str()
+        )));
+    }
+
+    if image_size > target_size {
+        return Err(Error::Output(format!(
+            "image size ({image_size} bytes) exceeds target capacity ({target_size} bytes)"
+        )));
+    }
+
+    let verify = !opts.no_verify;
+
+    if !do_write {
+        let source_sha256 = hash_reader(&mut reader)?;
+        if let Some(sc) = &sidecar
+            && container_format.is_none()
+            && sc.sha256 != source_sha256
+        {
+            return Err(Error::Invalid(format!(
+                "source image SHA-256 ({source_sha256}) disagrees with sidecar ({})",
+                sc.sha256
+            )));
+        }
+        let report = serde_json::json!({
+            "mode": "dry_run",
+            "written": false,
+            "bytes_written": 0u64,
+            "source": src.path.to_string_lossy(),
+            "container_format": container_format,
+            "image_scope": image_scope.as_str(),
+            "table_kind": img_table.name(),
+            "filesystem": img_fs,
+            "target": target_src.path.to_string_lossy(),
+            "target_kind": target_src.kind,
+            "target_scope": target_scope.as_str(),
+            "image_size_bytes": image_size,
+            "target_size_bytes": target_size,
+            "source_sha256": source_sha256,
+            "verify": verify,
+            "warnings": warnings,
+        });
+        if opts.json {
+            return output.report(&report);
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "Dry run: would write {image_size} bytes ({}) from {} to {} ({}, {target_size} bytes)",
+            image_scope.as_str(),
+            src.path.display(),
+            target_src.path.display(),
+            target_scope.as_str(),
+        )?;
+        writeln!(stdout, "Source SHA-256: {source_sha256}")?;
+        writeln!(
+            stdout,
+            "No bytes were written. Pass --allow-write --i-understand-this-erases to write."
+        )?;
+        return Ok(());
+    }
+
+    // Re-check source right before opening destination for writing.
+    src.recheck()?;
+    src.access()?;
+    if is_block {
+        let fresh_tgt = src.guard_block(&opts.target)?;
+        if !fresh_tgt.same_storage(&target_src) || fresh_tgt.path != target_src.path {
+            return Err(Error::Output(
+                "target block device changed before write".into(),
+            ));
+        }
+        refuse_system_disk(&fresh_tgt.path)?;
+    }
+
+    let mut dst_file = open_target_write(&target_src.path, is_block)?;
+    let opened_meta = dst_file.metadata()?;
+    verify_target_identity(&target_src, &opened_meta, is_block)?;
+    let opened_size = if is_block {
+        dst_file.seek(SeekFrom::End(0))?
+    } else {
+        opened_meta.len()
+    };
+    if opened_size < image_size {
+        return Err(Error::Output(
+            "target capacity shrank before writing".into(),
+        ));
+    }
+
+    dst_file.rewind()?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; COPY_CHUNK];
+    let mut pos = 0u64;
+    while pos < image_size {
+        let take = (image_size - pos).min(buf.len() as u64) as usize;
+        reader.read(pos, &mut buf[..take])?;
+        dst_file.write_all(&buf[..take])?;
+        hasher.update(&buf[..take]);
+        pos += take as u64;
+    }
+    dst_file.sync_all()?;
+    flush_block_cache(&dst_file, is_block)?;
+    drop(dst_file);
+
+    let source_sha256 = format!("{:x}", hasher.finalize());
+    if let Some(sc) = &sidecar
+        && container_format.is_none()
+        && sc.sha256 != source_sha256
+    {
+        return Err(Error::Invalid(format!(
+            "written source SHA-256 ({source_sha256}) disagrees with sidecar ({})",
+            sc.sha256
+        )));
+    }
+    src.recheck()?;
+
+    let verified_sha256 = if verify {
+        let mut check_reader = BlockReader::open_raw(&target_src.path, &opened_meta)?;
+        let digest = hash_reader_prefix(&mut check_reader, image_size)?;
+        if digest != source_sha256 {
+            return Err(Error::Invalid(format!(
+                "post-write SHA-256 verification failed: wrote {source_sha256}, read back {digest}"
+            )));
+        }
+        Some(digest)
+    } else {
+        None
+    };
+
+    let report = serde_json::json!({
+        "mode": "written",
+        "written": true,
+        "bytes_written": image_size,
+        "source": src.path.to_string_lossy(),
+        "container_format": container_format,
+        "image_scope": image_scope.as_str(),
+        "table_kind": img_table.name(),
+        "filesystem": img_fs,
+        "target": target_src.path.to_string_lossy(),
+        "target_kind": target_src.kind,
+        "target_scope": target_scope.as_str(),
+        "image_size_bytes": image_size,
+        "target_size_bytes": target_size,
+        "source_sha256": source_sha256,
+        "verified": verify,
+        "verified_sha256": verified_sha256,
+        "warnings": warnings,
+    });
+    if opts.json {
+        return output.report(&report);
+    }
+    let mut stdout = io::stdout().lock();
+    writeln!(
+        stdout,
+        "Wrote {image_size} bytes ({}) to {} ({})",
+        image_scope.as_str(),
+        target_src.path.display(),
+        target_scope.as_str()
+    )?;
+    writeln!(
+        stdout,
+        "SHA-256: {source_sha256} (verified: {})",
+        if verify { "yes" } else { "skipped" }
+    )?;
+    Ok(())
+}
+
+fn hash_reader(reader: &mut BlockReader) -> Result<String> {
+    hash_reader_prefix(reader, reader.length)
+}
+
+fn hash_reader_prefix(reader: &mut BlockReader, len: u64) -> Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; COPY_CHUNK];
+    let mut pos = 0u64;
+    while pos < len {
+        let take = (len - pos).min(buf.len() as u64) as usize;
+        reader.read(pos, &mut buf[..take])?;
+        hasher.update(&buf[..take]);
+        pos += take as u64;
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn open_create_new_nofollow(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    }
+    Ok(opts.open(path)?)
+}
+
+fn open_rw_nofollow(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    }
+    Ok(opts.open(path)?)
+}
+
+fn open_target_write(path: &Path, is_block: bool) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut flags = libc::O_CLOEXEC | libc::O_NOFOLLOW;
+        if is_block {
+            flags |= libc::O_EXCL | libc::O_NONBLOCK;
+        }
+        opts.custom_flags(flags);
+    }
+    #[cfg(not(unix))]
+    let _ = is_block;
+    opts.open(path).map_err(|e| {
+        Error::Output(format!(
+            "cannot open target {} for writing: {e}",
+            path.display()
+        ))
+    })
+}
+
+#[cfg(unix)]
+fn is_block_device(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    meta.file_type().is_block_device()
+}
+
+#[cfg(not(unix))]
+fn is_block_device(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn block_capacity(target: &Source) -> Result<u64> {
+    platform::image_export::exclusive_capacity(target)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn block_capacity(_target: &Source) -> Result<u64> {
+    Err(Error::Output(
+        "block-device writing is supported only on Linux".into(),
+    ))
+}
+
+#[cfg(unix)]
+fn verify_target_identity(expected: &Source, actual: &fs::Metadata, is_block: bool) -> Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if is_block && !actual.file_type().is_block_device() {
+        return Err(Error::Output("target is no longer a block device".into()));
+    }
+    if (actual.dev(), actual.ino(), actual.rdev())
+        != (
+            expected.metadata.dev(),
+            expected.metadata.ino(),
+            expected.metadata.rdev(),
+        )
+    {
+        return Err(Error::Output(
+            "target identity changed before writing".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn verify_target_identity(
+    _expected: &Source,
+    _actual: &fs::Metadata,
+    _is_block: bool,
+) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn flush_block_cache(file: &File, is_block: bool) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    if !is_block {
+        return Ok(());
+    }
+    // SAFETY: BLKFLSBUF takes no pointer argument and acts only on the checked writable target fd.
+    if unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            linux_raw_sys::ioctl::BLKFLSBUF as libc::Ioctl,
+            0,
+        )
+    } < 0
+    {
+        return Err(Error::Invalid(format!(
+            "cannot invalidate block target cache before readback: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn flush_block_cache(_file: &File, _is_block: bool) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn refuse_system_disk(target_path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let target_rdev = fs::metadata(target_path)?.rdev();
+    let target_disk = parent_disk_rdev(target_rdev);
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|e| Error::Live(format!("cannot check system mounts before write: {e}")))?;
+    for line in mountinfo.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let mount_point = fields[4];
+        if !matches!(
+            mount_point,
+            "/" | "/boot" | "/boot/efi" | "/usr" | "/var" | "/home"
+        ) {
+            continue;
+        }
+        if let Some((maj, min)) = fields[2].split_once(':')
+            && let (Ok(maj), Ok(min)) = (maj.parse::<u32>(), min.parse::<u32>())
+        {
+            let dev = libc::makedev(maj, min);
+            if dev == target_rdev || parent_disk_rdev(dev) == target_disk && target_disk.is_some() {
+                return Err(Error::Output(format!(
+                    "target {} belongs to a system disk hosting {mount_point}",
+                    target_path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn parent_disk_rdev(dev: u64) -> Option<u64> {
+    let link = PathBuf::from(format!(
+        "/sys/dev/block/{}:{}",
+        libc::major(dev),
+        libc::minor(dev)
+    ));
+    let node = fs::canonicalize(link).ok()?;
+    let disk = if node.join("partition").try_exists().ok()? {
+        node.parent()?
+    } else {
+        node.as_path()
+    };
+    let text = fs::read_to_string(disk.join("dev")).ok()?;
+    let (maj, min) = text.trim().split_once(':')?;
+    Some(libc::makedev(maj.parse().ok()?, min.parse().ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn refuse_system_disk(_target_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Expose `cli::Cmd` help alias check cleanly (kept here to avoid unused warnings).
+#[allow(dead_code)]
+fn _cli_ref(_: &cli::Cli) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_loop_handles_bad_sectors_unplug_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("copy.img");
+        let map_path = dir.path().join("copy.map.json");
+        let source_bytes: Vec<u8> = (0..16 * 1024)
+            .map(|i| ((i * 31 + 7) & 0xFF) as u8)
+            .collect();
+        let bad_start = 4096u64;
+        let bad_len = 512u64;
+        let total = source_bytes.len() as u64;
+
+        // First attempt: records a bad sector at 4096..4608, then unplugs at 8192.
+        let mut out_file = open_create_new_nofollow(&out_path).unwrap();
+        let mut pos = 0u64;
+        let mut bad_ranges = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut cp = CopyCheckpoint {
+            version: 1,
+            scope: Scope::WholeDisk,
+            source_offset: 0,
+            source_size: total,
+            source_sample_sha256: Some("abc".into()),
+            copied_bytes: 0,
+            bad_ranges: Vec::new(),
+            complete: false,
+        };
+        let err = copy_loop(
+            &mut pos,
+            total,
+            4096,
+            |off, buf| {
+                if off == 8192 {
+                    return Err(Error::Gone("usb unplugged".into()));
+                }
+                buf.copy_from_slice(&source_bytes[off as usize..off as usize + buf.len()]);
+                let mut found = Vec::new();
+                if off == bad_start {
+                    buf[..bad_len as usize].fill(0);
+                    found.push(RecordedRange {
+                        offset: bad_start,
+                        length: bad_len,
+                    });
+                }
+                Ok(found)
+            },
+            &mut out_file,
+            &mut hasher,
+            &mut bad_ranges,
+            &mut cp,
+            &map_path,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), 23);
+        cp.copied_bytes = pos;
+        cp.bad_ranges = bad_ranges.clone();
+        write_json_atomic(&map_path, &cp).unwrap();
+        assert_eq!(pos, 8192);
+        assert_eq!(bad_ranges.len(), 1);
+
+        // Resume from checkpoint map without unplugging.
+        let loaded: CopyCheckpoint = read_json_bounded(&map_path).unwrap();
+        assert_eq!(loaded.copied_bytes, 8192);
+        assert!(!loaded.complete);
+        let mut out_file = open_rw_nofollow(&out_path).unwrap();
+        let mut hasher = Sha256::new();
+        hash_prefix(&mut out_file, loaded.copied_bytes, &mut hasher).unwrap();
+        let mut pos = loaded.copied_bytes;
+        let mut bad_ranges = loaded.bad_ranges.clone();
+        let mut cp = loaded;
+        copy_loop(
+            &mut pos,
+            total,
+            4096,
+            |off, buf| {
+                buf.copy_from_slice(&source_bytes[off as usize..off as usize + buf.len()]);
+                Ok(Vec::new())
+            },
+            &mut out_file,
+            &mut hasher,
+            &mut bad_ranges,
+            &mut cp,
+            &map_path,
+        )
+        .unwrap();
+        let got_sha = format!("{:x}", hasher.finalize());
+
+        let mut expected = source_bytes;
+        expected[bad_start as usize..(bad_start + bad_len) as usize].fill(0);
+        let expected_sha = format!("{:x}", Sha256::digest(&expected));
+        assert_eq!(got_sha, expected_sha);
+        assert_eq!(fs::read(&out_path).unwrap(), expected);
+        assert_eq!(bad_ranges.len(), 1);
+        assert_eq!(bad_ranges[0].offset, bad_start);
+        assert_eq!(bad_ranges[0].length, bad_len);
+    }
+
+    #[test]
+    fn merge_ranges_coalesces_adjacent_and_overlapping_bad_sectors() {
+        let mut ranges = Vec::new();
+        merge_ranges(
+            &mut ranges,
+            [
+                RecordedRange {
+                    offset: 1024,
+                    length: 512,
+                },
+                RecordedRange {
+                    offset: 512,
+                    length: 512,
+                },
+                RecordedRange {
+                    offset: 1280,
+                    length: 512,
+                },
+                RecordedRange {
+                    offset: 4096,
+                    length: 512,
+                },
+                RecordedRange {
+                    offset: 8192,
+                    length: 0,
+                },
+            ],
+        );
+        assert_eq!(
+            ranges,
+            vec![
+                RecordedRange {
+                    offset: 512,
+                    length: 1280,
+                },
+                RecordedRange {
+                    offset: 4096,
+                    length: 512,
+                },
+            ]
+        );
+    }
+}

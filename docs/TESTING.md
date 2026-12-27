@@ -171,3 +171,13 @@ Every NTFS image is built in Rust code strictly from public format documentation
 `cargo test --locked --test ntfs` (3 tests) runs the real binary with an empty `PATH` on MBR-wrapped NTFS (listing via `devices`, `inspect --live-tree` with SHA-256 and ADS/EFS, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, and `dump` SHA-256 comparison with unchanged source image), backup boot sector fallback + BitLocker refusal, and GPT NTFS partition detection. `cargo test --locked --bin necrofs tui::tests::an_ntfs` checks the TUI open/scan/preview/trace path in English and Korean.
 
 Not done: volumes formatted by Windows or `mkntfs`.
+
+## Virtual disk containers and imaging
+
+Every container image and imaging test runs solely on synthetic bytes built in Rust (`tests/common/containers.rs`) and temporary regular files. No real `/dev` devices, `mount`, `losetup`, `sudo`, or external VM tools are used.
+
+- `cargo test --locked --bin necrofs -- disk::container image::` covers byte-for-byte round-trips across VHD (fixed/dynamic), VHDX (fixed/dynamic), QCOW1, QCOW2 (v2/v3 with deflate + zero clusters), VMDK (monolithicSparse, streamOptimized, single-extent flat descriptor), VDI (fixed/dynamic), and DMG (raw/zero/zlib/LZFSE) without file extensions; honest refusals for differencing/backing/encrypted/unsupported-codec/path-traversal inputs; `QCOW2_DIRTY` warning; 300-round random-corruption fuzzing under a 60-second budget; and `image create` bad-sector retry, unplug (`SOURCE_GONE`), resume, and range-merging unit tests.
+- `cargo test --locked --test containers` runs the real `necrofs` binary on Ext4 inside QCOW2 v3/VHD fixed, FAT32 inside VHD dynamic/VDI dynamic/VMDK sparse, NTFS MBR inside VHDX dynamic/VMDK streamOptimized, and HFS+/APFS inside DMG (zlib+LZFSE), checking `devices --source`, `inspect`, `scan`, and `dump` SHA-256 equality with unchanged containers.
+- `cargo test --locked --test imaging` verifies `necrofs image create` (`whole_disk`, `partition`, container unpack, resume, exit 20 same-storage refusal) and `necrofs image write` (default dry-run, missing flag refusal exit 22, unconditional `--agent` refusal `HUMAN_REQUIRED` exit 22, `SCOPE_MISMATCH` exit 20, oversized refusal exit 20, and container-to-raw write with read-back SHA-256 verification).
+
+Not done: containers written by QEMU, Hyper-V, VMware, VirtualBox, or macOS `hdiutil`.

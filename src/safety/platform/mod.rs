@@ -99,6 +99,11 @@ pub(crate) trait ReadOnlyInput: Sized {
     fn sector_size(&self) -> u32;
     /// Classify a failed read. May ask the device whether it is still there.
     fn fault(&self, error: &io::Error) -> Fault;
+    /// Report whether this handle refers to a physical/kernel block or raw character device
+    /// rather than a regular file. Regular files may be probed as virtual disk containers.
+    fn is_device(&self) -> bool {
+        false
+    }
     /// Report whether the device behind this handle still exists. Asked after every failed
     /// read: a failed read on a device that is gone means "unplugged", not "bad sector",
     /// whatever error code came back. An image file is always present.
