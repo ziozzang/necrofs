@@ -210,7 +210,19 @@ impl Storage {
 
 pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
     allowed(path, range)?;
-    let e = evidence(path, range)?;
+    let (source, mut reader) = selection(range).open(path)?;
+    if crate::fs_fat::app::is_fat(&reader) {
+        let (block_size, mut warnings) = crate::fs_fat::app::opened(&source, &mut reader)?;
+        warnings.extend(source.warnings());
+        if !reader.bad_ranges.is_empty() {
+            warnings.push("BAD_RANGES".into());
+        }
+        return Ok(Opened {
+            block_size,
+            warnings,
+        });
+    }
+    let e = Evidence::open(source, reader)?;
     let mut warnings: Vec<String> = e.fs.warnings().into_iter().map(Into::into).collect();
     warnings.extend(e.source.warnings());
     if e.source.discard == Some(true) {
@@ -244,6 +256,30 @@ pub(super) fn scan(
     progress: &Progress,
 ) -> Result<Scanned> {
     let options = everything(path, range, catalog);
+    let (source, mut reader) = options.region.open(path)?;
+    if crate::fs_fat::app::is_fat(&reader) {
+        // No journal: the trace panel has no transactions to show.
+        if depth == Depth::Quick {
+            let (rows, warnings, _) =
+                crate::fs_fat::app::quick_rows(&source, &mut reader, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        let full = crate::fs_fat::app::inventory(&options, false, progress, (source, reader))?;
+        return Ok(Scanned {
+            rows: full.view.rows,
+            warnings: full.view.warnings,
+            trace: Trace::default(),
+            resumed: false,
+            limits: Vec::new(),
+        });
+    }
+    drop((source, reader));
     if depth == Depth::Quick {
         let (source, reader) = options.region.open(path)?;
         let quick = recover::quick_evidence(source, reader, progress)?;
@@ -293,7 +329,11 @@ pub(super) fn stream(
     out: &mut impl Write,
     progress: &Progress,
 ) -> Result<String> {
-    let mut e = evidence(path, range)?;
+    let (source, mut reader) = selection(range).open(path)?;
+    if crate::fs_fat::app::is_fat(&reader) {
+        return crate::fs_fat::app::stream(&mut reader, event, &mut progress.watch(out), progress);
+    }
+    let mut e = Evidence::open(source, reader)?;
     let mut recovery = Recovery::for_dump(&mut e.reader, &e.fs, progress)?;
     Ok(recovery
         .stream(event, &mut progress.watch(out))?

@@ -624,3 +624,21 @@ cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targe
 cargo test --locked --no-fail-fast                    exit 0: 20 programs, 241 passed, 0 failed, 0 ignored
 on a physical Mac: unit tests 153 passed (4 need Linux tools), portable 7 passed, screen 7 passed
 ```
+
+## FAT와 exFAT
+
+exFAT, FAT32, FAT16, FAT12는 새 `src/fs_fat`이 읽는다(SPEC 6.13, D97~D106). 그림 파일은 모두 시험이 만들었고 도구, 마운트, 장치는 쓰지 않았다. 지운 파일은 VERIFIED가 되지 않는다. Linux 개발 기계에서 확인한 것:
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --all-targets -- -D warnings             exit 0
+cargo test                                            exit 0: 21 programs, 263 passed, 0 failed, 0 ignored
+  새로 생긴 것: fs_fat:: 19개(무작위로 망가뜨린 그림 파일 490개, 볼륨 전체를 도는 FAT 고리), tui 1개, tests/fat.rs 2개
+cargo check --locked --all-targets --target x86_64-pc-windows-gnu        exit 0
+cargo check/clippy --all-targets --target x86_64-apple-darwin, aarch64-apple-darwin, x86_64-pc-windows-msvc
+                                                      exit 0 (그 시스템의 C 헤더가 없어 SQLite C 파일은 빈 목적 파일로 대신함)
+cargo check --target x86_64-unknown-linux-musl --bin necrofs --test fat  exit 0
+cargo check --all-targets --target x86_64-unknown-linux-musl            tests/tui.rs에서 실패(ioctl 인자 형), 이번 작업과 무관하게 전부터 그대로
+```
+
+하지 않은 것: Windows, macOS, 카메라, mkfs.fat, mkexfatfs가 만든 볼륨. macOS와 Windows에서는 컴파일 말고는 아무것도 돌리지 않았다.

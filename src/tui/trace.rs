@@ -213,6 +213,9 @@ pub(super) fn describe(
     }
 
     names(&mut r, found, row, l);
+    if e.evidence.engine == Engine::Directory {
+        directory_entry(&mut r, e, l);
+    }
     damage(&mut r, found, row, block_size, l);
 
     let others = found.relatives(row);
@@ -301,6 +304,49 @@ fn names(r: &mut Report, found: &Findings, row: usize, l: Lang) {
     }
 }
 
+/// FAT and exFAT: what the surviving directory entry records, and what was assumed.
+fn directory_entry(r: &mut Report, e: &crate::fs_ext::history::Event, l: Lang) {
+    r.heading(l.t("■ How the file was found"));
+    r.add(
+        Tone::Bad,
+        if e.evidence.confidence == "RECORDED_RUN" {
+            l.t("The deleted entry records where all of its clusters were. Nothing records whether they still hold its bytes.")
+        } else {
+            l.t("Only the first cluster is recorded. The others are assumed to follow it. This is a guess.")
+        },
+    );
+    r.add(
+        Tone::Plain,
+        l.t("FAT and exFAT keep no journal and no deletion time, so no file is verified."),
+    );
+    for flag in &e.evidence.flags {
+        let text = match flag.as_str() {
+            "CONTIG_ASSUMED" => l.t("clusters assumed to be consecutive"),
+            "FAT_CHAIN_UNCONFIRMED" => l.t("cluster chain left in the FAT, not confirmed"),
+            "NO_FAT_CHAIN" => l.t("stored in one piece, as the entry records"),
+            "IN_DELETED_FOLDER" => l.t("listed in a deleted folder"),
+            "REUSED_BY_LIVE_FILE" => l.t("some clusters now belong to a live file"),
+            "CLUSTERS_IN_USE" => l.t("some clusters are marked in use"),
+            "FAT_COPIES_DISAGREE" => l.t("the FAT copies differ along its chain"),
+            "TIME_ZONE_UNKNOWN" => l.t("time stored without a time zone, shown as UTC"),
+            "VALID_DATA_LENGTH_SHORT" => l.t("the end was never written and reads as zeros"),
+            "RUN_PAST_VOLUME_END" => l.t("the clusters run past the end of the volume"),
+            "LOW_CONFIDENCE" => continue,
+            other => other,
+        };
+        r.add(Tone::Plain, &format!("· {}", text::show(text.as_bytes())));
+    }
+    if !e.evidence.reused_by.is_empty() {
+        r.add(Tone::Bad, l.t("Now used by:"));
+        for path in e.evidence.reused_by.iter().take(MOST) {
+            r.add(Tone::Bad, &format!("  {}", text::name(path)));
+        }
+    }
+    for detail in e.evidence.details.iter().take(MOST) {
+        r.add(Tone::Plain, &text::show(detail.as_bytes()));
+    }
+}
+
 fn damage(r: &mut Report, found: &Findings, row: usize, block_size: u64, l: Lang) {
     let c = &found.rows[row];
     let holes = holes(c, block_size);
@@ -337,7 +383,11 @@ fn damage(r: &mut Report, found: &Findings, row: usize, block_size: u64, l: Lang
     let runs = &c.event.runs;
     r.heading(&format!(
         "{} ({})",
-        l.t("■ Location: file block → disk block"),
+        if c.event.evidence.engine == Engine::Directory {
+            l.t("■ Location: file cluster → disk cluster")
+        } else {
+            l.t("■ Location: file block → disk block")
+        },
         runs.len()
     ));
     for run in runs.iter().take(MOST) {

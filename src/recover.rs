@@ -31,24 +31,41 @@ use std::{
 pub(crate) struct Sentinel<'a> {
     source: &'a Source,
     superblock: Vec<u8>,
+    /// Where the watched bytes start: the Ext superblock, or the FAT boot area.
+    at: u64,
 }
 
 impl<'a> Sentinel<'a> {
     /// Remember the source as it is before the first read phase.
     pub(crate) fn new(source: &'a Source, reader: &mut BlockReader) -> Result<Self> {
-        let mut superblock = vec![0; 1024];
-        reader.read(1024, &mut superblock)?;
-        Ok(Self { source, superblock })
+        Self::watch(source, reader, 1024, 1024)
+    }
+
+    /// Watch `len` bytes at `at` instead of the Ext superblock. FAT and exFAT keep their
+    /// mount state in the boot sector, FSInfo and the first FAT entries.
+    pub(crate) fn watch(
+        source: &'a Source,
+        reader: &mut BlockReader,
+        at: u64,
+        len: usize,
+    ) -> Result<Self> {
+        let mut superblock = vec![0; len];
+        reader.read(at, &mut superblock)?;
+        Ok(Self {
+            source,
+            superblock,
+            at,
+        })
     }
 
     /// Fail when the source no longer is what the first look showed. Call between read
     /// phases and before reporting. The caller discards its results on failure.
     pub(crate) fn check(&self, reader: &mut BlockReader) -> Result<()> {
-        self.verify(|out| reader.read(1024, out))
+        self.verify(|out| reader.read(self.at, out))
     }
 
     fn verify(&self, read: impl FnOnce(&mut [u8]) -> Result<()>) -> Result<()> {
-        let mut now = vec![0; 1024];
+        let mut now = vec![0; self.superblock.len()];
         if let Err(changed) = self.source.recheck() {
             // A disk that was pulled out loses its path first, which looks like any other
             // change of the source. A read through the open device tells the two apart.
@@ -96,7 +113,7 @@ const READ_AHEAD: usize = 4;
 /// Hash the selected bytes front to back. One thread reads ahead in large sequential reads
 /// whose size follows the measured speed; this thread hashes. At most `READ_AHEAD` + 2
 /// chunks of `Pace::MAX` bytes exist at a time. The digest does not depend on the chunking.
-fn digest(
+pub(crate) fn digest(
     reader: &mut BlockReader,
     progress: &Progress,
     mut quiet: Option<&mut QuietBlocks>,
@@ -570,6 +587,9 @@ pub(crate) fn quick_evidence(
 /// Reads the journal, the replayed metadata it refers to and the candidates' data blocks.
 pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()> {
     let (source, reader) = opts.region.open(&opts.source)?;
+    if crate::fs_fat::app::is_fat(&reader) {
+        return crate::fs_fat::app::quick_scan(&opts, output, (source, reader));
+    }
     let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
     let (input, history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
@@ -724,6 +744,11 @@ pub(crate) fn full_inventory<T>(
 /// Build or reopen a source-bound catalog and summarize the selected candidates.
 /// A new catalog is built by a full scan that continues from its last checkpoint if interrupted.
 pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Result<()> {
+    let (source, reader) = opts.region.open(&opts.source)?;
+    if crate::fs_fat::app::is_fat(&reader) {
+        return crate::fs_fat::app::scan(&opts, output, list, (source, reader));
+    }
+    drop((source, reader));
     let found = full_inventory(&opts, list, &Progress::new(output.agent), |_| ())?;
     let (input, digest, mut view) = (found.input, found.digest, found.view);
     let limits_reached = found.limits_reached;
@@ -899,6 +924,16 @@ pub(crate) fn export_files(
     let (source, reader) = opts.scan.region.open(&opts.scan.source)?;
     source.guard_catalog(&opts.scan.catalog)?;
     let destination = Destination::check(opts, &source)?;
+    if crate::fs_fat::app::is_fat(&reader) {
+        return crate::fs_fat::app::export(
+            opts,
+            picked,
+            progress,
+            planned,
+            (source, reader),
+            destination,
+        );
+    }
     let mut input = Evidence::open(source, reader)?;
     let keep = if opts.dry_run {
         Keep::Nothing
@@ -960,14 +995,85 @@ pub(crate) fn export_files(
             }
         }
     }
-    let target = &destination.path;
+    let size_bytes = plan.size_bytes;
+    let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, progress)?;
+    let staged = stage(
+        opts,
+        &destination,
+        &input.source,
+        Written {
+            digest,
+            view,
+            size_bytes,
+            limits_reached,
+        },
+        progress,
+        &mut recovery,
+    )?;
+    drop(recovery);
+    publish(
+        staged,
+        &destination,
+        &input.source,
+        &mut input.reader,
+        progress,
+    )
+}
+
+/// Writes recovered bytes for one candidate: Ext from its block map, FAT and exFAT from
+/// their cluster map. The status, damage and hash must come out as the catalog has them.
+pub(crate) trait Files {
+    fn stream(&mut self, event: history::Event, out: &mut dyn Write) -> Result<Candidate>;
+}
+
+impl Files for Recovery<'_> {
+    fn stream(&mut self, event: history::Event, mut out: &mut dyn Write) -> Result<Candidate> {
+        Recovery::stream(self, event, &mut out)
+    }
+}
+
+/// What a dump writes: the selected rows of a source-bound inventory.
+pub(crate) struct Written {
+    pub(crate) digest: String,
+    pub(crate) view: Snapshot,
+    pub(crate) size_bytes: u64,
+    pub(crate) limits_reached: Vec<catalog::ReachedLimit>,
+}
+
+/// A dump written into its private staging directory, not yet published.
+pub(crate) struct Staged {
+    staging: tempfile::TempDir,
+    formatter: Option<export::Formatter>,
+    manifest: Vec<serde_json::Value>,
+    result: serde_json::Value,
+    log: File,
+    file: File,
+    digest: String,
+    limits_reached: Vec<catalog::ReachedLimit>,
+}
+
+/// Write every selected file, the log and the manifest into a private staging directory.
+pub(crate) fn stage(
+    opts: &Dump,
+    destination: &Destination,
+    source: &Source,
+    written: Written,
+    progress: &Progress,
+    recovery: &mut dyn Files,
+) -> Result<Staged> {
+    let Written {
+        digest,
+        view,
+        size_bytes,
+        limits_reached,
+    } = written;
+    let disk = opts.target_kind != TargetKind::Directory;
     let parent = &destination.parent;
     let staging = crate::safety::platform::output::private_dir(parent, ".necrofs-")?;
-    input.source.assert_not_on_source(staging.path())?;
+    source.assert_not_on_source(staging.path())?;
     let mut formatter = disk
-        .then(|| export::Formatter::start(&destination, opts, staging.path(), plan.size_bytes))
+        .then(|| export::Formatter::start(destination, opts, staging.path(), size_bytes))
         .transpose()?;
-    let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, progress)?;
     let mut manifest = Vec::new();
     let mut names = names::Mapper::for_output(opts.portable_names);
     let file_count = view.rows.len() as u64;
@@ -986,7 +1092,7 @@ pub(crate) fn export_files(
             written.advance()?;
             computed
         } else {
-            write_directory_file(&mut recovery, &c, &path, &mut written, checked.as_mut())?
+            write_directory_file(recovery, &c, &path, &mut written, checked.as_mut())?
         };
         if computed.content_sha256 != c.content_sha256
             || computed.event.status != c.event.status
@@ -1024,11 +1130,42 @@ pub(crate) fn export_files(
     let mut file = File::create_new(staging.path().join("manifest.json"))?;
     serde_json::to_writer_pretty(&mut file, &result)?;
     writeln!(file)?;
-    if self::digest(&mut input.reader, progress, None)? != digest {
+    Ok(Staged {
+        staging,
+        formatter,
+        manifest,
+        result,
+        log,
+        file,
+        digest,
+        limits_reached,
+    })
+}
+
+/// Check that the source did not change while it was written out, then publish the dump.
+pub(crate) fn publish(
+    staged: Staged,
+    destination: &Destination,
+    source: &Source,
+    reader: &mut BlockReader,
+    progress: &Progress,
+) -> Result<Option<Exported>> {
+    let Staged {
+        staging,
+        formatter,
+        manifest,
+        result,
+        log,
+        file,
+        digest,
+        limits_reached,
+    } = staged;
+    let target = &destination.path;
+    if self::digest(reader, progress, None)? != digest {
         return Err(Error::Invalid("source changed during dump".into()));
     }
-    input.source.recheck()?;
-    if input.reader.impaired() && manifest.iter().any(|row| row["ok"] == true) {
+    source.recheck()?;
+    if reader.impaired() && manifest.iter().any(|row| row["ok"] == true) {
         return Err(Error::Invalid(
             "read errors during dump invalidate verified files".into(),
         ));
@@ -1060,9 +1197,9 @@ pub(crate) fn export_files(
             },
         );
         let image = formatter.finish(staging.path())?;
-        destination.publish(&input.source, image, &expected, progress)?;
+        destination.publish(source, image, &expected, progress)?;
     } else {
-        input.source.assert_not_on_source(target)?;
+        source.assert_not_on_source(target)?;
         // Windows cannot rename a directory while files inside it are open.
         drop((log, file));
         crate::safety::platform::output::publish_dir(staging.path(), target)?;
@@ -1077,7 +1214,7 @@ pub(crate) fn export_files(
 }
 
 fn write_directory_file(
-    recovery: &mut Recovery<'_>,
+    recovery: &mut dyn Files,
     c: &Candidate,
     path: &Path,
     written: &mut crate::progress::Phase<'_>,

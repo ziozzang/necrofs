@@ -1,6 +1,6 @@
 # necrofs
 
-Recover deleted files, with their names, from Ext3 and Ext4 disks. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know Ext, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
+Recover deleted files, with their names, from Ext3 and Ext4 disks, and from the exFAT, FAT32 and FAT16 of USB sticks and memory cards. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 
@@ -21,6 +21,15 @@ Download the archive for your system from the [releases page](https://github.com
 The programs are not signed. If macOS refuses to open it, run `xattr -d com.apple.quarantine necrofs` in the unpacked folder. If Windows shows a SmartScreen warning, choose "More info", then "Run anyway".
 
 To build it yourself you need Rust (tested with 1.100) and a C compiler: `cargo build --release`.
+
+To update an installed binary from GitHub Releases (verifying `SHA256SUMS` before replacing):
+
+```sh
+necrofs update --check   # check whether a newer release exists
+necrofs update           # download, verify SHA-256, and replace this binary
+```
+
+Interactive CLI runs check for a newer release once per day in the background (silently skipped offline, in pipes, in `--agent` mode, in the TUI, or when `NECROFS_NO_UPDATE_CHECK=1` is set).
 
 ## Quick start
 
@@ -50,10 +59,29 @@ Verified files go to `files/`, damaged or uncertain ones to `files_partial/`, an
 - Bring back data that was overwritten, or erased by TRIM, which SSDs do soon after a deletion.
 - Name every file. What is found only in free space often has no name, or a guessed one marked as such.
 - Read LVM volumes, software RAID members and encrypted volumes. It recognizes them and says so.
-- Read anything but Ext2, Ext3 and Ext4.
+- Read anything but Ext2, Ext3, Ext4, exFAT, FAT32, FAT16 and FAT12.
+- Promise that a file from exFAT or FAT is intact. These formats keep no record of deletions, so such files are at best "unverified": the name, size and first cluster survive, and where the rest of a larger file was is often assumed. Files whose space is used again are marked damaged and the file now using it is named. See [FAT and exFAT](#fat-and-exfat).
 - Write recovered files to a new Ext image or a block device outside Linux.
 
 It is new software. Work on an image of the disk when you can. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what was tried on a real machine and what was not; no physical USB disk has been tried yet.
+
+## FAT and exFAT
+
+USB sticks, SD cards and cameras mostly use exFAT or FAT32. necrofs finds them by their boot sector, on a whole stick, in a partition, or from the backup copy when the first sector is damaged, and reads them with the same commands and the same screen.
+
+- Deleted files are found from the directory entries that survive deletion, with their long names. A deleted folder is entered when its first cluster still looks like a folder.
+- Nothing is ever "verified": there is no journal. `confidence` says `RECORDED_RUN` when the entry records every cluster (one-cluster files, and exFAT files stored in one piece) and `HEURISTIC` when the rest was assumed to follow the first cluster. Read `flags` and `details` for each file.
+- Damaged tables are compared copy against copy (the two FATs, exFAT's backup boot region) and the report says which was used. Loops and out-of-range links in cluster chains are stopped and reported.
+- `journal` and `timeline` have nothing to show and say so. No deletion time is recorded.
+
+```sh
+necrofs devices --source /dev/sdc                                  # shows exfat or fat32 and a --partition
+necrofs scan --source /dev/sdc --partition 1 --catalog /other-disk/stick.sqlite
+necrofs filter --source /dev/sdc --partition 1 --catalog /other-disk/stick.sqlite --filter engine:directory
+necrofs dump --source /dev/sdc --partition 1 --catalog /other-disk/stick.sqlite --target /other-disk/recovered
+```
+
+Only images built by the tests have been read so far, not a stick written by Windows, a Mac or a camera.
 
 ## The screen
 

@@ -7,6 +7,7 @@ pub(crate) mod jbd2;
 pub(crate) mod layout;
 pub(crate) mod live;
 mod mapping;
+pub(crate) use mapping::Run;
 pub(crate) mod recovery;
 pub(crate) mod superblock;
 mod volume;
@@ -18,6 +19,7 @@ mod formats;
 mod auxiliary;
 mod directory_names;
 mod naming;
+pub(crate) use naming::NameStatus;
 
 /// Continue a CRC32C the way the kernel does: no inversion before or after.
 fn kernel_crc32c(previous: u32, data: &[u8]) -> u32 {

@@ -911,7 +911,19 @@ impl App {
         }
     }
 
+    /// Positions in `ENGINES` the filter offers. FAT and exFAT results come from one engine
+    /// only, so the dialog lists it alone; Ext results keep the four Ext engines.
+    fn shown_engines(&self) -> Vec<usize> {
+        let fat = self.found.as_ref().is_some_and(|f| {
+            f.rows
+                .iter()
+                .any(|c| c.event.evidence.engine == crate::fs_ext::history::Engine::Directory)
+        });
+        if fat { vec![4] } else { (0..4).collect() }
+    }
+
     fn filter_form(&mut self) {
+        let shown = self.shown_engines();
         let Some(list) = &self.list else {
             return self.no_results();
         };
@@ -922,7 +934,13 @@ impl App {
             input: Input::new(&value),
         };
         let time = |t: Option<i64>| t.map(text::when).unwrap_or_default();
-        let short_engines = [l.t("journal"), l.t("orphan"), l.t("carved"), "Git/Vim"];
+        let short_engines = [
+            l.t("journal"),
+            l.t("orphan"),
+            l.t("carved"),
+            "Git/Vim",
+            "FAT/exFAT",
+        ];
         let fields = vec![
             Field::Note(
                 l.t("Only files matching every condition are shown. Marks are kept. Dates: 2026-01-31 or 2026-01-31 09:30",
@@ -945,10 +963,9 @@ impl App {
             },
             Field::Checks {
                 label: l.t("Found by").into(),
-                items: short_engines
+                items: shown
                     .iter()
-                    .zip(f.engines)
-                    .map(|(s, on)| ((*s).to_owned(), on))
+                    .filter_map(|&i| Some(((*short_engines.get(i)?).to_owned(), *f.engines.get(i)?)))
                     .collect(),
                 at: 0,
             },
@@ -985,14 +1002,21 @@ impl App {
                     .map_err(|_| l.t("The owner must be a number.").to_owned())?,
             ),
         };
-        let flags = |nth: usize| -> [bool; 4] { form.checks(nth).try_into().unwrap_or([true; 4]) };
+        let states: [bool; 4] = form.checks(0).try_into().unwrap_or([true; 4]);
+        // Engines the dialog did not offer stay accepted.
+        let mut engines = [true; 5];
+        for (&i, on) in self.shown_engines().iter().zip(form.checks(1)) {
+            if let Some(slot) = engines.get_mut(i) {
+                *slot = on;
+            }
+        }
         Ok(Filter {
             after: time(0, l.t("Deleted from"))?,
             before: time(1, l.t("Deleted before"))?,
             uid,
             name: form.input(3).trim().to_owned(),
-            states: flags(0),
-            engines: flags(1),
+            states,
+            engines,
         })
     }
 

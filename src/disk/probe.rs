@@ -156,6 +156,9 @@ pub(super) fn ext_super(b: &[u8]) -> Option<ExtSuper> {
 
 /// Name the filesystem whose boot sector this is, when sector 0 is not a partition table.
 pub(super) fn boot_sector(first: &[u8]) -> Option<&'static str> {
+    if let Some((fat, _)) = crate::fs_fat::probe(first) {
+        return Some(fat.name());
+    }
     OTHERS
         .iter()
         .filter(|(at, _, _)| *at < 512)
@@ -218,6 +221,9 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     }
     if let Some(found) = inner {
         return (found.kind, found.label, None);
+    }
+    if let Some((fat, label)) = crate::fs_fat::probe_head(&head) {
+        return (FsKind::Fat(fat), label, None);
     }
     if let Some((_, _, name)) = OTHERS
         .iter()

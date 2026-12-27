@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ACCEPTED = {"MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Zlib", "0BSD", "Unlicense",
-            "BSD-3-Clause", "Unicode-3.0", "CC0-1.0", "BSL-1.0"}
+            "BSD-3-Clause", "Unicode-3.0", "CC0-1.0", "BSL-1.0", "ISC", "CDLA-Permissive-2.0"}
 NAMES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 HERE = Path(__file__).resolve().parent.parent
 

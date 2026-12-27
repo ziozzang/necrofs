@@ -981,3 +981,54 @@ fn progress_shows_speed_and_unreadable_ranges() {
         "{text}"
     );
 }
+
+use crate::fs_fat::tests::image as fat_image;
+
+/// A FAT or exFAT range goes through the same door as Ext: open, scan, preview and the
+/// trace panel, which says how the file was found and that it is not verified.
+#[test]
+fn an_exfat_volume_is_scanned_previewed_and_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut x = fat_image::ExFat::new();
+    let data = fat_image::pattern(9000, 1);
+    let e = x.file(x.root, "old photo.jpg", &data, false, false);
+    x.delete(&e);
+    let image = dir.path().join("stick.img");
+    std::fs::write(&image, &x.img).unwrap();
+    let mut permissions = std::fs::metadata(&image).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&image, permissions).unwrap();
+    let opened = super::link::open(&image, None).unwrap();
+    assert_eq!(opened.block_size, 4096);
+    assert!(opened.warnings.iter().any(|w| w.starts_with("NO_JOURNAL")));
+    let progress = crate::progress::Progress::new(false);
+    let catalog = dir.path().join("c.sqlite");
+    for depth in [Depth::Quick, Depth::Full] {
+        let scanned = super::link::scan(&image, None, &catalog, depth, &progress).unwrap();
+        assert_eq!(scanned.rows.len(), 1);
+        let row = &scanned.rows[0];
+        assert_eq!(row.event.status, "UNVERIFIED");
+        let mut bytes = Vec::new();
+        let hash =
+            super::link::stream(&image, None, row.event.clone(), &mut bytes, &progress).unwrap();
+        assert_eq!(bytes, data);
+        assert_eq!(hash, row.content_sha256);
+        let found = Findings::new(depth, scanned.rows, scanned.warnings, scanned.trace);
+        for (lang, heading, flag) in [
+            (
+                Lang::EN,
+                "■ How the file was found",
+                "cluster chain left in the FAT",
+            ),
+            (Lang::KO, "■ 찾은 방법", "FAT에 남은 클러스터 연결"),
+        ] {
+            let text: Vec<String> = super::trace::describe(&found, 0, 4096, lang, 200)
+                .into_iter()
+                .map(|l| l.text)
+                .collect();
+            assert!(text.iter().any(|t| t.contains(heading)), "{text:#?}");
+            assert!(text.iter().any(|t| t.contains(flag)), "{text:#?}");
+        }
+    }
+    assert!(catalog.exists());
+}
