@@ -138,6 +138,8 @@ pub(crate) enum Cmd {
     Image(crate::image::ImageArgs),
     /// Inspect or safely edit GPT/MBR partition tables (dry-run by default; disk-only writes).
     Part(crate::part::PartArgs),
+    /// Check filesystem and partition-table integrity, with selective safe offline repair (dry-run by default).
+    Check(crate::check::CheckArgs),
 }
 
 #[derive(clap::Args)]
@@ -588,6 +590,14 @@ const HELP: &[ManualEntry] = &[
         "list --source disk.img",
         "init --source disk.img --scheme gpt --dry-run",
         "resize --source disk.img --partition 1 --size 16MiB --dry-run"
+    ),
+    entry!(
+        "check",
+        "Checks GPT/MBR partition tables and all supported filesystems (Ext2/3/4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, APFS) strictly read-only by default (0 bytes written), including read-only virtual disk containers. With --repair (defaulting to --dry-run), applies selective safe repairs (header/superblock/boot restoration, FAT1->FAT2 sync, checksum/FSInfo recomputation, clean orphan bitmap reclaim) while refusing unsafe repairs (cross-linked blocks, dirty journals, broken B-trees, APFS with APFS_REPAIR_UNSUPPORTED). In-place repair requires BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE), refuses mounted/system disks and --agent writes (exit 22), and refuses container repair (READONLY_CONTAINER, exit 20).",
+        "safety",
+        "--source copy.img --json",
+        "--source disk.img --partition 1 --repair --dry-run",
+        "--source copy.img --repair --out-image repaired.img"
     ),
 ];
 

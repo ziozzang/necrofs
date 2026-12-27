@@ -102,7 +102,7 @@ impl Upcase {
 }
 
 /// Section 7.2.2: the table checksum uses the boot checksum's rotation over every byte.
-pub(super) fn table_checksum(raw: &[u8]) -> u32 {
+pub(crate) fn table_checksum(raw: &[u8]) -> u32 {
     raw.iter().fold(0u32, |sum, &b| {
         sum.rotate_right(1).wrapping_add(u32::from(b))
     })

@@ -102,6 +102,10 @@ impl Output {
                 "safety",
                 "Review staged partition changes, backup paths, and note that writes go to disk only without notifying the OS kernel.",
             ),
+            "check" => (
+                "safety",
+                "Review detected issues, repairable vs refused repairs, and run necrofs dump read-only before attempting native OS fsck/chkdsk/diskutil on unsafe corruptions.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -691,6 +695,8 @@ mod tests {
             "SYSTEM_DISK",
             "READONLY_CONTAINER",
             "part",
+            "check",
+            "APFS_REPAIR_UNSUPPORTED",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

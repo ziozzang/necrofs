@@ -156,7 +156,7 @@ impl Superblock {
             })
     }
 
-    fn parse(b: &[u8], length: u64) -> Result<Self> {
+    pub(crate) fn parse(b: &[u8], length: u64) -> Result<Self> {
         if le16(b, MAGIC)? != 0xef53 {
             return Err(Error::Invalid("missing Ext signature at 0x438".into()));
         }

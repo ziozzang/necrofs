@@ -27,7 +27,7 @@ pub(crate) fn kernel_crc32c(previous: u32, data: &[u8]) -> u32 {
 }
 
 /// Continue the kernel's CRC-16 (reflected polynomial 0xA001, no final inversion).
-fn kernel_crc16(mut crc: u16, data: &[u8]) -> u16 {
+pub(crate) fn kernel_crc16(mut crc: u16, data: &[u8]) -> u16 {
     for byte in data {
         crc ^= u16::from(*byte);
         for _ in 0..8 {

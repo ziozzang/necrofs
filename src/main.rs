@@ -1,5 +1,6 @@
 mod agent;
 mod catalog;
+mod check;
 mod cli;
 mod disk;
 mod error;

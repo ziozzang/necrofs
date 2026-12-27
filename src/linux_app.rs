@@ -354,6 +354,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Wipe(args) => crate::wipe::run(args, output),
         Cmd::Image(args) => crate::image::run(args, output),
         Cmd::Part(args) => crate::part::run(args, output),
+        Cmd::Check(args) => crate::check::run(args, output),
     }
 }
 
