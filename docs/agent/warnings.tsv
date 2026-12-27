@@ -115,3 +115,9 @@ BTRFS_CSUM_UNSUPPORTED	The Btrfs volume uses a checksum algorithm not verified i
 BTRFS_MISSING_DEVICE	The Btrfs volume or chunk references a device ID absent from the opened single-device image; stripes on missing devices cannot be read.
 BTRFS_RAID_UNSUPPORTED	The Btrfs volume or chunk uses RAID5, RAID6, or RAID10 parity/striping that cannot be reconstructed on a single-device read-only image.
 BTRFS_ORPHAN_SCAN_LIMIT	The orphan CoW leaf scan stopped at its safety cap; older unreferenced leaf nodes beyond the cap were not scanned.
+F2FS_VOLUME_DIRTY	The latest F2FS checkpoint does not carry CP_UMOUNT_FLAG; metadata reflects on-disk bytes as stored.
+F2FS_ENCRYPTED	One or more F2FS files or directories carry fscrypt encryption (F2FS_ENCRYPT_FL / F2FS_FEATURE_ENCRYPT). Encrypted payloads cannot be decrypted without the key.
+F2FS_CP_ERROR_FLAG	The latest F2FS checkpoint carries CP_ERROR_FLAG.
+F2FS_CP_FSCK_NEEDED	The latest F2FS checkpoint carries CP_FSCK_FLAG and requests fsck.f2fs.
+F2FS_ORPHAN_SCAN_LIMIT	The F2FS Main area exceeded the orphan node scan cap; later segments were not scanned.
+F2FS_WALK_LIMIT	The F2FS directory walk reached its safety bound; later entries remain unlisted.

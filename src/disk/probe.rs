@@ -32,7 +32,6 @@ const OTHERS: &[(usize, &[u8], &str)] = &[
     (1024, b"HX\x00\x05", "hfs+"),
     (4086, b"SWAPSPACE2", "swap"),
     (4086, b"SWAP-SPACE", "swap"),
-    (1024, &[0x10, 0x20, 0xf5, 0xf2], "f2fs"),
 ];
 
 fn has(b: &[u8], at: usize, signature: &[u8]) -> bool {
@@ -232,6 +231,9 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     }
     if let Some((fat, label)) = crate::fs_fat::probe_head(&head) {
         return (FsKind::Fat(fat), label, None);
+    }
+    if let Some(label) = crate::fs_f2fs::probe_head(&head) {
+        return (FsKind::F2fs, label, None);
     }
     if let Some((mac, label)) = crate::fs_mac::probe_head(&head) {
         return (FsKind::Mac(mac), label, None);

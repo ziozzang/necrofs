@@ -216,6 +216,7 @@ impl Lang {
             "btrfs_candidates" => self.t("Check Btrfs candidates"),
             "ntfs_mft" => self.t("Read MFT records"),
             "ntfs_candidates" => self.t("Check deleted MFT records"),
+            "f2fs_candidates" => self.t("Check F2FS candidates"),
             "dump_files" => self.t("Write recovered files"),
             "verify_files" => self.t("Read back and verify"),
             other => other,

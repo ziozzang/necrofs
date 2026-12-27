@@ -257,8 +257,9 @@ pub(crate) fn plan(
     let ntfs = fat.is_none() && mac.is_none() && crate::fs_ntfs::app::is_ntfs(&reader);
     let xfs = fat.is_none() && mac.is_none() && !ntfs && crate::fs_xfs::app::is_xfs(&reader);
     let btrfs = fat.is_none() && mac.is_none() && !ntfs && !xfs && crate::fs_btrfs::app::is_btrfs(&reader);
-    let fs = match (fat, mac, ntfs, xfs, btrfs) {
-        (None, None, false, false, false) => Some(Superblock::read(&mut reader)?),
+    let f2fs = fat.is_none() && mac.is_none() && !ntfs && !xfs && !btrfs && crate::fs_f2fs::app::is_f2fs(&reader);
+    let fs = match (fat, mac, ntfs, xfs, btrfs, f2fs) {
+        (None, None, false, false, false, false) => Some(Superblock::read(&mut reader)?),
         _ => None,
     };
     let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
@@ -297,6 +298,8 @@ pub(crate) fn plan(
         warnings.push("NTFS_EVIDENCE");
     } else if xfs {
         warnings.push("XFS_EVIDENCE");
+    } else if f2fs {
+        warnings.push("F2FS_EVIDENCE");
     }
     warnings.extend(attached.iter().map(String::as_str));
     if !reader.bad_ranges.is_empty() {
@@ -398,6 +401,8 @@ pub(crate) fn plan(
         k.name()
     } else if ntfs {
         "ntfs"
+    } else if f2fs {
+        "f2fs"
     } else {
         "ext"
     };

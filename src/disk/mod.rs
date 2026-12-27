@@ -64,7 +64,9 @@ pub enum FsKind {
     Xfs,
     /// Btrfs with a valid superblock (read by crate::fs_btrfs).
     Btrfs,
-    /// Recognized, but not readable here (for example "f2fs" or "swap").
+    /// F2FS with a valid superblock (read by crate::fs_f2fs).
+    F2fs,
+    /// Recognized, but not readable here (for example "swap" or "ext-journal").
     Other(&'static str),
     Unknown,
 }
@@ -84,6 +86,7 @@ impl FsKind {
             Self::Ntfs => "ntfs",
             Self::Xfs => "xfs",
             Self::Btrfs => "btrfs",
+            Self::F2fs => "f2fs",
             Self::Other(name) => name,
             Self::Unknown => "unknown",
         }
@@ -101,6 +104,7 @@ impl FsKind {
                 | Self::Ntfs
                 | Self::Xfs
                 | Self::Btrfs
+                | Self::F2fs
         )
     }
 }
@@ -324,6 +328,9 @@ pub fn layout<R: ReadAt + ?Sized>(
     } else if tabled && whole.fs == FsKind::Btrfs {
         ctx.note(
             "WHOLE_DISK_SIGNATURE a Btrfs superblock sits at 64 KiB on the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
+    } else } else if tabled && whole.fs == FsKind::F2fs {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE an F2FS superblock sits at byte 1024 or 5120 of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
         );
     } else if tabled && matches!(whole.fs, FsKind::Mac(_)) {
         ctx.note(

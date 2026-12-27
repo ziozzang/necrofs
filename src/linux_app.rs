@@ -61,8 +61,12 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     }
     if crate::fs_xfs::app::is_xfs(&reader) {
         return crate::fs_xfs::app::inspect(&opts, output, (src, reader));
+    }
     if crate::fs_btrfs::app::is_btrfs(&reader) {
         return crate::fs_btrfs::app::inspect(&opts, output, (src, reader));
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        return crate::fs_f2fs::app::inspect(&opts, output, (src, reader));
     }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
@@ -244,6 +248,13 @@ fn btrfs_source(
     src.access()?;
     Ok(crate::fs_btrfs::app::is_btrfs(&reader).then_some((src, reader)))
 }
+fn f2fs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(crate::fs_f2fs::app::is_f2fs(&reader).then_some((src, reader)))
+}
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts)? {
         return crate::fs_fat::app::no_journal(output, kind, false);
@@ -256,8 +267,12 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     }
     if let Some(opened) = xfs_source(&opts)? {
         return crate::fs_xfs::app::journal(output, opts.json, opened);
+    }
     if let Some(opened) = btrfs_source(&opts)? {
         return crate::fs_btrfs::app::journal(output, opts.json, opened);
+    }
+    if let Some(opened) = f2fs_source(&opts)? {
+        return crate::fs_f2fs::app::journal(output, opts.json, opened);
     }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
@@ -315,8 +330,12 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     }
     if let Some(opened) = xfs_source(&opts.input)? {
         return crate::fs_xfs::app::timeline(output, fmt, opened);
+    }
     if let Some(opened) = btrfs_source(&opts.input)? {
         return crate::fs_btrfs::app::timeline(output, fmt, opened);
+    }
+    if let Some(opened) = f2fs_source(&opts.input)? {
+        return crate::fs_f2fs::app::timeline(output, fmt, opened);
     }
     let (h, md5s) = history_with_md5(
         &opts.input,

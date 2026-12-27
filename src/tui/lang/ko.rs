@@ -260,6 +260,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("NTFS MFT record", "NTFS MFT 기록"),
     ("Read MFT records", "MFT 기록 읽기"),
     ("Check deleted MFT records", "지워진 MFT 기록 검사"),
+    ("Check F2FS candidates", "F2FS 후보 검사"),
     (
         "Payload bytes are stored directly inside the MFT record.",
         "파일 내용이 MFT 기록 안에 바로 들어 있습니다.",
