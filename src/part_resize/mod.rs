@@ -1,6 +1,8 @@
 //! Pure-Rust offline filesystem resizers for FAT16/FAT32, exFAT, Ext2/Ext3/Ext4, NTFS, and
 //! HFS+/HFSX partitions, plus honest refusal for APFS.
 
+pub use crate::api::part_resize::{ResizePlan, plan_resize};
+
 pub(crate) mod exfat;
 pub(crate) mod ext;
 pub(crate) mod fat;
@@ -16,7 +18,6 @@ mod tests_fat;
 mod tests_ntfs_hfs;
 
 pub(crate) use hfs::refuse_apfs;
-pub(crate) use types::ResizePlan;
 
 use crate::error::{Error, Result};
 use std::{
@@ -81,7 +82,7 @@ pub(crate) fn detect_fs_head(head: &[u8]) -> Option<String> {
 }
 
 /// Plan an offline filesystem resize at `[offset, offset + current_len)` without writing any bytes.
-pub(crate) fn plan_resize(
+pub(crate) fn plan_resize_internal(
     path: &Path,
     offset: u64,
     current_len: u64,

@@ -110,6 +110,10 @@ impl Output {
                 "safety",
                 "Review planned filesystem allocations, warnings, and note that writes go to disk only without notifying the OS kernel.",
             ),
+            "smart" => (
+                "safety",
+                "Review hardware identity and health warnings. If status is CRITICAL_IMAGING_RECOMMENDED, run necrofs image create immediately before scanning.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -255,8 +259,17 @@ pub(crate) fn plan(
         .then(|| crate::fs_mac::app::kind(&reader))
         .flatten();
     let ntfs = fat.is_none() && mac.is_none() && crate::fs_ntfs::app::is_ntfs(&reader);
-    let fs = match (fat, mac, ntfs) {
-        (None, None, false) => Some(Superblock::read(&mut reader)?),
+    let xfs = fat.is_none() && mac.is_none() && !ntfs && crate::fs_xfs::app::is_xfs(&reader);
+    let btrfs =
+        fat.is_none() && mac.is_none() && !ntfs && !xfs && crate::fs_btrfs::app::is_btrfs(&reader);
+    let f2fs = fat.is_none()
+        && mac.is_none()
+        && !ntfs
+        && !xfs
+        && !btrfs
+        && crate::fs_f2fs::app::is_f2fs(&reader);
+    let fs = match (fat, mac, ntfs, xfs, btrfs, f2fs) {
+        (None, None, false, false, false, false) => Some(Superblock::read(&mut reader)?),
         _ => None,
     };
     let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
@@ -289,10 +302,14 @@ pub(crate) fn plan(
     };
     let attached = src.warnings();
     let mut warnings = fs.as_ref().map(|f| f.warnings()).unwrap_or_default();
-    if fat.is_some() || mac == Some(crate::fs_mac::MacKind::Apfs) {
+    if fat.is_some() || mac == Some(crate::fs_mac::MacKind::Apfs) || btrfs {
         warnings.push("NO_JOURNAL");
     } else if ntfs {
         warnings.push("NTFS_EVIDENCE");
+    } else if xfs {
+        warnings.push("XFS_EVIDENCE");
+    } else if f2fs {
+        warnings.push("F2FS_EVIDENCE");
     }
     warnings.extend(attached.iter().map(String::as_str));
     if !reader.bad_ranges.is_empty() {
@@ -394,6 +411,8 @@ pub(crate) fn plan(
         k.name()
     } else if ntfs {
         "ntfs"
+    } else if f2fs {
+        "f2fs"
     } else {
         "ext"
     };
@@ -705,10 +724,24 @@ mod tests {
             "part",
             "check",
             "APFS_REPAIR_UNSUPPORTED",
+            "BTRFS_REPAIR_UNSUPPORTED",
+            "BTRFS_BACKUP_SUPERBLOCK",
+            "BTRFS_CSUM_UNSUPPORTED",
+            "BTRFS_MISSING_DEVICE",
+            "BTRFS_RAID_UNSUPPORTED",
+            "BTRFS_ORPHAN_SCAN_LIMIT",
             "fs",
             "FS_WRITE_UNSUPPORTED",
             "DIRTY_FILESYSTEM",
             "INSUFFICIENT_SPACE",
+            "smart",
+            "CRITICAL_IMAGING_RECOMMENDED",
+            "NOT_A_PHYSICAL_DISK",
+            "SMART_UNSUPPORTED_BY_BRIDGE",
+            "SMART_CHECKSUM_BAD",
+            "BITMAP_UNAVAILABLE_FULL_COPY",
+            "AUTO_EXPAND_SKIPPED",
+            "clone",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

@@ -59,6 +59,15 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if crate::fs_ntfs::app::is_ntfs(&reader) {
         return crate::fs_ntfs::app::inspect(&opts, output, (src, reader));
     }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        return crate::fs_xfs::app::inspect(&opts, output, (src, reader));
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        return crate::fs_btrfs::app::inspect(&opts, output, (src, reader));
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        return crate::fs_f2fs::app::inspect(&opts, output, (src, reader));
+    }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -199,12 +208,6 @@ fn history(
 ) -> Result<fs_ext::history::History> {
     Ok(history_with_md5(input, check_survival, progress)?.0)
 }
-pub(crate) fn json(value: &impl Serialize) -> Result<()> {
-    let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, value).map_err(io::Error::other)?;
-    writeln!(out)?;
-    Ok(())
-}
 /// FAT and exFAT have no journal: `journal` and `timeline` say so instead of failing.
 fn fat_kind(input: &cli::JournalArgs) -> Result<Option<crate::fs_fat::Kind>> {
     let (src, reader) = input.region.open(&input.source)?;
@@ -225,6 +228,27 @@ fn ntfs_source(
     src.access()?;
     Ok(crate::fs_ntfs::app::is_ntfs(&reader).then_some((src, reader)))
 }
+fn xfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(crate::fs_xfs::app::is_xfs(&reader).then_some((src, reader)))
+}
+fn btrfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(crate::fs_btrfs::app::is_btrfs(&reader).then_some((src, reader)))
+}
+fn f2fs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(crate::fs_f2fs::app::is_f2fs(&reader).then_some((src, reader)))
+}
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts)? {
         return crate::fs_fat::app::no_journal(output, kind, false);
@@ -234,6 +258,15 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     }
     if let Some(opened) = ntfs_source(&opts)? {
         return crate::fs_ntfs::app::journal(output, opts.json, opened);
+    }
+    if let Some(opened) = xfs_source(&opts)? {
+        return crate::fs_xfs::app::journal(output, opts.json, opened);
+    }
+    if let Some(opened) = btrfs_source(&opts)? {
+        return crate::fs_btrfs::app::journal(output, opts.json, opened);
+    }
+    if let Some(opened) = f2fs_source(&opts)? {
+        return crate::fs_f2fs::app::journal(output, opts.json, opened);
     }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
@@ -288,6 +321,15 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     }
     if let Some(opened) = ntfs_source(&opts.input)? {
         return crate::fs_ntfs::app::timeline(output, fmt, opened);
+    }
+    if let Some(opened) = xfs_source(&opts.input)? {
+        return crate::fs_xfs::app::timeline(output, fmt, opened);
+    }
+    if let Some(opened) = btrfs_source(&opts.input)? {
+        return crate::fs_btrfs::app::timeline(output, fmt, opened);
+    }
+    if let Some(opened) = f2fs_source(&opts.input)? {
+        return crate::fs_f2fs::app::timeline(output, fmt, opened);
     }
     let (h, md5s) = history_with_md5(
         &opts.input,
@@ -345,10 +387,12 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
 
 fn execute(cmd: Cmd, output: Output) -> Result<()> {
     match cmd {
+        #[cfg(feature = "tui")]
         Cmd::Tui { .. } if output.agent => Err(Error::Usage(
             "the screen needs a person at a terminal. Use scan, filter and dump with --agent"
                 .into(),
         )),
+        #[cfg(feature = "tui")]
         Cmd::Tui { source, lang } => crate::tui::run(source, &lang),
         Cmd::Devices {
             source: Some(source),
@@ -363,9 +407,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Devices {
             usb, watch: true, ..
         } => disk::report::watch(usb, output),
-        Cmd::Devices { usb, .. } => {
-            output.report(&serde_json::json!({"devices": safety::platform::devices(usb)?}))
-        }
+        Cmd::Devices { usb, smart, .. } => output.report(&disk::report::devices(usb, smart)?),
         Cmd::Inspect(o) => inspect(o, output),
         Cmd::Journal(o) => journal(o, output),
         Cmd::Timeline(o) => timeline(o, output),
@@ -408,12 +450,15 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
                 .ok_or_else(|| Error::Usage(format!("unknown explanation key {key}")))?,
         ),
         Cmd::Schema { name } => output.report(&schema::get(&name)?),
+        #[cfg(feature = "update")]
         Cmd::Update(args) => crate::update::run(args, output),
         Cmd::Wipe(args) => crate::wipe::run(args, output),
         Cmd::Image(args) => crate::image::run(args, output),
         Cmd::Part(args) => crate::part::run(args, output),
         Cmd::Check(args) => crate::check::run(args, output),
         Cmd::Fs(args) => crate::fs_write::run(args, output),
+        Cmd::Smart(args) => crate::smart::run(args, output),
+        Cmd::Clone(args) => crate::clone::run(args, output),
     }
 }
 
@@ -421,6 +466,7 @@ pub(crate) fn run() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     let options = || args.iter().skip(1).take_while(|a| *a != "--");
     let agent = options().any(|a| a == "--agent");
+    #[cfg(feature = "update")]
     crate::update::start_background_check(&args, agent);
     let command = cli::with_help(Cli::command()).color(clap::ColorChoice::Never);
     let mut output = Output {
@@ -465,6 +511,7 @@ pub(crate) fn run() -> ExitCode {
                 execute(cli.command, output)
             }
             Err(e) if e.exit_code() == 0 => output.text(&e.to_string()),
+            #[cfg(feature = "tui")]
             Err(_) if args.len() == 1 && crate::tui::available() => crate::tui::run(None, "auto"),
             Err(e) if args.len() == 1 => Err(Error::Usage(format!(
                 "{e}\nStart with necrofs agent-guide."
@@ -485,6 +532,7 @@ pub(crate) fn run() -> ExitCode {
             ExitCode::from(e.code())
         }
     };
+    #[cfg(feature = "update")]
     crate::update::maybe_notify(&args, agent);
     exit
 }

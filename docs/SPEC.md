@@ -325,3 +325,39 @@ Read-only container parsers in `src/disk/container/` expose VHD (Fixed/Dynamic),
 - **E01 / EWF v1** (`src/disk/container/e01.rs`): read-only single- and multi-segment decoding (`.E01`, `.E02`–`.E99`, `.EAA`…) with symlink/traversal rejection, sequential geometry/GUID validation, and `EWF_SECTION_SKIPPED` warnings; EWF v2 (`.Ex01`) refused (`EWF_V2_UNSUPPORTED`). `image create --format e01` writes deflate-compressed EWF v1 with optional `--case-number`, `--evidence-number`, `--examiner`, `--description`, MD5 + SHA-1 + SHA-256 sidecars, and multi-segment splitting via `--split <BYTES>` (`alias = "segment-size"`).
 - **AFF4 v1.0 ZIP64** (`src/disk/container/aff4.rs`, `forensic_codecs.rs`): strict `information.turtle` detection (plain ZIPs ignored), `aff4:ImageStream` bevy and `aff4:Map` sparse/zero streams, pure-Rust `stored`/`deflate`/`snappy`/`lz4` codecs, and honest `AFF4_ENCRYPTED` refusal. `image create --format aff4` accepts `--compression stored|deflate|snappy|lz4` (distinct from raw `--compress none|zst|gzip`); `--split`/`--segment-size` is refused for AFF4.
 - Both expose `container_info` metadata across `devices --source` and `inspect` and are refused for mutating commands (`READONLY_CONTAINER`, exit 20).
+
+### 6.24 Linux XFS (v4 and v5 CRC32C, read-only)
+
+- Module: `src/fs_xfs/` (`superblock`, `ag`, `inode`, `dir`, `journal`, `volume`, `app`, `layout`) and `src/check/xfs.rs`.
+- Supports XFS v4 and v5 (BE CRC32C verification reusing `fs_ext::kernel_crc32c`), allocation-group headers (`XAGF`/`XAGI`), short-form B+trees (`ABTB`/`ABTC`/`IABT`/`FIBT`), v2/v3 inodes, local/extent/BMAP forks, v2/v3 directories, xattrs, and circular log parsing (`0xFEEDBABA`).
+- Integrated across `devices --source`, `inspect --live-tree`, `journal`, `timeline`, `scan`/`filter`/`dump` (including targeted `--only`), TUI, and read-only `necrofs check`. `--repair` is honestly refused (`XFS_REPAIR_UNSUPPORTED`).
+
+### 6.25 Btrfs (single-device, read-only)
+
+- Module: `src/fs_btrfs/` (`superblock`, `chunk`, `btree`, `volume`, `app`, `layout`) and `src/check/btrfs.rs`.
+- Reads superblock mirrors (64 KiB, 64 MiB, 256 GiB), CoW B-trees, chunk/stripe mappings, subvolumes/snapshots, orphan leaf scanning, and inline/zlib/LZO/zstd extents.
+- Honestly warns on backup superblocks (`BTRFS_BACKUP_SUPERBLOCK`), unverified checksum algorithms (`BTRFS_CSUM_UNSUPPORTED`), missing devices (`BTRFS_MISSING_DEVICE`), RAID5/6/10 (`BTRFS_RAID_UNSUPPORTED`), and orphan scan caps (`BTRFS_ORPHAN_SCAN_LIMIT`). `--repair` is honestly refused (`BTRFS_REPAIR_UNSUPPORTED`).
+
+### 6.26 F2FS (read-only)
+
+- Module: `src/fs_f2fs/` (`superblock`, `checkpoint`, `nat_sit`, `node`, `volume`, `app`, `layout`) and `src/check/f2fs.rs`.
+- Decodes primary/backup superblocks, dual checkpoints (`CP_UMOUNT_FLAG`, `CP_ERROR_FLAG`, `CP_FSCK_FLAG`), NAT/SIT bitmaps, node/inline/direct/indirect layouts, and orphan node scanning with targeted `--only` and TUI support.
+- Emits honest warnings for dirty checkpoints (`F2FS_VOLUME_DIRTY`), error/fsck flags (`F2FS_CP_ERROR_FLAG`, `F2FS_CP_FSCK_NEEDED`), `fscrypt` files (`F2FS_ENCRYPTED`), and scan bounds (`F2FS_ORPHAN_SCAN_LIMIT`, `F2FS_WALK_LIMIT`). `--repair` is honestly refused (`F2FS_REPAIR_UNSUPPORTED`).
+
+### 6.27 Public Rust library crate and Cargo features (`src/lib.rs`, `src/api.rs`)
+
+- Splits `necrofs` into a library crate (`src/lib.rs`) plus a thin binary entry point (`src/main.rs` calling `necrofs::run_cli()`).
+- Cargo features: `default = ["cli", "tui", "update"]`, `cli = ["dep:clap"]`, `tui = ["cli", "dep:crossterm", "dep:unicode-width"]`, `update = ["dep:ureq"]`, and `[[bin]] name = "necrofs" required-features = ["cli"]`.
+- Exposes `Error`, `Result<T>`, `BadRange`, `BlockReader`, and facade modules `disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, and `image` without leaking `clap` or TUI internals.
+
+### 6.28 Read-only S.M.A.R.T. health & hardware identity (`necrofs smart`, `devices --smart`)
+
+- Module: `src/smart/` (`nvme`, `ata`, `health`, `platform`, `mod`). Zero external tools (`smartctl` is never invoked).
+- Parses NVMe Identify Controller/Namespace and Log Page `0x02` plus ATA IDENTIFY DEVICE and SMART Data+Thresholds (SAT-4 pass-through on Linux, read-only OS storage queries on Windows, honest fallback on macOS).
+- Strictly read-only (0 bytes written) and permitted in `--agent`. Flags failing drives as `CRITICAL_IMAGING_RECOMMENDED`, regular files as `NOT_A_PHYSICAL_DISK`, and warns on `PERMISSION_DENIED`, `SMART_UNSUPPORTED_BY_BRIDGE`, and `SMART_CHECKSUM_BAD`.
+
+### 6.29 Smart used-blocks-only imaging & direct disk cloning (`image create --used-only`, `necrofs clone`)
+
+- `image create --used-only` skips unallocated free blocks on clean Ext2/3/4, FAT12/16/32, exFAT, NTFS, and HFS+/HFSX volumes (falling back to full copy with `BITMAP_UNAVAILABLE_FULL_COPY` when no trustworthy bitmap is available).
+- `necrofs clone` (`src/clone.rs`) clones disks, partitions, raw images, or supported containers directly onto an unmounted raw target with `--smart`, Backup GPT relocation, `--auto-expand`, safe staged `--auto-shrink` (never modifying `--source`), `--new-uuids`, and read-back verification (`--no-verify` skips).
+- Defaults to `--dry-run`, requires BOTH `--allow-write` and `--i-understand-this-erases <EXACT_TARGET>`, refuses mounted/system/source-overlapping/undersized/container targets, and unconditionally refuses `--agent` (`HUMAN_REQUIRED`, exit 22). Writes go strictly to disk sectors only without notifying the OS kernel.

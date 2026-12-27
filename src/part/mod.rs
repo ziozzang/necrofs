@@ -15,6 +15,8 @@
 //! - Mounted disks/partitions are refused with `LIVE_SOURCE` (exit 22).
 //! - Automatic pre-write backup (`.nfpart`) is saved before modifying any sector (unless `--no-backup`).
 
+pub use crate::api::part::{PartitionInfo, PartitionTable, PartitionTableInfo, list_partitions};
+
 pub(crate) mod backup;
 pub(crate) mod gpt;
 pub(crate) mod mbr;
@@ -26,6 +28,7 @@ use crate::safety::access::Access;
 use crate::safety::guard::Source;
 use crate::safety::platform::{Identify, Input, ReadOnlyInput};
 use crate::safety::reader::BlockReader;
+#[cfg(feature = "cli")]
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
@@ -42,7 +45,8 @@ pub(crate) const DISK_ONLY_NOTICE_EN: &str = "Partition table written to disk on
 pub(crate) const FS_RESIZE_NOTICE: &str = "Growing a partition only extends its table boundary; resizing the filesystem inside (e.g. resize2fs, ntfsresize) is a separate OS step.";
 
 /// Partition table scheme choice for `init` / `recover`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Scheme {
     Gpt,
@@ -841,8 +845,12 @@ impl PartPlan {
         let max_part_bytes = (max_end_lba - entry.start_lba + 1) * sec;
         let offset = entry.start_byte(self.after.sector_size());
         let current_len = entry.len_bytes(self.after.sector_size());
-        let probe =
-            crate::part_resize::plan_resize(&self.source_path, offset, current_len, current_len)?;
+        let probe = crate::part_resize::plan_resize_internal(
+            &self.source_path,
+            offset,
+            current_len,
+            current_len,
+        )?;
         Ok((probe, max_part_bytes))
     }
 
@@ -890,7 +898,7 @@ impl PartPlan {
         let mut extra_warnings = Vec::new();
 
         let target_len = if trimmed.eq_ignore_ascii_case("min") {
-            let probe = crate::part_resize::plan_resize(
+            let probe = crate::part_resize::plan_resize_internal(
                 &self.source_path,
                 offset,
                 current_len,
@@ -908,7 +916,7 @@ impl PartPlan {
                 aligned
             }
         } else if trimmed.eq_ignore_ascii_case("max") {
-            let probe = crate::part_resize::plan_resize(
+            let probe = crate::part_resize::plan_resize_internal(
                 &self.source_path,
                 offset,
                 current_len,
@@ -936,8 +944,12 @@ impl PartPlan {
             )));
         }
 
-        let mut fs_plan =
-            crate::part_resize::plan_resize(&self.source_path, offset, current_len, target_len)?;
+        let mut fs_plan = crate::part_resize::plan_resize_internal(
+            &self.source_path,
+            offset,
+            current_len,
+            target_len,
+        )?;
         if fs_plan.target_bytes > target_len {
             let bumped = fs_plan.target_bytes.next_multiple_of(sec);
             if bumped > max_part_bytes {
@@ -1505,7 +1517,7 @@ pub(crate) fn apply_writes(
     })
 }
 
-fn read_table(
+pub(crate) fn read_table(
     read_at: &impl Fn(u64, &mut [u8]) -> Result<()>,
     disk_size: u64,
     sector_sizes: &[u32],
@@ -1707,13 +1719,13 @@ fn parse_start(value: &str, sector_size: u32) -> Result<u64> {
 // CLI definitions & runner
 // ---------------------------------------------------------------------------
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct PartArgs {
-    #[command(subcommand)]
+    #[cfg_attr(feature = "cli", command(subcommand))]
     pub command: PartCmd,
 }
 
-#[derive(Subcommand)]
+#[cfg_attr(feature = "cli", derive(Subcommand))]
 pub(crate) enum PartCmd {
     /// Inspect the GPT/MBR partition table, header CRCs, detected filesystems, and free gaps (read-only).
     List(ListArgs),
@@ -1739,169 +1751,175 @@ pub(crate) enum PartCmd {
     RestoreBackup(RestoreBackupArgs),
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct CommonWriteArgs {
     /// Unmounted raw disk or raw `.img` file (virtual disk containers are refused).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
     /// Optional explicit backup file path (defaults to sibling `<target>.part-backup-<timestamp>.nfpart`).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub backup: Option<PathBuf>,
     /// Skip automatic pre-write `.nfpart` backup.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub no_backup: bool,
     /// Preview exact before/after table and sectors without writing any bytes (default).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Human mode only: authorize writing partition table sectors to disk. Requires --i-understand-this-erases.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub allow_write: bool,
     /// Human mode only: exact spelling of --source confirming the partition table write.
-    #[arg(long, value_name = "EXACT_SOURCE", hide_short_help = true)]
+    #[cfg_attr(
+        feature = "cli",
+        arg(long, value_name = "EXACT_SOURCE", hide_short_help = true)
+    )]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct ListArgs {
     /// Raw disk or raw `.img` file to inspect read-only.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct InitArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub write: CommonWriteArgs,
     /// Partition table scheme to initialize.
-    #[arg(long, value_enum)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum))]
     pub scheme: Scheme,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct AddArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub write: CommonWriteArgs,
     /// Start offset as bytes (e.g. 1MiB), sectors (`2048s`), or `lba:2048`. Defaults to first aligned free gap.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub start: Option<String>,
     /// Size as bytes (e.g. 10MiB) or `max` to fill the gap. Defaults to filling the gap.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub size: Option<String>,
     /// Friendly type alias (linux, efi, swap, windows/msdata/ntfs/fat/fat16/fat32/exfat, apfs, hfs+) or raw GUID / MBR hex type.
-    #[arg(long = "type", default_value = "linux")]
+    #[cfg_attr(feature = "cli", arg(long = "type", default_value = "linux"))]
     pub type_spec: String,
     /// Optional GPT partition name (ignored on MBR).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub name: Option<String>,
     /// Mark MBR partition active/bootable (MBR only).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub bootable: bool,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct DeleteArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub write: CommonWriteArgs,
     /// Partition number (1-based) to remove from the table.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub partition: u32,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct EditArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub write: CommonWriteArgs,
     /// Partition number (1-based) to edit.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub partition: u32,
     /// New GPT partition name (GPT only).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub name: Option<String>,
     /// New type alias, GPT GUID, or MBR hex byte.
-    #[arg(long = "type")]
+    #[cfg_attr(feature = "cli", arg(long = "type"))]
     pub type_spec: Option<String>,
     /// Set MBR bootable/active flag (MBR only).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub bootable: Option<bool>,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct GrowArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub write: CommonWriteArgs,
     /// Partition number (1-based) to extend into trailing free space.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub partition: u32,
     /// Target total partition size (e.g. 20MiB). Never shrinks.
-    #[arg(long, value_parser = parse_bytes, conflicts_with = "max")]
+    #[cfg_attr(feature = "cli", arg(long, value_parser = parse_bytes, conflicts_with = "max"))]
     pub size: Option<u64>,
     /// Extend to fill all contiguous trailing unallocated space.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub max: bool,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct ResizeArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub write: CommonWriteArgs,
     /// Partition number (1-based) to resize offline together with its filesystem.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub partition: u32,
     /// Target partition size as BYTES, KiB/MiB/GiB/TiB (e.g. 16MiB), `min`, or `max`.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub size: String,
     /// Copy --source strictly read-only to a brand-new image file and resize the copy instead.
-    #[arg(long, value_name = "NEW_FILE")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
     pub out_image: Option<PathBuf>,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct RecoverArgs {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub write: CommonWriteArgs,
     /// Target table scheme when the existing table is missing/zeroed (defaults to gpt).
-    #[arg(long, value_enum)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum))]
     pub scheme: Option<Scheme>,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct BackupArgs {
     /// Raw disk or raw `.img` file to back up read-only.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
     /// Destination path for the `.nfpart` backup file (never overwrites an existing file).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub out: Option<PathBuf>,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct RestoreBackupArgs {
     /// Target raw disk or raw `.img` file to restore.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
     /// Path to a verified `.nfpart` backup file created by `necrofs part backup` or an automatic pre-write backup.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub backup: PathBuf,
     /// Preview sectors to restore without writing any bytes (default).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Human mode only: authorize restoring sectors to disk. Requires --i-understand-this-erases.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub allow_write: bool,
     /// Human mode only: exact spelling of --source confirming the restore.
-    #[arg(long, value_name = "EXACT_SOURCE", hide_short_help = true)]
+    #[cfg_attr(
+        feature = "cli",
+        arg(long, value_name = "EXACT_SOURCE", hide_short_help = true)
+    )]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 

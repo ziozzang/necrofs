@@ -29,26 +29,27 @@ fn bytes(value: &str) -> std::result::Result<u64, String> {
 }
 
 /// The part of the source to read. With nothing set, the source is read from its first byte.
-#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct Selection {
     /// Read the partition with this number from the disk's own partition table (see devices --source).
-    #[arg(
+    #[cfg_attr(feature = "cli", arg(
         long,
         value_name = "NUMBER",
         conflicts_with_all = ["offset", "length"],
         long_help = "Read only this partition of a whole disk or whole-disk image. The number is the one shown by necrofs devices --source, taken from the MBR or GPT on the disk itself. The operating system does not need to know the partition or the filesystem."
-    )]
+    ))]
     pub partition: Option<u32>,
     /// Read a filesystem that starts at this byte of the source. Accepts KiB, MiB, GiB, TiB.
-    #[arg(
+    #[cfg_attr(feature = "cli", arg(
         long,
         value_name = "BYTES",
         value_parser = bytes,
         long_help = "Read a filesystem that starts at this byte of a whole disk or whole-disk image. Use it for a filesystem found by its superblock when the partition table is missing or damaged. Bytes, or a number followed by KiB, MiB, GiB or TiB."
-    )]
+    ))]
     pub offset: Option<u64>,
     /// Number of bytes to read from --offset. Defaults to the end of the filesystem found there.
-    #[arg(long, value_name = "BYTES", value_parser = bytes, requires = "offset")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "BYTES", value_parser = bytes, requires = "offset"))]
     pub length: Option<u64>,
 }
 
@@ -72,7 +73,7 @@ fn describe(region: &Region) -> String {
 
 fn not_readable(what: &str, fs: FsKind) -> Error {
     Error::Region(format!(
-        "{what} holds {} content, which necrofs cannot read yet. Only Ext2, Ext3, Ext4, FAT/exFAT, HFS+/APFS and NTFS filesystems can be recovered.",
+        "{what} holds {} content, which necrofs cannot read yet. Only Ext2, Ext3, Ext4, FAT/exFAT, HFS+/APFS, NTFS and Btrfs filesystems can be recovered.",
         fs.name()
     ))
 }

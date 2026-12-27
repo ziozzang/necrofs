@@ -2,7 +2,7 @@
 
 /// Summary of an offline filesystem resize plan or completed resize operation.
 #[derive(Clone, Debug, serde::Serialize)]
-pub(crate) struct ResizePlan {
+pub struct ResizePlan {
     pub filesystem: &'static str,
     pub direction: &'static str, // "shrink" | "grow" | "noop"
     pub current_bytes: u64,

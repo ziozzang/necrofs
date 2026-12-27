@@ -101,3 +101,5 @@ TIMESTOMP_SUSPECT	NTFS: $STANDARD_INFORMATION creation or modification time pred
 HIGH_ENTROPY_MISMATCH	File of at least 1024 bytes with Shannon entropy >= 7.8 carrying a normally low-entropy text or uncompressed extension (possible encryption or packing).
 EXT_MIME_MISMATCH	File extension disagrees with detected magic bytes (for example an executable MZ/ELF/Mach-O or PDF disguised as .jpg or .txt).
 HASHSET_MATCH	Candidate SHA-256, SHA-1, or MD5 matched an entry in --hashset.
+F2FS_REPAIR_UNSUPPORTED	F2FS uses dual checkpoints, versioned NAT/SIT bitmaps, and segment summaries. necrofs check inspects F2FS read-only but refuses --repair; run necrofs dump read-only first, then use Linux fsck.f2fs.
+smart	Strictly read-only disk S.M.A.R.T. health and hardware identity inspection (NVMe Identify/Log Page 0x02 and ATA IDENTIFY/SMART Data+Thresholds without smartctl). Safe in --agent mode. Also available via necrofs devices --smart.

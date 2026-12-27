@@ -109,3 +109,23 @@ FS_WRITE_UNSUPPORTED	Mount-free writes are not supported for this filesystem for
 EWF_V2_UNSUPPORTED	The source uses the EWF v2 (.Ex01) signature, which necrofs does not currently support.
 AFF4_ENCRYPTED	The AFF4 container uses ZIP encryption or encrypted RDF metadata and cannot be read without decryption support.
 EWF_SECTION_SKIPPED	An auxiliary non-data EWF v1 section (such as error2, session, or ltree) was skipped while opening the container.
+BTRFS_REPAIR_UNSUPPORTED	Btrfs uses copy-on-write B-trees with chained checksums across superblocks, chunks, and subvolumes; offline repair is honestly refused. Run necrofs dump read-only first, then use btrfs check.
+BTRFS_BACKUP_SUPERBLOCK	The primary Btrfs superblock at 64 KiB was missing, damaged, or older than a mirror; a mirror copy at 64 MiB or 256 GiB was used.
+BTRFS_CSUM_UNSUPPORTED	The Btrfs volume uses a checksum algorithm not verified in this version (such as BLAKE2b). Nodes are inspected structurally without checksum verification.
+BTRFS_MISSING_DEVICE	The Btrfs volume or chunk references a device ID absent from the opened single-device image; stripes on missing devices cannot be read.
+BTRFS_RAID_UNSUPPORTED	The Btrfs volume or chunk uses RAID5, RAID6, or RAID10 parity/striping that cannot be reconstructed on a single-device read-only image.
+BTRFS_ORPHAN_SCAN_LIMIT	The orphan CoW leaf scan stopped at its safety cap; older unreferenced leaf nodes beyond the cap were not scanned.
+F2FS_VOLUME_DIRTY	The latest F2FS checkpoint does not carry CP_UMOUNT_FLAG; metadata reflects on-disk bytes as stored.
+F2FS_ENCRYPTED	One or more F2FS files or directories carry fscrypt encryption (F2FS_ENCRYPT_FL / F2FS_FEATURE_ENCRYPT). Encrypted payloads cannot be decrypted without the key.
+F2FS_CP_ERROR_FLAG	The latest F2FS checkpoint carries CP_ERROR_FLAG.
+F2FS_CP_FSCK_NEEDED	The latest F2FS checkpoint carries CP_FSCK_FLAG and requests fsck.f2fs.
+F2FS_ORPHAN_SCAN_LIMIT	The F2FS Main area exceeded the orphan node scan cap; later segments were not scanned.
+F2FS_WALK_LIMIT	The F2FS directory walk reached its safety bound; later entries remain unlisted.
+CRITICAL_IMAGING_RECOMMENDED	S.M.A.R.T. reports failing-disk indicators (non-zero NVMe critical_warning or media_errors, low available spare, ATA reallocated/pending/offline uncorrectable sectors, or an attribute at or below threshold). Run necrofs image create immediately before scanning.
+NOT_A_PHYSICAL_DISK	The source is a regular image file, directory, or virtual block device (such as loop/dm/md/zram/nbd) that has no physical disk S.M.A.R.T. telemetry.
+PERMISSION_DENIED	Opening the physical disk for S.M.A.R.T. inspection requires administrator/root privileges (or CAP_SYS_RAWIO on Linux).
+SMART_UNSUPPORTED_BY_BRIDGE	The USB/storage bridge or platform backend does not support pass-through S.M.A.R.T. queries for this device.
+SMART_CHECKSUM_BAD	The ATA SMART data or thresholds 512-byte page failed its two's-complement checksum; treat reported attribute values with caution.
+BITMAP_UNAVAILABLE_FULL_COPY	No trustworthy allocation bitmap could be read for this partition (unknown, APFS, encrypted, dirty, damaged, or unsupported features); all bytes in the partition were copied verbatim.
+AUTO_EXPAND_SKIPPED	The target drive is larger than the source drive, so Backup GPT was relocated, but the last partition could not be expanded automatically.
+clone	Clones a disk, partition, raw image, or supported container directly onto an unmounted raw disk or pre-sized image file. Defaults to --dry-run, supports --smart, --auto-expand, --auto-shrink, --new-uuids, and --no-verify, requires both --allow-write and --i-understand-this-erases <EXACT_TARGET>, refuses --agent (HUMAN_REQUIRED), and writes strictly to disk without notifying the OS kernel.

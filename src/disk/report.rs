@@ -101,6 +101,65 @@ pub(crate) fn regions(path: &Path, deep: bool, earlier: Option<&Path>) -> Result
     Ok(report)
 }
 
+/// List disks from operating system metadata, optionally enriching whole physical disks with
+/// read-only S.M.A.R.T. health and hardware identity details.
+pub(crate) fn devices(usb_only: bool, smart: bool) -> Result<Value> {
+    let listed = crate::safety::platform::devices(usb_only)?;
+    if !smart {
+        return Ok(json!({"devices": listed}));
+    }
+    let enriched: Vec<Value> = listed
+        .into_iter()
+        .map(|dev| {
+            let mut row = serde_json::to_value(&dev).unwrap_or_else(|_| json!({}));
+            if dev.kind == "disk"
+                && let Some(obj) = row.as_object_mut()
+            {
+                let smart_report = if dev.class == "disk" {
+                    crate::smart::inspect_source(&dev.source)
+                } else {
+                    crate::smart::health::SmartReport::unsupported(
+                        dev.source.to_string_lossy().into_owned(),
+                        "none",
+                        "NOT_A_PHYSICAL_DISK",
+                        format!(
+                            "{} device ({}) does not support physical disk S.M.A.R.T.",
+                            dev.bus, dev.class
+                        ),
+                        crate::smart::health::HardwareInfo {
+                            model: dev.model.clone(),
+                            serial: dev.serial.clone(),
+                            bus: Some(dev.bus.into()),
+                            logical_sector_size: dev.sector_size,
+                            capacity_bytes: (dev.size_bytes > 0).then_some(dev.size_bytes),
+                            ..Default::default()
+                        },
+                    )
+                };
+                if obj.get("model").is_some_and(Value::is_null)
+                    && let Some(model) = &smart_report.hardware.model
+                {
+                    obj.insert("model".into(), json!(model));
+                }
+                if obj.get("serial").is_some_and(Value::is_null)
+                    && let Some(serial) = &smart_report.hardware.serial
+                {
+                    obj.insert("serial".into(), json!(serial));
+                }
+                if let Some(media) = &smart_report.hardware.media_type {
+                    obj.insert("media_type".into(), json!(media));
+                }
+                obj.insert("health".into(), json!(smart_report.status.as_str()));
+                if let Ok(val) = serde_json::to_value(&smart_report) {
+                    obj.insert("smart".into(), val);
+                }
+            }
+            row
+        })
+        .collect();
+    Ok(json!({"devices": enriched}))
+}
+
 /// Print the disks present, then one line for each disk that arrives or leaves, until
 /// the output is closed. Listing never reads disk contents.
 pub(crate) fn watch(usb_only: bool, output: Output) -> Result<()> {

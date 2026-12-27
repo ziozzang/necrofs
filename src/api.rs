@@ -1,0 +1,1217 @@
+//! Ergonomic, SemVer-friendly public Rust API wrapping the `necrofs` engine.
+//!
+//! All read-only entry points operate directly on disk bytes or supported virtual/forensic
+//! containers without mounting volumes and without leaking CLI (`clap`) or TUI internals.
+
+use crate::error::{Error, Result};
+use crate::fs_ext::recovery::Candidate;
+use crate::progress::Progress;
+use crate::safety::reader::BlockReader;
+use std::path::{Path, PathBuf};
+
+/// Filesystem and partition-table probing.
+pub mod disk {
+    use super::*;
+    use serde::Serialize;
+
+    /// Recognized filesystem family or container classification.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum FilesystemKind {
+        Ext2,
+        Ext3,
+        Ext4,
+        Xfs,
+        Btrfs,
+        F2fs,
+        Fat12,
+        Fat16,
+        Fat32,
+        ExFat,
+        Ntfs,
+        HfsPlus,
+        Hfsx,
+        Apfs,
+        Lvm,
+        Raid,
+        Encrypted,
+        Other(String),
+        Unknown,
+    }
+
+    impl FilesystemKind {
+        /// Short lowercase identifier matching CLI JSON output.
+        pub fn name(&self) -> &str {
+            match self {
+                Self::Ext2 => "ext2",
+                Self::Ext3 => "ext3",
+                Self::Ext4 => "ext4",
+                Self::Xfs => "xfs",
+                Self::Btrfs => "btrfs",
+                Self::F2fs => "f2fs",
+                Self::Fat12 => "fat12",
+                Self::Fat16 => "fat16",
+                Self::Fat32 => "fat32",
+                Self::ExFat => "exfat",
+                Self::Ntfs => "ntfs",
+                Self::HfsPlus => "hfs+",
+                Self::Hfsx => "hfsx",
+                Self::Apfs => "apfs",
+                Self::Lvm => "lvm",
+                Self::Raid => "raid",
+                Self::Encrypted => "encrypted",
+                Self::Other(s) => s.as_str(),
+                Self::Unknown => "unknown",
+            }
+        }
+
+        /// True when `necrofs` can read files from this filesystem today.
+        pub fn readable(&self) -> bool {
+            matches!(
+                self,
+                Self::Ext2
+                    | Self::Ext3
+                    | Self::Ext4
+                    | Self::Xfs
+                    | Self::Btrfs
+                    | Self::F2fs
+                    | Self::Fat12
+                    | Self::Fat16
+                    | Self::Fat32
+                    | Self::ExFat
+                    | Self::Ntfs
+                    | Self::HfsPlus
+                    | Self::Hfsx
+                    | Self::Apfs
+            )
+        }
+
+        pub(crate) fn from_internal(kind: crate::disk::FsKind) -> Self {
+            match kind {
+                crate::disk::FsKind::Ext2 => Self::Ext2,
+                crate::disk::FsKind::Ext3 => Self::Ext3,
+                crate::disk::FsKind::Ext4 => Self::Ext4,
+                crate::disk::FsKind::Xfs => Self::Xfs,
+                crate::disk::FsKind::Btrfs => Self::Btrfs,
+                crate::disk::FsKind::F2fs => Self::F2fs,
+                crate::disk::FsKind::Fat(crate::fs_fat::Kind::Fat12) => Self::Fat12,
+                crate::disk::FsKind::Fat(crate::fs_fat::Kind::Fat16) => Self::Fat16,
+                crate::disk::FsKind::Fat(crate::fs_fat::Kind::Fat32) => Self::Fat32,
+                crate::disk::FsKind::Fat(crate::fs_fat::Kind::Exfat) => Self::ExFat,
+                crate::disk::FsKind::Mac(crate::fs_mac::MacKind::HfsPlus) => Self::HfsPlus,
+                crate::disk::FsKind::Mac(crate::fs_mac::MacKind::HfsX) => Self::Hfsx,
+                crate::disk::FsKind::Mac(crate::fs_mac::MacKind::Apfs) => Self::Apfs,
+                crate::disk::FsKind::Ntfs => Self::Ntfs,
+                crate::disk::FsKind::Lvm => Self::Lvm,
+                crate::disk::FsKind::Raid => Self::Raid,
+                crate::disk::FsKind::Encrypted => Self::Encrypted,
+                crate::disk::FsKind::Other(name) => Self::Other(name.to_owned()),
+                crate::disk::FsKind::Unknown => Self::Unknown,
+            }
+        }
+    }
+
+    /// Partition-table scheme detected from disk bytes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum PartitionTableKind {
+        None,
+        Mbr,
+        Gpt,
+    }
+
+    impl PartitionTableKind {
+        /// Short lowercase name (`"none"`, `"mbr"`, or `"gpt"`).
+        pub fn name(self) -> &'static str {
+            match self {
+                Self::None => "none",
+                Self::Mbr => "mbr",
+                Self::Gpt => "gpt",
+            }
+        }
+
+        pub(crate) fn from_internal(kind: crate::disk::TableKind) -> Self {
+            match kind {
+                crate::disk::TableKind::None => Self::None,
+                crate::disk::TableKind::Mbr => Self::Mbr,
+                crate::disk::TableKind::Gpt => Self::Gpt,
+            }
+        }
+    }
+
+    /// One byte region discovered inside a disk or disk image.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct RegionInfo {
+        pub start: u64,
+        pub len: u64,
+        /// Origin label: `"whole"`, `"gpt:<N>"`, `"mbr:<N>"`, or `"found"`.
+        pub origin: String,
+        /// Optional partition number when `origin` comes from MBR or GPT.
+        pub partition: Option<u32>,
+        pub label: Option<String>,
+        pub fs: FilesystemKind,
+        pub readable: bool,
+    }
+
+    /// Alias kept for ergonomic compatibility with concise imports.
+    pub type Region = RegionInfo;
+
+    /// High-level summary returned by [`probe_disk`] and [`probe_reader`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct DiskSummary {
+        pub size: u64,
+        pub sector_size: u32,
+        pub container: Option<String>,
+        pub table: PartitionTableKind,
+        pub regions: Vec<RegionInfo>,
+        pub notes: Vec<String>,
+    }
+
+    /// Inspect an already opened read-only [`BlockReader`] without writing any bytes.
+    pub fn probe_reader(reader: &BlockReader) -> Result<DiskSummary> {
+        let layout =
+            crate::disk::layout(reader, &crate::disk::Options::default(), &mut |_, _| Ok(()))?;
+        let regions = layout
+            .regions
+            .into_iter()
+            .map(|r| {
+                let (origin, partition) = match r.origin {
+                    crate::disk::Origin::Whole => ("whole".to_owned(), None),
+                    crate::disk::Origin::Mbr(n) => (format!("mbr:{n}"), Some(n)),
+                    crate::disk::Origin::Gpt(n) => (format!("gpt:{n}"), Some(n)),
+                    crate::disk::Origin::Found => ("found".to_owned(), None),
+                };
+                let fs = FilesystemKind::from_internal(r.fs);
+                let readable = fs.readable();
+                RegionInfo {
+                    start: r.start,
+                    len: r.len,
+                    origin,
+                    partition,
+                    label: r.label,
+                    fs,
+                    readable,
+                }
+            })
+            .collect();
+        Ok(DiskSummary {
+            size: reader.length,
+            sector_size: reader.sector_size(),
+            container: reader.container_format().map(str::to_owned),
+            table: PartitionTableKind::from_internal(layout.table),
+            regions,
+            notes: layout.notes,
+        })
+    }
+
+    /// Open a disk, partition, raw image, or supported container read-only and probe its layout.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// let summary = necrofs::disk::probe_disk("disk.img")?;
+    /// println!("{} bytes, {} regions", summary.size, summary.regions.len());
+    /// # Ok::<(), necrofs::Error>(())
+    /// ```
+    pub fn probe_disk(path: impl AsRef<Path>) -> Result<DiskSummary> {
+        let reader = BlockReader::open_path(path.as_ref())?;
+        probe_reader(&reader)
+    }
+}
+
+fn make_selection(
+    partition: Option<u32>,
+    offset: Option<u64>,
+    length: Option<u64>,
+) -> crate::disk::Selection {
+    crate::disk::Selection {
+        partition,
+        offset,
+        length,
+    }
+}
+
+fn build_scan_args(
+    source: &Path,
+    catalog: PathBuf,
+    partition: Option<u32>,
+    offset: Option<u64>,
+    length: Option<u64>,
+    only: Vec<String>,
+) -> crate::cli::Scan {
+    crate::cli::Scan {
+        source: source.to_path_buf(),
+        region: make_selection(partition, offset, length),
+        catalog,
+        json: false,
+        deleted_after: None,
+        deleted_before: None,
+        uid: None,
+        path_prefix: None,
+        only,
+        hashset: None,
+        exclude_hashset: None,
+        grep: None,
+        grep_ignore_case: false,
+        predicates: Vec::new(),
+        max_inferred_files: None,
+        max_inferred_bytes: None,
+    }
+}
+
+fn detect_fs_name(reader: &BlockReader) -> &'static str {
+    if let Some(kind) = crate::fs_fat::app::kind(reader) {
+        return kind.name();
+    }
+    if let Some(kind) = crate::fs_mac::app::kind(reader) {
+        return kind.name();
+    }
+    if crate::fs_ntfs::app::is_ntfs(reader) {
+        return "ntfs";
+    }
+    if crate::fs_xfs::app::is_xfs(reader) {
+        return "xfs";
+    }
+    if crate::fs_btrfs::app::is_btrfs(reader) {
+        return "btrfs";
+    }
+    if crate::fs_f2fs::app::is_f2fs(reader) {
+        return "f2fs";
+    }
+    "ext"
+}
+
+struct CollectedCandidates {
+    filesystem: String,
+    source_size: u64,
+    rows: Vec<Candidate>,
+    warnings: Vec<String>,
+    partial: bool,
+}
+
+fn collect_candidates(
+    source_path: &Path,
+    partition: Option<u32>,
+    offset: Option<u64>,
+    length: Option<u64>,
+    only: &[String],
+    quick: bool,
+) -> Result<CollectedCandidates> {
+    let region = make_selection(partition, offset, length);
+    let (source, mut reader) = region.open(source_path)?;
+    source.access()?;
+    let progress = Progress::new(false);
+    let source_size = reader.length;
+    let fs_name = detect_fs_name(&reader).to_owned();
+    let mut warnings: Vec<String> = reader.container_warnings().to_vec();
+    warnings.extend(source.warnings());
+    let temp = tempfile::tempdir()?;
+    let catalog = temp.path().join("catalog.sqlite");
+    let opts = build_scan_args(
+        source_path,
+        catalog,
+        partition,
+        offset,
+        length,
+        only.to_vec(),
+    );
+
+    let (rows, extra_warnings, partial) = if !only.is_empty() {
+        if crate::fs_fat::app::is_fat(&reader) {
+            let vol = crate::fs_fat::Volume::open(&mut reader, &progress)?;
+            let mut rows = vol.candidates_filtered(&mut reader, &progress, only)?;
+            if reader.impaired() {
+                for r in &mut rows {
+                    r.event.mark_read_error();
+                }
+            }
+            let mut w = vec![crate::fs_fat::app::NO_JOURNAL.to_owned()];
+            w.extend(vol.warnings);
+            (rows, w, false)
+        } else if crate::fs_mac::app::is_mac(&reader) {
+            let (rows, w) =
+                crate::fs_mac::app::targeted_rows(&source, &mut reader, only, &progress)?;
+            (rows, w, false)
+        } else if crate::fs_ntfs::app::is_ntfs(&reader) {
+            let vol = crate::fs_ntfs::Volume::open(&mut reader, &progress)?;
+            let mut rows = vol.candidates_filtered(&mut reader, &progress, only)?;
+            if reader.impaired() {
+                for r in &mut rows {
+                    r.event.mark_read_error();
+                }
+            }
+            let mut w = vec![crate::fs_ntfs::app::NTFS_NOTICE.to_owned()];
+            w.extend(vol.warnings);
+            (rows, w, false)
+        } else if crate::fs_xfs::app::is_xfs(&reader) {
+            let (rows, w) =
+                crate::fs_xfs::app::targeted_rows(&source, &mut reader, only, &progress)?;
+            (rows, w, false)
+        } else if crate::fs_btrfs::app::is_btrfs(&reader) {
+            let (rows, w) =
+                crate::fs_btrfs::app::targeted_rows(&source, &mut reader, only, &progress)?;
+            (rows, w, false)
+        } else if crate::fs_f2fs::app::is_f2fs(&reader) {
+            let (rows, w) =
+                crate::fs_f2fs::app::targeted_rows(&source, &mut reader, only, &progress)?;
+            (rows, w, false)
+        } else {
+            let q = crate::recover::targeted_evidence(source, reader, only, &progress)?;
+            (q.rows, q.history.journal.warnings, false)
+        }
+    } else if quick {
+        if crate::fs_fat::app::is_fat(&reader) {
+            let (rows, w, _) = crate::fs_fat::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else if crate::fs_mac::app::is_mac(&reader) {
+            let (rows, w, _) = crate::fs_mac::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else if crate::fs_ntfs::app::is_ntfs(&reader) {
+            let (rows, w) = crate::fs_ntfs::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else if crate::fs_xfs::app::is_xfs(&reader) {
+            let (rows, w) = crate::fs_xfs::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else if crate::fs_btrfs::app::is_btrfs(&reader) {
+            let (rows, w) = crate::fs_btrfs::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else if crate::fs_f2fs::app::is_f2fs(&reader) {
+            let (rows, w) = crate::fs_f2fs::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else {
+            let q = crate::recover::quick_evidence(source, reader, &progress)?;
+            (q.rows, q.history.journal.warnings, true)
+        }
+    } else if crate::fs_fat::app::is_fat(&reader) {
+        let full = crate::fs_fat::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::fs_mac::app::is_mac(&reader) {
+        let full = crate::fs_mac::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::fs_ntfs::app::is_ntfs(&reader) {
+        let full = crate::fs_ntfs::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::fs_xfs::app::is_xfs(&reader) {
+        let full = crate::fs_xfs::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::fs_btrfs::app::is_btrfs(&reader) {
+        let full = crate::fs_btrfs::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::fs_f2fs::app::is_f2fs(&reader) {
+        let full = crate::fs_f2fs::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else {
+        drop((source, reader));
+        let full = crate::recover::full_inventory(&opts, false, &progress, |_| ())?;
+        (full.view.rows, full.view.warnings, false)
+    };
+    warnings.extend(extra_warnings);
+    Ok(CollectedCandidates {
+        filesystem: fs_name,
+        source_size,
+        rows,
+        warnings,
+        partial,
+    })
+}
+
+/// Live and deleted file scanning across all 8 supported filesystem families.
+pub mod scan {
+    use super::*;
+    use serde::Serialize;
+
+    /// High-level entry state discovered during a scan.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EntryKind {
+        Live,
+        Deleted,
+        PreviousVersion,
+        Other,
+    }
+
+    /// Options controlling [`scan_image`] and [`scan_targeted`].
+    #[derive(Clone, Debug)]
+    pub struct ScanOptions {
+        pub partition: Option<u32>,
+        pub offset: Option<u64>,
+        pub length: Option<u64>,
+        pub include_live: bool,
+        pub include_deleted: bool,
+        pub only: Vec<String>,
+        pub quick: bool,
+        pub max_entries: Option<usize>,
+    }
+
+    impl Default for ScanOptions {
+        fn default() -> Self {
+            Self {
+                partition: None,
+                offset: None,
+                length: None,
+                include_live: true,
+                include_deleted: true,
+                only: Vec::new(),
+                quick: false,
+                max_entries: None,
+            }
+        }
+    }
+
+    /// Normalized metadata for one live or deleted candidate entry.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct FileEntry {
+        pub path: String,
+        pub name: String,
+        pub kind: EntryKind,
+        pub size: u64,
+        pub inode: Option<u32>,
+        pub deleted: bool,
+        pub live: bool,
+        pub status: String,
+        pub confidence: String,
+        pub sha256: String,
+        pub sha1: Option<String>,
+        pub md5: Option<String>,
+        pub entropy: Option<f64>,
+        pub mime: Option<String>,
+        pub modified: Option<i64>,
+        pub accessed: Option<i64>,
+        pub changed: Option<i64>,
+        pub created: Option<i64>,
+        pub damaged_ranges: Vec<[u64; 2]>,
+        pub flags: Vec<String>,
+    }
+
+    /// Report returned by [`scan_image`] and [`scan_targeted`].
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ScanReport {
+        pub filesystem: String,
+        pub source_size: u64,
+        pub entries: Vec<FileEntry>,
+        pub warnings: Vec<String>,
+        pub partial: bool,
+    }
+
+    pub(crate) fn entry_from_candidate(c: &Candidate) -> FileEntry {
+        let live = c.event.is_live();
+        let kind = if live {
+            EntryKind::Live
+        } else if c.event.kind == "PREV_VERSION" {
+            EntryKind::PreviousVersion
+        } else if c.event.kind == "DELETED" || c.event.kind == "INFERRED" {
+            EntryKind::Deleted
+        } else {
+            EntryKind::Other
+        };
+        let deleted = matches!(kind, EntryKind::Deleted | EntryKind::PreviousVersion);
+        FileEntry {
+            path: c.event.path.clone(),
+            name: c.event.name.clone(),
+            kind,
+            size: c.event.size,
+            inode: c.event.ino,
+            deleted,
+            live,
+            status: c.event.status.clone(),
+            confidence: c.event.evidence.confidence.clone(),
+            sha256: c.content_sha256.clone(),
+            sha1: c.content_sha1.clone(),
+            md5: c.content_md5.clone(),
+            entropy: c.entropy,
+            mime: c.mime.clone(),
+            modified: c.event.mtime,
+            accessed: c.event.atime,
+            changed: c.event.ctime,
+            created: c.event.crtime,
+            damaged_ranges: c.damaged_ranges.clone(),
+            flags: c.event.evidence.flags.clone(),
+        }
+    }
+
+    /// Scan a disk image or partition read-only and return normalized live/deleted entries.
+    pub fn scan_image(path: impl AsRef<Path>, opts: &ScanOptions) -> Result<ScanReport> {
+        let collected = collect_candidates(
+            path.as_ref(),
+            opts.partition,
+            opts.offset,
+            opts.length,
+            &opts.only,
+            opts.quick,
+        )?;
+        let mut entries: Vec<FileEntry> = collected
+            .rows
+            .iter()
+            .map(entry_from_candidate)
+            .filter(|e| (e.live && opts.include_live) || (!e.live && opts.include_deleted))
+            .collect();
+        if let Some(limit) = opts.max_entries {
+            entries.truncate(limit);
+        }
+        Ok(ScanReport {
+            filesystem: collected.filesystem,
+            source_size: collected.source_size,
+            entries,
+            warnings: collected.warnings,
+            partial: collected.partial,
+        })
+    }
+
+    /// Fast targeted scan matching only paths, filenames, or globs in `only`.
+    pub fn scan_targeted(
+        path: impl AsRef<Path>,
+        only: &[impl AsRef<str>],
+        opts: &ScanOptions,
+    ) -> Result<ScanReport> {
+        if only.is_empty() {
+            return Err(Error::Usage(
+                "scan_targeted requires at least one path, filename, or glob pattern".into(),
+            ));
+        }
+        let mut targeted = opts.clone();
+        targeted.only = only.iter().map(|s| s.as_ref().to_owned()).collect();
+        targeted.quick = false;
+        scan_image(path, &targeted)
+    }
+}
+
+/// Safe read-only file extraction to separate destination storage.
+pub mod extract {
+    use super::*;
+    use serde::Serialize;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    /// Options controlling [`extract_files`].
+    #[derive(Clone, Debug)]
+    pub struct ExtractOptions {
+        pub partition: Option<u32>,
+        pub offset: Option<u64>,
+        pub length: Option<u64>,
+        pub only: Vec<String>,
+        pub include_live: bool,
+        pub include_deleted: bool,
+        pub preserve_paths: bool,
+        pub overwrite: bool,
+    }
+
+    impl Default for ExtractOptions {
+        fn default() -> Self {
+            Self {
+                partition: None,
+                offset: None,
+                length: None,
+                only: Vec::new(),
+                include_live: true,
+                include_deleted: true,
+                preserve_paths: true,
+                overwrite: false,
+            }
+        }
+    }
+
+    /// Summary returned by [`extract_files`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct ExtractReport {
+        pub filesystem: String,
+        pub extracted: usize,
+        pub skipped: usize,
+        pub bytes_written: u64,
+        pub warnings: Vec<String>,
+    }
+
+    fn safe_rel_path(raw: &str, preserve_paths: bool) -> PathBuf {
+        let components: Vec<&str> = raw
+            .split(['/', '\\'])
+            .filter(|c| !c.is_empty() && *c != "." && *c != "..")
+            .collect();
+        if !preserve_paths || components.is_empty() {
+            let name = components.last().copied().unwrap_or("recovered.bin");
+            let clean: String = name
+                .chars()
+                .map(|ch| if ch == '\0' { '_' } else { ch })
+                .collect();
+            return PathBuf::from(clean);
+        }
+        let mut out = PathBuf::new();
+        for part in components {
+            let clean: String = part
+                .chars()
+                .map(|ch| if ch == '\0' { '_' } else { ch })
+                .collect();
+            out.push(clean);
+        }
+        out
+    }
+
+    /// Extract matched live/deleted files read-only into `destination` on separate storage.
+    pub fn extract_files(
+        source_path: impl AsRef<Path>,
+        destination: impl AsRef<Path>,
+        opts: &ExtractOptions,
+    ) -> Result<ExtractReport> {
+        let src_path = source_path.as_ref();
+        let dest_root = destination.as_ref();
+        let region = make_selection(opts.partition, opts.offset, opts.length);
+        let (source, mut reader) = region.open(src_path)?;
+        source.access()?;
+        source.assert_not_on_source(dest_root)?;
+        fs::create_dir_all(dest_root)?;
+
+        let collected = collect_candidates(
+            src_path,
+            opts.partition,
+            opts.offset,
+            opts.length,
+            &opts.only,
+            false,
+        )?;
+        let filesystem = collected.filesystem;
+        let mut warnings = collected.warnings;
+        let selected: Vec<Candidate> = collected
+            .rows
+            .into_iter()
+            .filter(|c| {
+                let live = c.event.is_live();
+                (live && opts.include_live) || (!live && opts.include_deleted)
+            })
+            .collect();
+
+        let progress = Progress::new(false);
+        let mut extracted = 0usize;
+        let mut skipped = 0usize;
+        let mut bytes_written = 0u64;
+
+        let is_fat = crate::fs_fat::app::is_fat(&reader);
+        let is_mac = !is_fat && crate::fs_mac::app::is_mac(&reader);
+        let is_ntfs = !is_fat && !is_mac && crate::fs_ntfs::app::is_ntfs(&reader);
+        let is_xfs = !is_fat && !is_mac && !is_ntfs && crate::fs_xfs::app::is_xfs(&reader);
+        let is_btrfs =
+            !is_fat && !is_mac && !is_ntfs && !is_xfs && crate::fs_btrfs::app::is_btrfs(&reader);
+        let is_f2fs = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && crate::fs_f2fs::app::is_f2fs(&reader);
+
+        let ext_fs = if !is_fat && !is_mac && !is_ntfs && !is_xfs && !is_btrfs && !is_f2fs {
+            Some(crate::fs_ext::superblock::Superblock::read(&mut reader)?)
+        } else {
+            None
+        };
+
+        for cand in selected {
+            let rel = safe_rel_path(&cand.event.path, opts.preserve_paths);
+            let out_path = dest_root.join(&rel);
+            if out_path.exists() && !opts.overwrite {
+                skipped += 1;
+                continue;
+            }
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&out_path)?;
+            let res = if is_fat {
+                crate::fs_fat::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else if is_mac {
+                crate::fs_mac::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else if is_ntfs {
+                crate::fs_ntfs::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else if is_xfs {
+                crate::fs_xfs::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else if is_btrfs {
+                crate::fs_btrfs::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else if is_f2fs {
+                crate::fs_f2fs::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else {
+                let fs = ext_fs.as_ref().expect("ext superblock present");
+                let mut rec =
+                    crate::fs_ext::recovery::Recovery::for_dump(&mut reader, fs, &progress)?;
+                rec.stream(cand.event.clone(), &mut file).map(|_| ())
+            };
+            match res {
+                Ok(()) => {
+                    file.flush()?;
+                    bytes_written += out_path.metadata()?.len();
+                    extracted += 1;
+                }
+                Err(e) => {
+                    drop(file);
+                    let _ = fs::remove_file(&out_path);
+                    skipped += 1;
+                    warnings.push(format!("EXTRACT_FAILED {}: {e}", cand.event.path));
+                }
+            }
+        }
+
+        Ok(ExtractReport {
+            filesystem,
+            extracted,
+            skipped,
+            bytes_written,
+            warnings,
+        })
+    }
+}
+
+/// Strictly read-only filesystem and partition-table integrity checking.
+pub mod check {
+    use super::*;
+    use serde::Serialize;
+
+    /// Region selection options for [`check_image`].
+    #[derive(Clone, Debug, Default)]
+    pub struct CheckOptions {
+        pub partition: Option<u32>,
+        pub offset: Option<u64>,
+        pub length: Option<u64>,
+    }
+
+    /// Severity of one reported integrity issue.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum CheckSeverity {
+        Info,
+        Warning,
+        Error,
+    }
+
+    /// One integrity issue returned in [`CheckReport`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct Issue {
+        pub code: String,
+        pub severity: CheckSeverity,
+        pub repairable: bool,
+        pub location: String,
+        pub detail: String,
+    }
+
+    /// Read-only integrity verification report returned by [`check_image`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct CheckReport {
+        pub filesystem: String,
+        pub ok: bool,
+        pub repair_supported: bool,
+        pub issues: Vec<Issue>,
+        pub warnings: Vec<String>,
+    }
+
+    /// Check partition-table or filesystem integrity strictly read-only (0 bytes written).
+    pub fn check_image(path: impl AsRef<Path>, opts: &CheckOptions) -> Result<CheckReport> {
+        let region = make_selection(opts.partition, opts.offset, opts.length);
+        let whole_disk = opts.partition.is_none() && opts.offset.is_none() && opts.length.is_none();
+        let (src, mut reader) = if whole_disk {
+            crate::disk::Selection::open_all(path.as_ref())?
+        } else {
+            region.open(path.as_ref())?
+        };
+        src.access()?;
+        let outcome = crate::check::check_reader(&mut reader, whole_disk);
+        let ok = outcome.is_ok();
+        let mut warnings = reader.container_warnings().to_vec();
+        warnings.extend(src.warnings());
+        warnings.extend(outcome.warnings);
+        let issues = outcome
+            .issues
+            .into_iter()
+            .map(|i| Issue {
+                code: i.code,
+                severity: match i.severity {
+                    crate::check::Severity::Info => CheckSeverity::Info,
+                    crate::check::Severity::Warning => CheckSeverity::Warning,
+                    crate::check::Severity::Error => CheckSeverity::Error,
+                },
+                repairable: i.repairable,
+                location: i.location,
+                detail: i.detail,
+            })
+            .collect();
+        Ok(CheckReport {
+            filesystem: outcome.filesystem,
+            ok,
+            repair_supported: outcome.repair_supported,
+            issues,
+            warnings,
+        })
+    }
+}
+
+/// Pure-Rust cryptographic multi-hashing, Shannon entropy, and magic-byte MIME detection.
+pub mod forensics {
+    use super::*;
+    use serde::Serialize;
+    use std::io::Read;
+
+    /// Single-pass SHA-256, SHA-1, MD5, Shannon entropy, and magic-based MIME summary.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct MultiHash {
+        pub sha256: String,
+        pub sha1: String,
+        pub md5: String,
+        pub bytes: u64,
+        pub entropy: f64,
+        pub mime: Option<String>,
+    }
+
+    /// Compute SHA-256, SHA-1, MD5, Shannon entropy, and MIME type in a single pass over `bytes`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let h = necrofs::forensics::compute_hashes(b"hello world");
+    /// assert_eq!(h.md5, "5eb63bbbe01eeed093cb22bb8f5acdc3");
+    /// assert_eq!(h.sha1, "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed");
+    /// assert_eq!(h.sha256, "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9");
+    /// assert_eq!(h.bytes, 11);
+    /// ```
+    pub fn compute_hashes(bytes: &[u8]) -> MultiHash {
+        let mut hasher = crate::forensics::hashes::MultiHasher::default();
+        hasher.update(bytes);
+        let d = hasher.finalize();
+        let mime = crate::forensics::entropy::detect_magic_mime(&d.head).map(str::to_owned);
+        MultiHash {
+            sha256: d.sha256,
+            sha1: d.sha1,
+            md5: d.md5,
+            bytes: bytes.len() as u64,
+            entropy: d.entropy,
+            mime,
+        }
+    }
+
+    /// Stream-compute SHA-256, SHA-1, MD5, Shannon entropy, and MIME type from any reader.
+    pub fn compute_reader_hashes(mut reader: impl Read) -> Result<MultiHash> {
+        let mut hasher = crate::forensics::hashes::MultiHasher::default();
+        let mut buf = [0u8; 64 * 1024];
+        let mut bytes = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            bytes += n as u64;
+        }
+        let d = hasher.finalize();
+        let mime = crate::forensics::entropy::detect_magic_mime(&d.head).map(str::to_owned);
+        Ok(MultiHash {
+            sha256: d.sha256,
+            sha1: d.sha1,
+            md5: d.md5,
+            bytes,
+            entropy: d.entropy,
+            mime,
+        })
+    }
+
+    /// Compute Shannon entropy in bits per byte (`0.0..=8.0`).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// assert_eq!(necrofs::forensics::shannon_entropy(&[0u8; 128]), 0.0);
+    /// ```
+    pub fn shannon_entropy(bytes: &[u8]) -> f64 {
+        let mut meter = crate::forensics::entropy::EntropyMeter::default();
+        meter.update(bytes);
+        meter.entropy()
+    }
+
+    /// Detect a well-known MIME type strictly from leading magic bytes.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// assert_eq!(necrofs::forensics::detect_mime(b"%PDF-1.7\n"), Some("application/pdf"));
+    /// assert_eq!(necrofs::forensics::detect_mime(b"\x7fELF"), Some("application/x-elf"));
+    /// ```
+    pub fn detect_mime(head: &[u8]) -> Option<&'static str> {
+        crate::forensics::entropy::detect_magic_mime(head)
+    }
+}
+
+/// Strictly read-only disk S.M.A.R.T. health inspection and offline page decoders.
+pub mod smart {
+    use super::*;
+    pub use crate::smart::ata::{AtaAttribute, AtaSmartReport};
+    pub use crate::smart::health::{HardwareInfo, HealthStatus, SmartReport};
+    pub use crate::smart::nvme::{CriticalWarningFlags, NvmeSmartLog};
+
+    /// Query S.M.A.R.T. telemetry and hardware identity for a device or image path (read-only).
+    pub fn read_smart(path: impl AsRef<Path>) -> SmartReport {
+        crate::smart::platform::inspect(path.as_ref())
+    }
+
+    /// Decode a raw 512-byte NVMe SMART/Health log page (`0x02`) and optional 4096-byte Identify Controller page.
+    pub fn decode_nvme_smart(log_page: &[u8], identify_ctrl: Option<&[u8]>) -> Result<SmartReport> {
+        let ctrl = identify_ctrl
+            .map(crate::smart::nvme::parse_identify_controller)
+            .transpose()?;
+        let log = crate::smart::nvme::parse_smart_log(log_page)?;
+        Ok(SmartReport::from_nvme(
+            "nvme-buffer",
+            HardwareInfo::default(),
+            ctrl.as_ref(),
+            None,
+            log,
+        ))
+    }
+
+    /// Decode raw 512-byte ATA SMART Data, optional Thresholds, and optional IDENTIFY DEVICE pages.
+    pub fn decode_ata_smart(
+        data_page: &[u8],
+        thresholds_page: Option<&[u8]>,
+        identify_page: Option<&[u8]>,
+    ) -> Result<SmartReport> {
+        let ident = identify_page
+            .map(crate::smart::ata::parse_identify)
+            .transpose()?;
+        let logical_sector = ident.as_ref().map(|i| i.logical_sector_size);
+        let data = crate::smart::ata::parse_smart_data(data_page, thresholds_page, logical_sector)?;
+        Ok(SmartReport::from_ata(
+            "ata-buffer",
+            "ata",
+            HardwareInfo::default(),
+            ident.as_ref(),
+            data,
+        ))
+    }
+}
+
+/// Read-only GPT and MBR partition-table listing.
+pub mod part {
+    use super::*;
+    use crate::api::disk::PartitionTableKind;
+    use serde::Serialize;
+
+    /// One partition entry reported by [`list_partitions`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct PartitionInfo {
+        pub number: u32,
+        pub start_lba: u64,
+        pub end_lba: u64,
+        pub start_byte: u64,
+        pub len_bytes: u64,
+        pub type_label: String,
+        pub mbr_type: u8,
+        pub bootable: bool,
+        pub name: Option<String>,
+    }
+
+    /// Partition table summary returned by [`list_partitions`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct PartitionTableInfo {
+        pub scheme: PartitionTableKind,
+        pub sector_size: u32,
+        pub disk_size: u64,
+        pub gpt_needs_repair: bool,
+        pub partitions: Vec<PartitionInfo>,
+    }
+
+    /// Alias matching concise crate-level naming.
+    pub type PartitionTable = PartitionTableInfo;
+
+    /// Read and decode GPT or MBR partitions from a disk or image file without writing any bytes.
+    pub fn list_partitions(path: impl AsRef<Path>) -> Result<PartitionTableInfo> {
+        let reader = BlockReader::open_path(path.as_ref())?;
+        let sector = reader.sector_size();
+        let disk_size = reader.length;
+        let sizes = match sector {
+            4096 => [4096u32, 512],
+            _ => [512u32, 4096],
+        };
+        let table = crate::part::read_table(
+            &|off, buf| reader.read_shared(off, buf),
+            disk_size,
+            &sizes,
+            sector,
+        )?;
+        let scheme = match table.scheme() {
+            Some(crate::part::Scheme::Gpt) => PartitionTableKind::Gpt,
+            Some(crate::part::Scheme::Mbr) => PartitionTableKind::Mbr,
+            None => PartitionTableKind::None,
+        };
+        let sector_size = table.sector_size();
+        let gpt_needs_repair = table.gpt_needs_repair();
+        let partitions = table
+            .entries()
+            .iter()
+            .map(|e| PartitionInfo {
+                number: e.number,
+                start_lba: e.start_lba,
+                end_lba: e.end_lba,
+                start_byte: e.start_byte(sector_size),
+                len_bytes: e.len_bytes(sector_size),
+                type_label: e.type_display(table.scheme()),
+                mbr_type: e.mbr_type,
+                bootable: e.bootable,
+                name: e.name.clone(),
+            })
+            .collect();
+        Ok(PartitionTableInfo {
+            scheme,
+            sector_size,
+            disk_size: table.disk_size(),
+            gpt_needs_repair,
+            partitions,
+        })
+    }
+}
+
+/// Offline filesystem resize planning (read-only).
+pub mod part_resize {
+    use super::*;
+    pub use crate::part_resize::types::ResizePlan;
+
+    /// Compute a read-only resize plan for a partition slice at `[offset, offset + current_len)`.
+    pub fn plan_resize(
+        path: impl AsRef<Path>,
+        offset: u64,
+        current_len: u64,
+        target_len: u64,
+    ) -> Result<ResizePlan> {
+        crate::part_resize::plan_resize_internal(path.as_ref(), offset, current_len, target_len)
+    }
+}
+
+/// Read-only raw and smart used-blocks-only disk imaging.
+pub mod image {
+    use super::*;
+    use serde::Serialize;
+    use sha2::{Digest, Sha256};
+    use std::fs::OpenOptions;
+    use std::io::{Seek, SeekFrom, Write};
+
+    /// Options controlling [`create_image`] and [`create_raw_image`].
+    #[derive(Clone, Debug, Default)]
+    pub struct ImageOptions {
+        pub partition: Option<u32>,
+        pub offset: Option<u64>,
+        pub length: Option<u64>,
+        /// Skip unallocated free space on clean supported filesystems (Norton Ghost-style sparse copy).
+        pub used_only: bool,
+    }
+
+    /// Summary returned by [`create_image`] and [`create_raw_image`].
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct ImageReport {
+        pub source_bytes: u64,
+        pub bytes_written: u64,
+        pub sparse_zero_bytes: u64,
+        pub sha256: String,
+        pub warnings: Vec<String>,
+    }
+
+    /// Create a raw disk or partition image read-only, optionally skipping unallocated blocks (`used_only`).
+    pub fn create_image(
+        source_path: impl AsRef<Path>,
+        out_path: impl AsRef<Path>,
+        opts: &ImageOptions,
+    ) -> Result<ImageReport> {
+        let out = out_path.as_ref();
+        if out.exists() {
+            return Err(Error::Output(format!(
+                "destination {} already exists",
+                out.display()
+            )));
+        }
+        let region = make_selection(opts.partition, opts.offset, opts.length);
+        let whole_disk = opts.partition.is_none() && opts.offset.is_none() && opts.length.is_none();
+        let (src, reader) = if whole_disk {
+            crate::disk::Selection::open_all(source_path.as_ref())?
+        } else {
+            region.open(source_path.as_ref())?
+        };
+        src.access()?;
+        src.assert_not_on_source(out)?;
+        let total = reader.length;
+        let mut warnings = reader.container_warnings().to_vec();
+        warnings.extend(src.warnings());
+
+        let mut file = OpenOptions::new().write(true).create_new(true).open(out)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut bytes_written = 0u64;
+        let mut sparse_zero_bytes = 0u64;
+
+        if opts.used_only {
+            let map = crate::clone::allocated_ranges_for_disk(&reader, whole_disk);
+            warnings.extend(map.warnings);
+            file.set_len(total)?;
+            let mut cursor = 0u64;
+            let zeros = vec![0u8; 1024 * 1024];
+            for r in map.ranges {
+                while cursor < r.offset {
+                    let step = (r.offset - cursor).min(zeros.len() as u64) as usize;
+                    hasher.update(&zeros[..step]);
+                    sparse_zero_bytes += step as u64;
+                    cursor += step as u64;
+                }
+                let end = r.offset.saturating_add(r.length).min(total);
+                file.seek(SeekFrom::Start(r.offset))?;
+                let mut pos = r.offset;
+                while pos < end {
+                    let step = (end - pos).min(buf.len() as u64) as usize;
+                    reader.read_at(pos, &mut buf[..step])?;
+                    file.write_all(&buf[..step])?;
+                    hasher.update(&buf[..step]);
+                    bytes_written += step as u64;
+                    pos += step as u64;
+                }
+                cursor = end;
+            }
+            while cursor < total {
+                let step = (total - cursor).min(zeros.len() as u64) as usize;
+                hasher.update(&zeros[..step]);
+                sparse_zero_bytes += step as u64;
+                cursor += step as u64;
+            }
+        } else {
+            let mut pos = 0u64;
+            while pos < total {
+                let step = (total - pos).min(buf.len() as u64) as usize;
+                reader.read_at(pos, &mut buf[..step])?;
+                file.write_all(&buf[..step])?;
+                hasher.update(&buf[..step]);
+                bytes_written += step as u64;
+                pos += step as u64;
+            }
+        }
+        file.flush()?;
+        file.sync_all()?;
+
+        let digest = hasher.finalize();
+        let mut sha256 = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(sha256, "{b:02x}");
+        }
+        Ok(ImageReport {
+            source_bytes: total,
+            bytes_written,
+            sparse_zero_bytes,
+            sha256,
+            warnings,
+        })
+    }
+
+    /// Alias for [`create_image`] kept for callers referencing `create_raw_image`.
+    pub fn create_raw_image(
+        source_path: impl AsRef<Path>,
+        out_path: impl AsRef<Path>,
+        opts: &ImageOptions,
+    ) -> Result<ImageReport> {
+        create_image(source_path, out_path, opts)
+    }
+}

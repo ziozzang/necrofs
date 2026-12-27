@@ -627,6 +627,15 @@ pub(crate) fn targeted_scan(opts: Scan, output: crate::agent::Output, list: bool
     if crate::fs_ntfs::app::is_ntfs(&reader) {
         return crate::fs_ntfs::app::targeted_scan(&opts, output, list, (source, reader));
     }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        return crate::fs_xfs::app::targeted_scan(&opts, output, list, (source, reader));
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        return crate::fs_btrfs::app::targeted_scan(&opts, output, list, (source, reader));
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        return crate::fs_f2fs::app::targeted_scan(&opts, output, list, (source, reader));
+    }
     let progress = Progress::new(output.agent);
     let quick = targeted_evidence(source, reader, &opts.only, &progress)?;
     let (mut input, mut history, mut rows) = (quick.input, quick.history, quick.rows);
@@ -792,6 +801,15 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
     }
     if crate::fs_ntfs::app::is_ntfs(&reader) {
         return crate::fs_ntfs::app::quick_scan(&opts, output, (source, reader));
+    }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        return crate::fs_xfs::app::quick_scan(&opts, output, (source, reader));
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        return crate::fs_btrfs::app::quick_scan(&opts, output, (source, reader));
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        return crate::fs_f2fs::app::quick_scan(&opts, output, (source, reader));
     }
     let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
     let (mut input, history, mut rows) = (quick.input, quick.history, quick.rows);
@@ -973,6 +991,15 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
     }
     if crate::fs_ntfs::app::is_ntfs(&reader) {
         return crate::fs_ntfs::app::scan(&opts, output, list, (source, reader));
+    }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        return crate::fs_xfs::app::scan(&opts, output, list, (source, reader));
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        return crate::fs_btrfs::app::scan(&opts, output, list, (source, reader));
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        return crate::fs_f2fs::app::scan(&opts, output, list, (source, reader));
     }
     drop((source, reader));
     let progress = Progress::new(output.agent);
@@ -1184,6 +1211,36 @@ pub(crate) fn export_files(
     }
     if crate::fs_ntfs::app::is_ntfs(&reader) {
         return crate::fs_ntfs::app::export(
+            opts,
+            picked,
+            progress,
+            planned,
+            (source, reader),
+            destination,
+        );
+    }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        return crate::fs_xfs::app::export(
+            opts,
+            picked,
+            progress,
+            planned,
+            (source, reader),
+            destination,
+        );
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        return crate::fs_btrfs::app::export(
+            opts,
+            picked,
+            progress,
+            planned,
+            (source, reader),
+            destination,
+        );
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        return crate::fs_f2fs::app::export(
             opts,
             picked,
             progress,

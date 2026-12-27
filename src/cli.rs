@@ -1,12 +1,16 @@
 use crate::disk::Selection;
+#[cfg(feature = "cli")]
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+#[cfg(feature = "cli")]
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Inspect and recover Ext3/Ext4 files from read-only evidence",
-    after_long_help = "Workflow
+#[cfg_attr(
+    feature = "cli",
+    command(
+        version,
+        about = "Inspect and recover Ext3/Ext4 files from read-only evidence",
+        after_long_help = "Workflow
   1. Stop writes. Do not mount the disk. List disks with devices, and the
      regions inside one with devices --source. Prefer working on an image.
   2. Record its SHA-256 and run doctor.
@@ -28,47 +32,56 @@ Exit codes
   23 Source device disconnected during a read
 
 AI agents should start with necrofs agent-guide."
+    )
 )]
 pub(crate) struct Cli {
     /// Emit noninteractive NDJSON events ending in a result, including on errors.
-    #[arg(
-        long,
-        global = true,
-        long_help = "Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides."
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long,
+            global = true,
+            long_help = "Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides."
+        )
     )]
     pub agent: bool,
-    #[command(subcommand)]
+    #[cfg_attr(feature = "cli", command(subcommand))]
     pub command: Cmd,
 }
 
+#[cfg(feature = "cli")]
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
     /// Open the two-panel screen to choose a disk, scan, trace and recover files.
+    #[cfg(feature = "tui")]
     Tui {
         /// Skip the disk list and open this disk, partition or image.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         source: Option<PathBuf>,
         /// Language of the screen. auto follows the system language and falls back to English. Reports and files do not change.
-        #[arg(long, default_value = "auto", value_parser = clap::builder::PossibleValuesParser::new(crate::tui::languages()))]
+        #[cfg_attr(feature = "cli", arg(long, default_value = "auto", value_parser = clap::builder::PossibleValuesParser::new(crate::tui::languages())))]
         lang: String,
     },
     /// List disks, or the regions inside one disk or disk image, as JSON for --source.
     Devices {
         /// List only devices connected through USB, including their partitions.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         usb: bool,
         /// Show the partitions and filesystems inside this disk or whole-disk image.
-        #[arg(long, conflicts_with_all = ["usb", "watch"])]
+        #[cfg_attr(feature = "cli", arg(long, conflicts_with_all = ["usb", "watch"]))]
         source: Option<PathBuf>,
         /// With --source, search the whole disk for Ext filesystems instead of the first 64 MiB.
-        #[arg(long, requires = "source")]
+        #[cfg_attr(feature = "cli", arg(long, requires = "source"))]
         deep_search: bool,
         /// Keep running and print one JSON line when a disk is plugged in or pulled out.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         watch: bool,
         /// With --source, compare the disk with an earlier devices --source report saved in this file.
-        #[arg(long, value_name = "REPORT", requires = "source")]
+        #[cfg_attr(feature = "cli", arg(long, value_name = "REPORT", requires = "source"))]
         same_as: Option<PathBuf>,
+        /// Enrich listed physical disks with read-only S.M.A.R.T. health and hardware identity details.
+        #[cfg_attr(feature = "cli", arg(long, conflicts_with_all = ["source", "watch"]))]
+        smart: bool,
     },
     /// Inspect geometry, features and risks without creating output files.
     Inspect(Inspect),
@@ -78,13 +91,13 @@ pub(crate) enum Cmd {
     Timeline(Timeline),
     /// Catalog journal evidence, orphan maps and files inferred from free blocks.
     Scan {
-        #[command(flatten)]
+        #[cfg_attr(feature = "cli", command(flatten))]
         options: Scan,
         /// Quick scan: read only the journal, replayed in memory. Skips the source hash, orphan maps and the free-space search. No catalog is read or saved. Finding nothing does not mean nothing is recoverable.
-        #[arg(long, conflicts_with = "full")]
+        #[cfg_attr(feature = "cli", arg(long, conflicts_with = "full"))]
         quick: bool,
         /// Full scan (the default): hash the source, read the journal, then search orphan maps and all free space. Builds the catalog and resumes an interrupted scan of the same source.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         full: bool,
     },
     /// Recover catalog candidates to a directory, new image or unmounted block device.
@@ -96,23 +109,23 @@ pub(crate) enum Cmd {
         /// Topic from the table of contents.
         topic: Option<String>,
         /// Print every topic.
-        #[arg(long, conflicts_with = "topic")]
+        #[cfg_attr(feature = "cli", arg(long, conflicts_with = "topic"))]
         all: bool,
         /// Read the Korean edition.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         ko: bool,
     },
     /// Inspect an unmounted source and print a read-only recovery plan.
     Plan {
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         source: PathBuf,
-        #[command(flatten)]
+        #[cfg_attr(feature = "cli", command(flatten))]
         region: Selection,
         /// Proposed directory on recovery storage. Defaults to ./recovered.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         target: Option<PathBuf>,
         /// Targeted fast scan path, filename, or glob pattern to plan (repeatable).
-        #[arg(long = "only", value_name = "PATH_OR_GLOB")]
+        #[cfg_attr(feature = "cli", arg(long = "only", value_name = "PATH_OR_GLOB"))]
         only: Vec<String>,
     },
     /// Explain a status, warning, exit code, engine, filter or manifest field.
@@ -121,15 +134,16 @@ pub(crate) enum Cmd {
     Schema { name: String },
     /// Inspect source access, mount state, target space and optional export tools.
     Doctor {
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         source: Option<PathBuf>,
-        #[command(flatten)]
+        #[cfg_attr(feature = "cli", command(flatten))]
         region: Selection,
         /// Proposed recovery directory. Defaults to the working directory.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         target: Option<PathBuf>,
     },
     /// Replace this executable with a newer GitHub release verified against SHA256SUMS.
+    #[cfg(feature = "update")]
     #[command(visible_alias = "self-update")]
     Update(crate::update::UpdateArgs),
     /// Selectively zero-fill matched file data, metadata and journal records (dry-run by default).
@@ -142,83 +156,91 @@ pub(crate) enum Cmd {
     Check(crate::check::CheckArgs),
     /// Mount-free file injection, mkdir, and removal on FAT16/32, exFAT, and Ext2/3/4 (dry-run by default).
     Fs(crate::fs_write::FsArgs),
+    /// Inspect disk S.M.A.R.T. health and hardware identity details (strictly read-only).
+    Smart(crate::smart::SmartArgs),
+    /// Smart direct disk/partition clone with optional auto-expand, auto-shrink, and GUID regeneration (dry-run by default; refuses --agent).
+    Clone(crate::clone::CloneArgs),
 }
 
-#[derive(clap::Args)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
 pub(crate) struct WipeArgs {
     /// Unmounted disk, partition or image. Opened read-only unless both --allow-write and --i-understand-this-erases are passed.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// Path or glob pattern of files to selectively zero-fill (repeatable).
-    #[arg(long = "match", alias = "target-path", value_name = "PATH_OR_GLOB")]
+    #[cfg_attr(
+        feature = "cli",
+        arg(long = "match", alias = "target-path", value_name = "PATH_OR_GLOB")
+    )]
     pub matches: Vec<String>,
     /// Repeatable alias for --match.
-    #[arg(long = "path", value_name = "PATH_OR_GLOB")]
+    #[cfg_attr(feature = "cli", arg(long = "path", value_name = "PATH_OR_GLOB"))]
     pub paths: Vec<String>,
     /// Read-only sanitized copy mode: keep --source O_RDONLY and write a new image with matched records zeroed.
-    #[arg(long, value_name = "NEW_FILE")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "NEW_FILE"))]
     pub out_image: Option<PathBuf>,
     /// Zero the entire journal area cleanly (JBD2 on Ext3/Ext4, circular buffer on HFS+, $LogFile/$UsnJrnl:$J data on NTFS).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub clear_journal: bool,
     /// Report planned byte ranges and warnings without writing any bytes (default unless --allow-write or --out-image is given).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Human mode only: explicitly permit read-write selective zero-fill of --source. Requires --i-understand-this-erases.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub allow_write: bool,
     /// Human mode only: acknowledge that matched data, metadata and journal records will be permanently zeroed.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub i_understand_this_erases: bool,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
-#[derive(clap::Args)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
 pub(crate) struct Inspect {
     /// Unmounted disk, partition, whole-disk image or filesystem image. Opened read-only and parsed without the kernel's filesystem code.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// List currently reachable files and hash their mapped contents (reads file data).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub live_tree: bool,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
     /// Legacy option without effect. A writable or undeterminable source is always refused.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub force_live: bool,
     /// Check a proposed recovery directory without creating it.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub target: Option<PathBuf>,
     /// Check a proposed SQLite catalog and its sidecars.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub catalog: Option<PathBuf>,
     /// Check a proposed log path.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub log: Option<PathBuf>,
     /// Check a proposed plugin working directory.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub plugin_work_dir: Option<PathBuf>,
 }
 
-#[derive(clap::Args)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
 pub(crate) struct JournalArgs {
     /// Unmounted disk, partition or image holding an Ext filesystem. Opened read-only.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// Emit the complete machine-readable report.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub(crate) enum TimelineFormat {
     Text,
     Json,
@@ -226,15 +248,15 @@ pub(crate) enum TimelineFormat {
     Bodyfile,
 }
 
-#[derive(clap::Args)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
 pub(crate) struct Timeline {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub input: JournalArgs,
     /// Print deletion events as CSV with a header.
-    #[arg(long, conflicts_with_all = ["json", "format"])]
+    #[cfg_attr(feature = "cli", arg(long, conflicts_with_all = ["json", "format"]))]
     pub csv: bool,
     /// Output format: text, json, csv, or Sleuth Kit 11-field mactime bodyfile.
-    #[arg(long, value_enum, conflicts_with_all = ["json", "csv"])]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, conflicts_with_all = ["json", "csv"]))]
     pub format: Option<TimelineFormat>,
 }
 
@@ -262,70 +284,76 @@ fn instant(s: &str) -> Result<i64, String> {
         .map_err(|_| "expected UTC date, RFC3339 timestamp or Unix seconds".to_string())
 }
 
-#[derive(clap::Args)]
-#[group(id = "ScanOptions")]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
+#[cfg_attr(feature = "cli", group(id = "ScanOptions"))]
 pub(crate) struct Scan {
     /// Unmounted disk, partition or image. Opened read-only.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// Persistent SQLite catalog bound to the source SHA-256 (optional with --only).
-    #[arg(long, default_value = "necrofs_catalog.sqlite")]
+    #[cfg_attr(feature = "cli", arg(long, default_value = "necrofs_catalog.sqlite"))]
     pub catalog: PathBuf,
     /// Report results as JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
     /// Select deletions at or after this UTC date, RFC3339 time or Unix second.
-    #[arg(long,value_parser=instant)]
+    #[cfg_attr(feature = "cli", arg(long,value_parser=instant))]
     pub deleted_after: Option<i64>,
     /// Select deletions strictly before this UTC date, RFC3339 time or Unix second.
-    #[arg(long,value_parser=instant)]
+    #[cfg_attr(feature = "cli", arg(long,value_parser=instant))]
     pub deleted_before: Option<i64>,
     /// Select an original numeric user ID.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub uid: Option<u32>,
     /// Select paths beginning with this prefix.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub path_prefix: Option<String>,
     /// Targeted fast scan: inspect only files matching this path, filename, or glob (repeatable). Skips full-source hashing and free-space carving.
-    #[arg(long = "only", value_name = "PATH_OR_GLOB")]
+    #[cfg_attr(feature = "cli", arg(long = "only", value_name = "PATH_OR_GLOB"))]
     pub only: Vec<String>,
     /// Select only files whose SHA-256, SHA-1, or MD5 appears in this hashset file (flags HASHSET_MATCH).
-    #[arg(long, value_name = "FILE")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "FILE"))]
     pub hashset: Option<PathBuf>,
     /// Exclude known-good files whose SHA-256, SHA-1, or MD5 appears in this whitelist file.
-    #[arg(long, value_name = "FILE")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "FILE"))]
     pub exclude_hashset: Option<PathBuf>,
     /// Stream-search candidate file contents for this literal substring without writing files to disk.
-    #[arg(long, value_name = "PATTERN")]
+    #[cfg_attr(feature = "cli", arg(long, value_name = "PATTERN"))]
     pub grep: Option<String>,
     /// Perform case-insensitive matching for --grep.
-    #[arg(long, requires = "grep")]
+    #[cfg_attr(feature = "cli", arg(long, requires = "grep"))]
     pub grep_ignore_case: bool,
     /// Require a predicate (repeat for AND). See agent-guide filters for grammar.
-    #[arg(
-        long = "filter",
-        value_name = "EXPR",
-        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, atime>=TIME, atime<TIME, mtime>=TIME, mtime<TIME, ctime>=TIME, ctime<TIME, created>=TIME, created<TIME, size>=BYTES, size<=BYTES, ext:pdf,docx, mime:image/*, flag:NAME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell."
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long = "filter",
+            value_name = "EXPR",
+            long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, atime>=TIME, atime<TIME, mtime>=TIME, mtime<TIME, ctime>=TIME, ctime<TIME, created>=TIME, created<TIME, size>=BYTES, size<=BYTES, ext:pdf,docx, mime:image/*, flag:NAME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell."
+        )
     )]
     pub predicates: Vec<Predicate>,
     /// Most files a full scan infers from free space before it stops looking (default 4096).
-    #[arg(
-        long,
-        value_name = "COUNT",
-        hide_short_help = true,
-        long_help = "Most files a full scan infers from free space (default 4096). When the limit is reached the search stops, the report says LIMIT REACHED and lists it under limits_reached, and more deleted files may remain unlisted. Raise it for a large disk that was in use for a long time, with a new --catalog. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited."
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long,
+            value_name = "COUNT",
+            hide_short_help = true,
+            long_help = "Most files a full scan infers from free space (default 4096). When the limit is reached the search stops, the report says LIMIT REACHED and lists it under limits_reached, and more deleted files may remain unlisted. Raise it for a large disk that was in use for a long time, with a new --catalog. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited."
+        )
     )]
     pub max_inferred_files: Option<usize>,
     /// Most bytes of files inferred from free space, in total (default 1GiB). Accepts KiB, MiB, GiB, TiB.
-    #[arg(
+    #[cfg_attr(feature = "cli", arg(
         long,
         value_name = "BYTES",
         value_parser = capacity,
         hide_short_help = true,
         long_help = "Most bytes of files inferred from free space, in total, and most bytes read to test file formats there (default 1GiB). When the limit is reached the report says LIMIT REACHED and lists it under limits_reached. Bytes, or a number followed by KiB, MiB, GiB or TiB. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited."
-    )]
+    ))]
     pub max_inferred_bytes: Option<u64>,
 }
 
@@ -346,7 +374,8 @@ impl Scan {
         !self.only.is_empty()
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub(crate) enum TargetKind {
     Directory,
     Image,
@@ -398,49 +427,58 @@ fn capacity_allow_zero(value: &str) -> Result<u64, String> {
     Err("invalid capacity".into())
 }
 
-#[derive(clap::Args)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
 pub(crate) struct Dump {
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub scan: Scan,
     /// Output format. Directory keeps the existing new-or-empty directory behavior.
-    #[arg(long, value_enum, default_value = "directory")]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value = "directory"))]
     pub target_kind: TargetKind,
     /// Print the target, estimated capacity and file count without creating output or catalog.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Filesystem size in bytes or KiB/MiB/GiB/TiB. Defaults to the compact estimate.
-    #[arg(long, value_parser=capacity, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, value_parser=capacity, hide_short_help = true))]
     pub size: Option<u64>,
     /// Filesystem to create on image or block output (default ext4).
-    #[arg(long, value_parser=["ext4","ext3"], hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, value_parser=["ext4","ext3"], hide_short_help = true))]
     pub fs_type: Option<String>,
     /// Repeatable mke2fs setting: label=NAME, block-size=1024|2048|4096, reserved-percent=0..10.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub mkfs_option: Vec<String>,
     /// Human mode only: authorize block writes by repeating the exact spelling of --target.
-    #[arg(long, value_name = "DEVICE", hide_short_help = true)]
+    #[cfg_attr(
+        feature = "cli",
+        arg(long, value_name = "DEVICE", hide_short_help = true)
+    )]
     pub i_understand_this_erases: Option<PathBuf>,
     /// Directory, new filesystem image or existing block-device path.
-    #[arg(long, required_unless_present = "archive", conflicts_with = "archive")]
+    #[cfg_attr(
+        feature = "cli",
+        arg(long, required_unless_present = "archive", conflicts_with = "archive")
+    )]
     pub target: Option<PathBuf>,
     /// Stream extracted files, manifest.json, recovery.log and SHA256SUMS into a single .tar.zst, .tar.gz or .tar archive.
-    #[arg(
+    #[cfg_attr(feature = "cli", arg(
         long,
         value_name = "FILE",
         conflicts_with_all = ["target", "i_understand_this_erases", "size", "fs_type", "mkfs_option"]
-    )]
+    ))]
     pub archive: Option<PathBuf>,
     /// Flatten the original directory hierarchy.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub no_preserve_tree: bool,
     /// Human mode only: skip rereading directory output files for hash verification.
-    #[arg(long, hide_short_help = true)]
+    #[cfg_attr(feature = "cli", arg(long, hide_short_help = true))]
     pub no_verify_hash: bool,
     /// Write only names that Windows and macOS can also hold. Renamed files are listed in the manifest.
-    #[arg(
-        long,
-        hide_short_help = true,
-        long_help = "Directory output only. Write names that every desktop system can hold, for a target such as an exFAT or NTFS drive. Characters Windows forbids, device names such as CON, trailing dots and names that differ only in letter case are rewritten. Each rewritten name is listed in the manifest with the original and the reason. Always on when necrofs itself runs on Windows."
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long,
+            hide_short_help = true,
+            long_help = "Directory output only. Write names that every desktop system can hold, for a target such as an exFAT or NTFS drive. Characters Windows forbids, device names such as CON, trailing dots and names that differ only in letter case are rewritten. Each rewritten name is listed in the manifest with the original and the reason. Always on when necrofs itself runs on Windows."
+        )
     )]
     pub portable_names: bool,
 }
@@ -553,6 +591,7 @@ impl std::str::FromStr for Predicate {
     }
 }
 
+#[cfg(feature = "cli")]
 struct ManualEntry {
     name: &'static str,
     scope: &'static str,
@@ -560,11 +599,13 @@ struct ManualEntry {
     topic: &'static str,
 }
 
+#[cfg(feature = "cli")]
 macro_rules! entry {
     ($name:literal, $scope:literal, $topic:literal, $($example:literal),+) => {
         ManualEntry { name:$name, scope:$scope, topic:$topic, examples:&[$($example),+] }
     };
 }
+#[cfg(feature = "cli")]
 const HELP: &[ManualEntry] = &[
     entry!(
         "tui",
@@ -688,9 +729,10 @@ const HELP: &[ManualEntry] = &[
     ),
     entry!(
         "image",
-        "Creates raw .img (optional --compress none|zst|gzip and --split BYTES), E01 (EWF v1, optional --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, and optional case/evidence/examiner/description fields), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "Creates raw .img (optional --used-only, --compress none|zst|gzip, and --split BYTES), E01 (EWF v1, optional --used-only and --split BYTES / --segment-size), or AFF4 v1.0 ZIP64 (optional --used-only and --compression stored|deflate|snappy|lz4) forensic backup images from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume for raw, SHA-256/MD5/SHA-1 sidecar metadata, dual raw/compressed hashes for streaming compression, used_only/allocated_bytes/skipped_free_bytes/savings_ratio for --used-only, and optional case/evidence/examiner/description fields), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
         "outputs",
         "create --source disk.img --out backup.img",
+        "create --source disk.img --used-only --compress zst --out backup.img.zst",
         "create --source disk.img --out backup.img.zst --compress zst --split 4GiB",
         "create --source disk.img --format e01 --out case01.E01 --case-number 2026-01 --examiner \"Alice\"",
         "create --source disk.img --format aff4 --out case01.aff4 --compression deflate",
@@ -720,8 +762,24 @@ const HELP: &[ManualEntry] = &[
         "mkdir --source disk.img --path /notes --out-image updated.img",
         "rm --source disk.img --path /old.txt --dry-run"
     ),
+    entry!(
+        "smart",
+        "Reads disk S.M.A.R.T. health telemetry and hardware identity details directly (NVMe Identify/Log Page 0x02 and ATA IDENTIFY/SMART Data+Thresholds via SAT-4 pass-through on Linux, read-only OS storage queries on Windows, and honest fallback reporting on macOS) without calling smartctl. Strictly read-only (0 bytes written) and permitted in --agent mode. Regular image files report NOT_A_PHYSICAL_DISK. Flags dying drives as CRITICAL_IMAGING_RECOMMENDED and advises running necrofs image create immediately before scanning.",
+        "safety",
+        "--source /dev/nvme0n1 --json",
+        "--source disk.img --json",
+        "--source /dev/sda"
+    ),
+    entry!(
+        "clone",
+        "Clones a disk, partition, raw image, or supported container directly onto an unmounted raw disk or pre-sized image file. With --smart, skips unallocated free space on clean Ext2/3/4, FAT12/16/32, exFAT, NTFS, and HFS+/HFSX volumes (honestly falling back with BITMAP_UNAVAILABLE_FULL_COPY otherwise). Relocates Backup GPT automatically when target size differs, grows the last resizable partition with --auto-expand, shrinks the last resizable partition safely via a staging copy (never modifying --source) with --auto-shrink, regenerates GPT Disk and Partition GUIDs with --new-uuids, and verifies read-back by default (--no-verify skips). Defaults to --dry-run (0 bytes written), requires BOTH --allow-write and --i-understand-this-erases <EXACT_TARGET>, refuses mounted targets (LIVE_SOURCE), system disks (SYSTEM_DISK), same-storage source==target (UNSAFE_OUTPUT), read-only container targets (READONLY_CONTAINER), undersized targets (INSUFFICIENT_SPACE), and unconditionally refuses --agent (HUMAN_REQUIRED, exit 22). Writes go strictly to disk only without notifying the OS kernel.",
+        "safety",
+        "--source old.img --target new.img --smart --auto-expand --new-uuids --dry-run",
+        "--source big.img --target small.img --smart --auto-shrink --dry-run"
+    ),
 ];
 
+#[cfg(feature = "cli")]
 pub(crate) fn command_name(name: &str) -> Option<&'static str> {
     if name == "self-update" {
         return Some("update");
@@ -729,6 +787,7 @@ pub(crate) fn command_name(name: &str) -> Option<&'static str> {
     HELP.iter().find(|e| e.name == name).map(|e| e.name)
 }
 
+#[cfg(feature = "cli")]
 pub(crate) fn with_help(mut command: clap::Command) -> clap::Command {
     for e in HELP {
         let examples = e

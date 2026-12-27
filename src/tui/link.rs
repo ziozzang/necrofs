@@ -264,6 +264,39 @@ pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
             warnings,
         });
     }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        let (block_size, mut warnings) = crate::fs_xfs::app::opened(&source, &mut reader)?;
+        warnings.extend(source.warnings());
+        if !reader.bad_ranges.is_empty() {
+            warnings.push("BAD_RANGES".into());
+        }
+        return Ok(Opened {
+            block_size,
+            warnings,
+        });
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        let (block_size, mut warnings) = crate::fs_btrfs::app::opened(&source, &mut reader)?;
+        warnings.extend(source.warnings());
+        if !reader.bad_ranges.is_empty() {
+            warnings.push("BAD_RANGES".into());
+        }
+        return Ok(Opened {
+            block_size,
+            warnings,
+        });
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        let (block_size, mut warnings) = crate::fs_f2fs::app::opened(&source, &mut reader)?;
+        warnings.extend(source.warnings());
+        if !reader.bad_ranges.is_empty() {
+            warnings.push("BAD_RANGES".into());
+        }
+        return Ok(Opened {
+            block_size,
+            warnings,
+        });
+    }
     let e = Evidence::open(source, reader)?;
     let mut warnings: Vec<String> = e.fs.warnings().into_iter().map(Into::into).collect();
     warnings.extend(e.source.warnings());
@@ -355,6 +388,42 @@ pub(super) fn scan(
                 limits: Vec::new(),
             });
         }
+        if crate::fs_xfs::app::is_xfs(&reader) {
+            source.access()?;
+            let (rows, warnings) =
+                crate::fs_xfs::app::targeted_rows(&source, &mut reader, only, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        if crate::fs_btrfs::app::is_btrfs(&reader) {
+            source.access()?;
+            let (rows, warnings) =
+                crate::fs_btrfs::app::targeted_rows(&source, &mut reader, only, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        if crate::fs_f2fs::app::is_f2fs(&reader) {
+            source.access()?;
+            let (rows, warnings) =
+                crate::fs_f2fs::app::targeted_rows(&source, &mut reader, only, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
         let mut quick = recover::targeted_evidence(source, reader, only, progress)?;
         recover::push_no_match(&quick.rows, &mut quick.history.journal.warnings);
         return Ok(Scanned {
@@ -428,6 +497,67 @@ pub(super) fn scan(
             limits: Vec::new(),
         });
     }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        if depth == Depth::Quick {
+            let (rows, warnings) = crate::fs_xfs::app::quick_rows(&source, &mut reader, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        let full = crate::fs_xfs::app::inventory(&options, false, progress, (source, reader))?;
+        return Ok(Scanned {
+            rows: full.view.rows,
+            warnings: full.view.warnings,
+            trace: Trace::default(),
+            resumed: false,
+            limits: Vec::new(),
+        });
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        if depth == Depth::Quick {
+            let (rows, warnings) =
+                crate::fs_btrfs::app::quick_rows(&source, &mut reader, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        let full = crate::fs_btrfs::app::inventory(&options, false, progress, (source, reader))?;
+        return Ok(Scanned {
+            rows: full.view.rows,
+            warnings: full.view.warnings,
+            trace: Trace::default(),
+            resumed: false,
+            limits: Vec::new(),
+        });
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        if depth == Depth::Quick {
+            let (rows, warnings) = crate::fs_f2fs::app::quick_rows(&source, &mut reader, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        let full = crate::fs_f2fs::app::inventory(&options, false, progress, (source, reader))?;
+        return Ok(Scanned {
+            rows: full.view.rows,
+            warnings: full.view.warnings,
+            trace: Trace::default(),
+            resumed: false,
+            limits: Vec::new(),
+        });
+    }
     drop((source, reader));
     if depth == Depth::Quick {
         let (source, reader) = options.region.open(path)?;
@@ -487,6 +617,20 @@ pub(super) fn stream(
     }
     if crate::fs_ntfs::app::is_ntfs(&reader) {
         return crate::fs_ntfs::app::stream(&mut reader, event, &mut progress.watch(out), progress);
+    }
+    if crate::fs_xfs::app::is_xfs(&reader) {
+        return crate::fs_xfs::app::stream(&mut reader, event, &mut progress.watch(out), progress);
+    }
+    if crate::fs_btrfs::app::is_btrfs(&reader) {
+        return crate::fs_btrfs::app::stream(
+            &mut reader,
+            event,
+            &mut progress.watch(out),
+            progress,
+        );
+    }
+    if crate::fs_f2fs::app::is_f2fs(&reader) {
+        return crate::fs_f2fs::app::stream(&mut reader, event, &mut progress.watch(out), progress);
     }
     let mut e = Evidence::open(source, reader)?;
     let mut recovery = Recovery::for_dump(&mut e.reader, &e.fs, progress)?;

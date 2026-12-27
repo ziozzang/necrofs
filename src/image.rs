@@ -10,6 +10,8 @@
 //! `--i-understand-this-erases` to write, unconditionally refuses `--agent` mode (exit 22),
 //! and verifies written bytes with a read-back SHA-256 by default.
 
+pub use crate::api::image::{ImageOptions, ImageReport, create_image, create_raw_image};
+
 use crate::{
     agent::Output,
     disk::{
@@ -23,6 +25,7 @@ use crate::{
         reader::{BadRange, BlockReader},
     },
 };
+#[cfg(feature = "cli")]
 use clap::{Args, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -39,13 +42,13 @@ const SAMPLE_HEAD: u64 = 1024 * 1024;
 const SAMPLE_TAIL: u64 = 64 * 1024;
 const MAX_SIDECAR_BYTES: u64 = 16 * 1024 * 1024;
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct ImageArgs {
-    #[command(subcommand)]
+    #[cfg_attr(feature = "cli", command(subcommand))]
     pub command: ImageCmd,
 }
 
-#[derive(Subcommand)]
+#[cfg_attr(feature = "cli", derive(Subcommand))]
 pub(crate) enum ImageCmd {
     /// Copy a whole disk, partition, or container image read-only into raw, E01 (EWF v1), or AFF4 v1.0 format with SHA-256 metadata.
     Create(CreateArgs),
@@ -53,7 +56,8 @@ pub(crate) enum ImageCmd {
     Write(WriteArgs),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ImageFormat {
     #[default]
@@ -72,7 +76,8 @@ impl ImageFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 pub(crate) enum CompressionChoice {
     Stored,
     #[default]
@@ -92,52 +97,56 @@ impl CompressionChoice {
     }
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct CreateArgs {
     /// Source disk, partition, raw image, or supported container image. Opened read-only.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
-    #[command(flatten)]
+    #[cfg_attr(feature = "cli", command(flatten))]
     pub region: Selection,
     /// Output image format: raw (default), e01 (EWF v1), or aff4 (AFF4 v1.0 ZIP64).
-    #[arg(long, value_enum, default_value_t = ImageFormat::Raw)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t = ImageFormat::Raw))]
     pub format: ImageFormat,
     /// Destination path for the new image file (sidecar metadata written to <OUT>.json).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub out: PathBuf,
     /// Path for the bad-sector / checkpoint progress JSON map (defaults to <OUT>.map.json; raw only).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub map: Option<PathBuf>,
     /// Resume an interrupted raw copy from its checkpoint map after verifying source identity.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub resume: bool,
     /// Real-time streaming compression applied to --format raw: none, zst, or gzip.
-    #[arg(long, value_enum, default_value = "none")]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value = "none"))]
     pub compress: CompressArg,
     /// Split raw output into <OUT>.part001... or E01 output into .E01/.E02... of at most BYTES (accepts KiB, MiB, GiB, TiB).
-    #[arg(long, alias = "segment-size", value_parser = parse_split_bytes, value_name = "BYTES")]
+    #[cfg_attr(feature = "cli", arg(long, alias = "segment-size", value_parser = parse_split_bytes, value_name = "BYTES"))]
     pub split: Option<u64>,
     /// Optional case number embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub case_number: Option<String>,
     /// Optional evidence number embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub evidence_number: Option<String>,
     /// Optional examiner name embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub examiner: Option<String>,
     /// Optional acquisition description embedded in E01/AFF4 forensic metadata.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub description: Option<String>,
     /// Chunk compression codec for --format aff4 (default: deflate).
-    #[arg(long, value_enum)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum))]
     pub compression: Option<CompressionChoice>,
+    /// Smart imaging: skip unallocated free space on clean Ext2/3/4, FAT12/16/32, exFAT, NTFS, and HFS+/HFSX volumes (zero-filled in stream / sparse on plain raw output).
+    #[cfg_attr(feature = "cli", arg(long))]
+    pub used_only: bool,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum CompressArg {
     #[default]
@@ -187,12 +196,13 @@ fn parse_split_bytes(value: &str) -> std::result::Result<u64, String> {
     Err("invalid split size".into())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Scope {
-    #[value(name = "whole_disk")]
+    #[cfg_attr(feature = "cli", value(name = "whole_disk"))]
     WholeDisk,
-    #[value(name = "partition")]
+    #[cfg_attr(feature = "cli", value(name = "partition"))]
     Partition,
 }
 
@@ -205,34 +215,34 @@ impl Scope {
     }
 }
 
-#[derive(Args)]
+#[cfg_attr(feature = "cli", derive(Args))]
 pub(crate) struct WriteArgs {
     /// Raw .img or supported container image (.vhd/.vhdx/.qcow2/.vmdk/.vdi/.dmg/.E01/.aff4) to restore.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub source: PathBuf,
     /// Unmounted destination block device or pre-sized regular file.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub target: PathBuf,
     /// Explicit destination scope (whole_disk or partition). Auto-detected when omitted.
-    #[arg(long, value_enum)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum))]
     pub target_scope: Option<Scope>,
     /// Allow writing even when the image scope and target scope disagree.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub allow_scope_mismatch: bool,
     /// Print plan, scopes, sizes, and source SHA-256 without writing any bytes (default without write flags).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
     /// Authorize writing bytes to --target (must be combined with --i-understand-this-erases).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub allow_write: bool,
     /// Confirm that existing contents on --target will be erased (must be combined with --allow-write).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub i_understand_this_erases: bool,
     /// Skip post-write read-back SHA-256 verification.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub no_verify: bool,
     /// Emit machine-readable JSON.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub json: bool,
 }
 
@@ -307,6 +317,18 @@ struct SidecarMeta {
     examiner: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logical_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allocated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skipped_free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    savings_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    partitions: Vec<crate::clone::PartitionMapInfo>,
     bad_ranges: Vec<RecordedRange>,
     created_at: String,
     resumed: bool,
@@ -496,6 +518,19 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
     let mut warnings: Vec<String> = reader.container_warnings().to_vec();
     warnings.extend(src.warnings());
 
+    let smart_map = if opts.used_only {
+        if opts.resume {
+            return Err(Error::Usage(
+                "--resume cannot be combined with --used-only".into(),
+            ));
+        }
+        let m = crate::clone::allocated_ranges_for_disk(&reader, scope == Scope::WholeDisk);
+        warnings.extend(m.warnings.iter().cloned());
+        Some(m)
+    } else {
+        None
+    };
+
     let forensic_meta = ForensicWriteMeta {
         case_number: opts.case_number.clone(),
         evidence_number: opts.evidence_number.clone(),
@@ -539,10 +574,17 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         let (sha256, md5, sha1, urn, compression, segments) = match opts.format {
             ImageFormat::Raw => unreachable!(),
             ImageFormat::E01 => {
-                let res =
-                    e01::write_e01(&mut reader, &out_path, &forensic_meta, opts.split, |p| {
-                        assert_separate_file(&src, p)
-                    })?;
+                let res = e01::write_e01_from(
+                    total,
+                    &out_path,
+                    &forensic_meta,
+                    opts.split,
+                    |p| assert_separate_file(&src, p),
+                    |off, buf| match &smart_map {
+                        Some(m) => crate::clone::read_smart_chunk(&mut reader, &m.ranges, off, buf),
+                        None => reader.read(off, buf),
+                    },
+                )?;
                 let segs: Vec<String> = res
                     .segments
                     .iter()
@@ -559,7 +601,15 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
             }
             ImageFormat::Aff4 => {
                 let codec = opts.compression.unwrap_or_default().to_aff4();
-                let res = aff4::write_aff4(&mut reader, &out_path, &forensic_meta, codec)?;
+                let res =
+                    aff4::write_aff4_from(total, &out_path, &forensic_meta, codec, |off, buf| {
+                        match &smart_map {
+                            Some(m) => {
+                                crate::clone::read_smart_chunk(&mut reader, &m.ranges, off, buf)
+                            }
+                            None => reader.read(off, buf),
+                        }
+                    })?;
                 (
                     res.sha256,
                     Some(res.md5),
@@ -602,6 +652,14 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
             evidence_number: forensic_meta.evidence_number,
             examiner: forensic_meta.examiner,
             description: forensic_meta.description,
+            used_only: smart_map.as_ref().map(|_| true),
+            logical_bytes: smart_map.as_ref().map(|m| m.logical_bytes),
+            allocated_bytes: smart_map.as_ref().map(|m| m.allocated_bytes),
+            skipped_free_bytes: smart_map.as_ref().map(|m| m.skipped_free_bytes),
+            savings_ratio: smart_map.as_ref().map(|m| m.savings_ratio),
+            partitions: smart_map
+                .as_ref()
+                .map_or_else(Vec::new, |m| m.partitions.clone()),
             bad_ranges,
             created_at: chrono::Utc::now().to_rfc3339(),
             resumed: false,
@@ -666,10 +724,115 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
             table_kind,
             fs_name,
             container_format,
+            smart_map,
             warnings,
             opts.json,
             output,
         );
+    }
+
+    if let Some(m) = smart_map {
+        if out_path.exists() {
+            return Err(Error::Output(format!(
+                "output image {} already exists; pick a new path",
+                out_path.display()
+            )));
+        }
+        let mut out_file = open_create_new_nofollow(&out_path)?;
+        out_file.set_len(total)?;
+        let mut hasher = Sha256::new();
+        let mut bad_ranges: Vec<RecordedRange> = Vec::new();
+        let mut buf = vec![0u8; COPY_CHUNK];
+        let mut pos = 0u64;
+        while pos < total {
+            let take = (total - pos).min(buf.len() as u64) as usize;
+            let slice = &mut buf[..take];
+            let before = reader.bad_ranges.len();
+            if let Err(err) = crate::clone::read_smart_chunk(&mut reader, &m.ranges, pos, slice) {
+                let _ = fs::remove_file(&out_path);
+                return Err(err);
+            }
+            if slice.iter().any(|&b| b != 0)
+                && let Err(err) = out_file
+                    .seek(SeekFrom::Start(pos))
+                    .and_then(|_| out_file.write_all(slice))
+            {
+                let _ = fs::remove_file(&out_path);
+                return Err(err.into());
+            }
+            hasher.update(&*slice);
+            let new_bad = reader
+                .bad_ranges
+                .get(before..)
+                .unwrap_or(&[])
+                .iter()
+                .map(RecordedRange::from);
+            merge_ranges(&mut bad_ranges, new_bad);
+            pos += take as u64;
+        }
+        out_file.sync_all()?;
+        let sha256 = format!("{:x}", hasher.finalize());
+        if !bad_ranges.is_empty() {
+            warnings.push("BAD_RANGES".to_owned());
+        }
+        let sidecar = SidecarMeta {
+            schema: 1,
+            scope,
+            source_kind: src.kind.to_owned(),
+            source_path: src.path.to_string_lossy().into_owned(),
+            partition: opts.region.partition,
+            source_offset,
+            size_bytes: total,
+            sha256: sha256.clone(),
+            compression: Some("none".into()),
+            raw_sha256: Some(sha256.clone()),
+            compressed_sha256: None,
+            compressed_size_bytes: None,
+            parts: Vec::new(),
+            table_kind: table_kind.name().to_owned(),
+            filesystem: fs_name,
+            container_format: container_format.map(str::to_owned),
+            format: Some("raw".to_owned()),
+            md5: None,
+            sha1: None,
+            urn: None,
+            segments: None,
+            case_number: None,
+            evidence_number: None,
+            examiner: None,
+            description: None,
+            used_only: Some(true),
+            logical_bytes: Some(m.logical_bytes),
+            allocated_bytes: Some(m.allocated_bytes),
+            skipped_free_bytes: Some(m.skipped_free_bytes),
+            savings_ratio: Some(m.savings_ratio),
+            partitions: m.partitions,
+            bad_ranges,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            resumed: false,
+            complete: true,
+        };
+        write_json_atomic(&meta_path, &sidecar)?;
+        if opts.json || output.agent {
+            let mut report = serde_json::to_value(&sidecar)?;
+            report["output_path"] = serde_json::json!(out_path.to_string_lossy());
+            report["metadata_path"] = serde_json::json!(meta_path.to_string_lossy());
+            report["warnings"] = serde_json::json!(warnings);
+            return output.report(&report);
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "Created {} ({}, used-only sparse, logical {} bytes, allocated {} bytes, skipped {} bytes, SHA-256 {})",
+            out_path.display(),
+            scope.as_str(),
+            m.logical_bytes,
+            m.allocated_bytes,
+            m.skipped_free_bytes,
+            sha256
+        )?;
+        writeln!(stdout, "Metadata: {}", meta_path.display())?;
+        return Ok(());
     }
 
     let (mut start_offset, mut bad_ranges, resumed) = if opts.resume {
@@ -831,6 +994,12 @@ fn create(opts: CreateArgs, output: Output) -> Result<()> {
         evidence_number: None,
         examiner: None,
         description: None,
+        used_only: None,
+        logical_bytes: None,
+        allocated_bytes: None,
+        skipped_free_bytes: None,
+        savings_ratio: None,
+        partitions: Vec::new(),
         bad_ranges,
         created_at: chrono::Utc::now().to_rfc3339(),
         resumed,
@@ -879,6 +1048,7 @@ fn create_streaming(
     table_kind: TableKind,
     fs_name: Option<String>,
     container_format: Option<&str>,
+    smart_map: Option<crate::clone::DiskSmartMap>,
     mut warnings: Vec<String>,
     json_mode: bool,
     output: Output,
@@ -906,73 +1076,82 @@ fn create_streaming(
     let mut bad_ranges: Vec<RecordedRange> = Vec::new();
     let mut buf = vec![0u8; COPY_CHUNK];
 
-    let (compressed_size_bytes, compressed_sha256, parts, first_out_label) =
-        if let Some(limit) = split {
-            let first = part_path(out_path, 1);
-            assert_separate_file(src, &first)?;
-            let splitter = SplitWriter::new(out_path.to_path_buf(), limit)?;
-            let mut encoder = StreamEncoder::new(splitter, compress.mode())?;
-            let mut pos = 0u64;
-            while pos < total {
-                let take = (total - pos).min(buf.len() as u64) as usize;
-                let before = reader.bad_ranges.len();
-                if let Err(err) = reader.read(pos, &mut buf[..take]) {
-                    if let Ok(mut s) = encoder.finish() {
-                        s.cleanup_on_error();
-                    }
-                    return Err(err);
+    let (compressed_size_bytes, compressed_sha256, parts, first_out_label) = if let Some(limit) =
+        split
+    {
+        let first = part_path(out_path, 1);
+        assert_separate_file(src, &first)?;
+        let splitter = SplitWriter::new(out_path.to_path_buf(), limit)?;
+        let mut encoder = StreamEncoder::new(splitter, compress.mode())?;
+        let mut pos = 0u64;
+        while pos < total {
+            let take = (total - pos).min(buf.len() as u64) as usize;
+            let before = reader.bad_ranges.len();
+            let read_res = match &smart_map {
+                Some(m) => crate::clone::read_smart_chunk(reader, &m.ranges, pos, &mut buf[..take]),
+                None => reader.read(pos, &mut buf[..take]),
+            };
+            if let Err(err) = read_res {
+                if let Ok(mut s) = encoder.finish() {
+                    s.cleanup_on_error();
                 }
-                let slice = &buf[..take];
-                raw_hasher.update(slice);
-                if let Err(err) = encoder.write_all(slice) {
-                    if let Ok(mut s) = encoder.finish() {
-                        s.cleanup_on_error();
-                    }
-                    return Err(err.into());
-                }
-                let new_bad = reader
-                    .bad_ranges
-                    .get(before..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(RecordedRange::from);
-                merge_ranges(&mut bad_ranges, new_bad);
-                pos += take as u64;
+                return Err(err);
             }
-            let splitter = encoder.finish()?;
-            let (written, stream_sha, parts) = splitter.finish()?;
-            (written, stream_sha, parts, first)
-        } else {
-            let out_file = open_create_new_nofollow(out_path)?;
-            let hashing = HashingFileWriter::new(out_file);
-            let mut encoder = StreamEncoder::new(hashing, compress.mode())?;
-            let mut pos = 0u64;
-            while pos < total {
-                let take = (total - pos).min(buf.len() as u64) as usize;
-                let before = reader.bad_ranges.len();
-                if let Err(err) = reader.read(pos, &mut buf[..take]) {
-                    let _ = fs::remove_file(out_path);
-                    return Err(err);
+            let slice = &buf[..take];
+            raw_hasher.update(slice);
+            if let Err(err) = encoder.write_all(slice) {
+                if let Ok(mut s) = encoder.finish() {
+                    s.cleanup_on_error();
                 }
-                let slice = &buf[..take];
-                raw_hasher.update(slice);
-                if let Err(err) = encoder.write_all(slice) {
-                    let _ = fs::remove_file(out_path);
-                    return Err(err.into());
-                }
-                let new_bad = reader
-                    .bad_ranges
-                    .get(before..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(RecordedRange::from);
-                merge_ranges(&mut bad_ranges, new_bad);
-                pos += take as u64;
+                return Err(err.into());
             }
-            let hashing = encoder.finish()?;
-            let (_file, written, stream_sha) = hashing.finish()?;
-            (written, stream_sha, Vec::new(), out_path.to_path_buf())
-        };
+            let new_bad = reader
+                .bad_ranges
+                .get(before..)
+                .unwrap_or(&[])
+                .iter()
+                .map(RecordedRange::from);
+            merge_ranges(&mut bad_ranges, new_bad);
+            pos += take as u64;
+        }
+        let splitter = encoder.finish()?;
+        let (written, stream_sha, parts) = splitter.finish()?;
+        (written, stream_sha, parts, first)
+    } else {
+        let out_file = open_create_new_nofollow(out_path)?;
+        let hashing = HashingFileWriter::new(out_file);
+        let mut encoder = StreamEncoder::new(hashing, compress.mode())?;
+        let mut pos = 0u64;
+        while pos < total {
+            let take = (total - pos).min(buf.len() as u64) as usize;
+            let before = reader.bad_ranges.len();
+            let read_res = match &smart_map {
+                Some(m) => crate::clone::read_smart_chunk(reader, &m.ranges, pos, &mut buf[..take]),
+                None => reader.read(pos, &mut buf[..take]),
+            };
+            if let Err(err) = read_res {
+                let _ = fs::remove_file(out_path);
+                return Err(err);
+            }
+            let slice = &buf[..take];
+            raw_hasher.update(slice);
+            if let Err(err) = encoder.write_all(slice) {
+                let _ = fs::remove_file(out_path);
+                return Err(err.into());
+            }
+            let new_bad = reader
+                .bad_ranges
+                .get(before..)
+                .unwrap_or(&[])
+                .iter()
+                .map(RecordedRange::from);
+            merge_ranges(&mut bad_ranges, new_bad);
+            pos += take as u64;
+        }
+        let hashing = encoder.finish()?;
+        let (_file, written, stream_sha) = hashing.finish()?;
+        (written, stream_sha, Vec::new(), out_path.to_path_buf())
+    };
 
     let raw_sha256 = format!("{:x}", raw_hasher.finalize());
     if !bad_ranges.is_empty() {
@@ -1004,6 +1183,14 @@ fn create_streaming(
         evidence_number: None,
         examiner: None,
         description: None,
+        used_only: smart_map.as_ref().map(|_| true),
+        logical_bytes: smart_map.as_ref().map(|m| m.logical_bytes),
+        allocated_bytes: smart_map.as_ref().map(|m| m.allocated_bytes),
+        skipped_free_bytes: smart_map.as_ref().map(|m| m.skipped_free_bytes),
+        savings_ratio: smart_map.as_ref().map(|m| m.savings_ratio),
+        partitions: smart_map
+            .as_ref()
+            .map_or_else(Vec::new, |m| m.partitions.clone()),
         bad_ranges,
         created_at: chrono::Utc::now().to_rfc3339(),
         resumed: false,
@@ -1403,7 +1590,7 @@ fn open_rw_nofollow(path: &Path) -> Result<File> {
     Ok(opts.open(path)?)
 }
 
-fn open_target_write(path: &Path, is_block: bool) -> Result<File> {
+pub(crate) fn open_target_write(path: &Path, is_block: bool) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.write(true);
     #[cfg(unix)]
@@ -1426,30 +1613,34 @@ fn open_target_write(path: &Path, is_block: bool) -> Result<File> {
 }
 
 #[cfg(unix)]
-fn is_block_device(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_block_device(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::FileTypeExt;
     meta.file_type().is_block_device()
 }
 
 #[cfg(not(unix))]
-fn is_block_device(_meta: &fs::Metadata) -> bool {
+pub(crate) fn is_block_device(_meta: &fs::Metadata) -> bool {
     false
 }
 
 #[cfg(target_os = "linux")]
-fn block_capacity(target: &Source) -> Result<u64> {
+pub(crate) fn block_capacity(target: &Source) -> Result<u64> {
     platform::image_export::exclusive_capacity(target)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn block_capacity(_target: &Source) -> Result<u64> {
+pub(crate) fn block_capacity(_target: &Source) -> Result<u64> {
     Err(Error::Output(
         "block-device writing is supported only on Linux".into(),
     ))
 }
 
 #[cfg(unix)]
-fn verify_target_identity(expected: &Source, actual: &fs::Metadata, is_block: bool) -> Result<()> {
+pub(crate) fn verify_target_identity(
+    expected: &Source,
+    actual: &fs::Metadata,
+    is_block: bool,
+) -> Result<()> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     if is_block && !actual.file_type().is_block_device() {
         return Err(Error::Output("target is no longer a block device".into()));
@@ -1469,7 +1660,7 @@ fn verify_target_identity(expected: &Source, actual: &fs::Metadata, is_block: bo
 }
 
 #[cfg(not(unix))]
-fn verify_target_identity(
+pub(crate) fn verify_target_identity(
     _expected: &Source,
     _actual: &fs::Metadata,
     _is_block: bool,
@@ -1478,7 +1669,7 @@ fn verify_target_identity(
 }
 
 #[cfg(target_os = "linux")]
-fn flush_block_cache(file: &File, is_block: bool) -> Result<()> {
+pub(crate) fn flush_block_cache(file: &File, is_block: bool) -> Result<()> {
     use std::os::fd::AsRawFd;
     if !is_block {
         return Ok(());
@@ -1501,12 +1692,12 @@ fn flush_block_cache(file: &File, is_block: bool) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn flush_block_cache(_file: &File, _is_block: bool) -> Result<()> {
+pub(crate) fn flush_block_cache(_file: &File, _is_block: bool) -> Result<()> {
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn refuse_system_disk(target_path: &Path) -> Result<()> {
+pub(crate) fn refuse_system_disk(target_path: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let target_rdev = fs::metadata(target_path)?.rdev();
     let target_disk = parent_disk_rdev(target_rdev);
@@ -1558,7 +1749,7 @@ fn parent_disk_rdev(dev: u64) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn refuse_system_disk(_target_path: &Path) -> Result<()> {
+pub(crate) fn refuse_system_disk(_target_path: &Path) -> Result<()> {
     Ok(())
 }
 

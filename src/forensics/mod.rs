@@ -2,6 +2,10 @@
 //! Shannon entropy, MIME/magic mismatch detection, NTFS timestomp detection, content grep,
 //! Sleuth Kit bodyfile/CSV timelines, and streaming USTAR/PAX archive & split writers.
 
+pub use crate::api::forensics::{
+    MultiHash, compute_hashes, compute_reader_hashes, detect_mime, shannon_entropy,
+};
+
 pub(crate) mod archive;
 pub(crate) mod bodyfile;
 pub(crate) mod entropy;

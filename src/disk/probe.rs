@@ -27,13 +27,11 @@ const OTHERS: &[(usize, &[u8], &str)] = &[
     (82, b"FAT32   ", "fat"),
     (54, b"FAT16   ", "fat"),
     (54, b"FAT12   ", "fat"),
-    (0, b"XFSB", "xfs"),
     (32, b"NXSB", "apfs"),
     (1024, b"H+\x00\x04", "hfs+"),
     (1024, b"HX\x00\x05", "hfs+"),
     (4086, b"SWAPSPACE2", "swap"),
     (4086, b"SWAP-SPACE", "swap"),
-    (1024, &[0x10, 0x20, 0xf5, 0xf2], "f2fs"),
 ];
 
 fn has(b: &[u8], at: usize, signature: &[u8]) -> bool {
@@ -165,6 +163,9 @@ pub(crate) fn boot_sector(first: &[u8]) -> Option<&'static str> {
     if crate::fs_ntfs::probe(first).is_some() {
         return Some("ntfs");
     }
+    if crate::fs_xfs::probe(first).is_some() {
+        return Some("xfs");
+    }
     OTHERS
         .iter()
         .filter(|(at, _, _)| *at < 512)
@@ -231,6 +232,9 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     if let Some((fat, label)) = crate::fs_fat::probe_head(&head) {
         return (FsKind::Fat(fat), label, None);
     }
+    if let Some(label) = crate::fs_f2fs::probe_head(&head) {
+        return (FsKind::F2fs, label, None);
+    }
     if let Some((mac, label)) = crate::fs_mac::probe_head(&head) {
         return (FsKind::Mac(mac), label, None);
     }
@@ -244,17 +248,32 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     {
         return (FsKind::Ntfs, None, None);
     }
+    if let Some(info) = crate::fs_xfs::probe(&head) {
+        return (FsKind::Xfs, info.label, None);
+    }
     if let Some((_, _, name)) = OTHERS
         .iter()
         .find(|(at, signature, _)| has(&head, *at, signature))
     {
         return (FsKind::Other(name), None, None);
     }
-    if len > 0x1_0048
-        && ctx
-            .read(start.saturating_add(0x1_0040), 8)
-            .is_some_and(|b| b == b"_BHRfS_M")
-    {
+    let mut btrfs_magic = false;
+    for &(sb_name, sb_off) in &crate::fs_btrfs::layout::SB_MIRRORS {
+        if len >= sb_off.saturating_add(crate::fs_btrfs::layout::SB_SIZE as u64)
+            && let Some(sb) = ctx.read(
+                start.saturating_add(sb_off),
+                crate::fs_btrfs::layout::SB_SIZE,
+            )
+        {
+            if let Some(label) = crate::fs_btrfs::superblock::probe_copy(&sb, sb_name, sb_off) {
+                return (FsKind::Btrfs, label, None);
+            }
+            if has(&sb, crate::fs_btrfs::layout::SB_MAGIC_OFF, b"_BHRfS_M") {
+                btrfs_magic = true;
+            }
+        }
+    }
+    if btrfs_magic {
         return (FsKind::Other("btrfs"), None, None);
     }
     (FsKind::Unknown, None, None)

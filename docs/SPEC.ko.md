@@ -464,3 +464,39 @@ NTFS 볼륨은 Ext·FAT/exFAT·HFS+/APFS 옆의 `src/fs_ntfs`가 읽으며 같�
 - **E01 / EWF v1**(`src/disk/container/e01.rs`): 단일·다중 분할 읽기 전용 해석(`.E01`, `.E02`~`.E99`, `.EAA`…, 심볼릭 링크·경로 이탈 거부, 순번·지오메트리·GUID 검증, 보조 섹션 `EWF_SECTION_SKIPPED` 경고), EWF v2(`.Ex01`) 거부(`EWF_V2_UNSUPPORTED`). `image create --format e01`은 deflate 압축 EWF v1, 선택 `--case-number`/`--evidence-number`/`--examiner`/`--description`, MD5·SHA-1·SHA-256 부가 정보, 통합 `--split <BYTES>`(`alias = "segment-size"`) 분할을 지원한다.
 - **AFF4 v1.0 ZIP64**(`src/disk/container/aff4.rs`, `forensic_codecs.rs`): `information.turtle` 엄격 판별(일반 ZIP 무시), `aff4:ImageStream` bevy와 `aff4:Map` 희소·0 매핑, 순수 Rust `stored`/`deflate`/`snappy`/`lz4` 코덱, 암호화 거부(`AFF4_ENCRYPTED`). `image create --format aff4`는 `--compression stored|deflate|snappy|lz4`(raw `--compress none|zst|gzip`과 구분)를 쓰며 AFF4에서 `--split`/`--segment-size`는 거부한다.
 - 두 형식 모두 `devices --source`·`inspect`에서 `container_info`를 노출하며 쓰기 명령은 `READONLY_CONTAINER`(종료 20)로 거부한다.
+
+### 6.24 Linux XFS (v4·v5 CRC32C, 읽기 전용)
+
+- 모듈: `src/fs_xfs/`(`superblock`, `ag`, `inode`, `dir`, `journal`, `volume`, `app`, `layout`) 및 `src/check/xfs.rs`.
+- XFS v4·v5(`fs_ext::kernel_crc32c` 재사용 BE CRC32C 검증), 할당 그룹 헤더(`XAGF`/`XAGI`), 단형 B+tree(`ABTB`/`ABTC`/`IABT`/`FIBT`), v2/v3 inode, local/extent/BMAP 포크, v2/v3 디렉터리, xattr, 순환 로그(`0xFEEDBABA`)를 해석한다.
+- `devices --source`, `inspect --live-tree`, `journal`, `timeline`, `scan`/`filter`/`dump`(지정 `--only` 포함), TUI, 읽기 전용 `necrofs check`를 지원하며 `--repair`는 거부한다(`XFS_REPAIR_UNSUPPORTED`).
+
+### 6.25 Btrfs (단일 장치, 읽기 전용)
+
+- 모듈: `src/fs_btrfs/`(`superblock`, `chunk`, `btree`, `volume`, `app`, `layout`) 및 `src/check/btrfs.rs`.
+- 슈퍼블록 사본(64 KiB, 64 MiB, 256 GiB), CoW B-tree, 청크·스트라이프 매핑, 서브볼륨·스냅샷, 고아 리프 스캔, 인라인/zlib/LZO/zstd extent를 읽는다.
+- 예비 슈퍼블록(`BTRFS_BACKUP_SUPERBLOCK`), 미검증 체크섬(`BTRFS_CSUM_UNSUPPORTED`), 누락 장치(`BTRFS_MISSING_DEVICE`), RAID5/6/10(`BTRFS_RAID_UNSUPPORTED`), 고아 스캔 상한(`BTRFS_ORPHAN_SCAN_LIMIT`)을 정직하게 경고하며 `--repair`는 거부한다(`BTRFS_REPAIR_UNSUPPORTED`).
+
+### 6.26 F2FS (읽기 전용)
+
+- 모듈: `src/fs_f2fs/`(`superblock`, `checkpoint`, `nat_sit`, `node`, `volume`, `app`, `layout`) 및 `src/check/f2fs.rs`.
+- 주·예비 슈퍼블록, 이중 체크포인트(`CP_UMOUNT_FLAG`, `CP_ERROR_FLAG`, `CP_FSCK_FLAG`), NAT/SIT 비트맵, 노드/인라인/직접/간접 배치, 고아 노드 스캔을 지정 `--only`와 TUI까지 통합한다.
+- 더러운 체크포인트(`F2FS_VOLUME_DIRTY`), 오류·점검 플래그(`F2FS_CP_ERROR_FLAG`, `F2FS_CP_FSCK_NEEDED`), `fscrypt` 파일(`F2FS_ENCRYPTED`), 스캔 상한(`F2FS_ORPHAN_SCAN_LIMIT`, `F2FS_WALK_LIMIT`)을 경고하며 `--repair`는 거부한다(`F2FS_REPAIR_UNSUPPORTED`).
+
+### 6.27 공개 Rust 라이브러리 크레이트와 Cargo 피처 (`src/lib.rs`, `src/api.rs`)
+
+- `necrofs`를 라이브러리 크레이트(`src/lib.rs`)와 얇은 실행 파일 진입점(`src/main.rs` → `necrofs::run_cli()`)으로 분리했다.
+- Cargo 피처: `default = ["cli", "tui", "update"]`, `cli = ["dep:clap"]`, `tui = ["cli", "dep:crossterm", "dep:unicode-width"]`, `update = ["dep:ureq"]`, `[[bin]] name = "necrofs" required-features = ["cli"]`.
+- `clap`·TUI 내부 타입을 노출하지 않고 `Error`, `Result<T>`, `BadRange`, `BlockReader`와 파사드 모듈 `disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, `image`를 제공한다.
+
+### 6.28 읽기 전용 S.M.A.R.T. 상태 점검·하드웨어 식별 (`necrofs smart`, `devices --smart`)
+
+- 모듈: `src/smart/`(`nvme`, `ata`, `health`, `platform`, `mod`). 외부 도구(`smartctl`)를 호출하지 않는다.
+- NVMe Identify Controller/Namespace·Log Page `0x02`와 ATA IDENTIFY DEVICE·SMART Data+Thresholds(Linux SAT-4 패스스루, Windows 읽기 전용 OS 질의, macOS 정직한 폴백)를 해석한다.
+- 철저히 읽기 전용(0바이트 기록)이며 `--agent`에서 허용된다. 고장 징후는 `CRITICAL_IMAGING_RECOMMENDED`, 일반 파일은 `NOT_A_PHYSICAL_DISK`, 기타 제한은 `PERMISSION_DENIED`·`SMART_UNSUPPORTED_BY_BRIDGE`·`SMART_CHECKSUM_BAD`로 보고한다.
+
+### 6.29 스마트 사용 블록 이미징·직접 디스크 복제 (`image create --used-only`, `necrofs clone`)
+
+- `image create --used-only`는 정상 Ext2/3/4·FAT12/16/32·exFAT·NTFS·HFS+/HFSX 볼륨의 미할당 빈 공간을 건너뛰며 신뢰 가능한 비트맵이 없으면 `BITMAP_UNAVAILABLE_FULL_COPY`와 함께 전체 복사한다.
+- `necrofs clone`(`src/clone.rs`)은 디스크·파티션·raw·컨테이너 원본을 마운트되지 않은 raw 대상으로 직접 복제하며 `--smart`, 예비 GPT 재배치, `--auto-expand`, 스테이징 기반 안전 `--auto-shrink`(원본 미수정), `--new-uuids`, 기본 재읽기 검증(`--no-verify`로 생략)을 지원한다.
+- 기본 `--dry-run`, 원본 쓰기는 `--allow-write` + `--i-understand-this-erases <정확한_대상>` 필수, 마운트·시스템·원본 중첩·공간 부족·컨테이너 대상 거부, `--agent` 무조건 거부(`HUMAN_REQUIRED`, 종료 22), 커널 미통지 디스크 전용 기록을 강제한다.

@@ -24,6 +24,9 @@ Options:
       --same-as <REPORT>
           With --source, compare the disk with an earlier devices --source report saved in this file
 
+      --smart
+          Enrich listed physical disks with read-only S.M.A.R.T. health and hardware identity details
+
   -h, --help
           Print help (see a summary with '-h')
 

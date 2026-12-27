@@ -1,15 +1,26 @@
 [package]
 name = "necrofs"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 license = "MIT"
 
+[features]
+default = ["cli", "tui", "update"]
+cli = ["dep:clap"]
+tui = ["cli", "dep:crossterm", "dep:unicode-width"]
+update = ["dep:ureq"]
+
+[[bin]]
+name = "necrofs"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"], optional = true }
 crc32c = "0.6.9"
-crossterm = { version = "=0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
+crossterm = { version = "=0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"], optional = true }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # SQLite is compiled in on every platform, so no system library is needed at run time.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -20,8 +31,8 @@ sha2 = "0.10"
 tempfile = "3.27.0"
 unicode-normalization = "=0.1.26"
 unicode-segmentation = "=1.13.3"
-unicode-width = "=0.2.2"
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+unicode-width = { version = "=0.2.2", optional = true }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"], optional = true }
 # Bundled libzstd under BSD-3-Clause (pinned below 2.2.0 to keep BSD-3-Clause SPDX expression).
 zstd = { version = "=0.14.3", default-features = false }
 zstd-sys = { version = "=2.1.2", default-features = false }

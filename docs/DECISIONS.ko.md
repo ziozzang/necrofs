@@ -296,3 +296,17 @@ D138. 직접 아카이브 스트리밍(`dump --archive <FILE>`, `.tar.zst`/`.tar
 D139. 순수 Rust E01/EWF v1 지원은 `src/disk/container/e01.rs`에 둔다(GPL 소스 미사용, `flate2`·`sha1`·`sha2`와 `forensic_codecs.rs`의 MD5 재사용). 읽기는 단일·다중 분할(`.E01`, `.E02`~`.E99`, `.EAA`…)을 지원하며 심볼릭 링크·경로 이탈 거부, 순번·지오메트리·GUID 일치 검증, 보조 섹션 `EWF_SECTION_SKIPPED` 경고를 제공한다. EWF v2(`.Ex01`)는 `EWF_V2_UNSUPPORTED`로 정직하게 거부한다. `image create --format e01`은 deflate 압축 EWF v1에 사건·증거·조사관·설명 메타데이터, MD5·SHA-1·SHA-256 부가 정보, 통합 `--split <BYTES>`(`alias = "segment-size"`) 분할을 지원한다.
 
 D140. 순수 Rust AFF4 v1.0 ZIP64 지원은 `src/disk/container/aff4.rs`와 `src/disk/container/forensic_codecs.rs`(순수 Rust Snappy·LZ4 블록·MD5·Adler-32)에 둔다. 일반 ZIP 오인을 막기 위해 `information.turtle`이 있을 때만 자동 판별하며, 암호화된 ZIP/RDF는 `AFF4_ENCRYPTED`로 정직하게 거부한다. 읽기는 `aff4:ImageStream` bevy와 `aff4:Map` 희소·0 채움 매핑을 모두 지원하고 `devices`·`inspect`에 `container_info`를 노출한다. `image create --format aff4`는 `--compression stored|deflate|snappy|lz4`(raw 스트리밍 `--compress none|zst|gzip`과 구분)를 쓰며, `--split`/`--segment-size`는 `--format raw`와 `--format e01`에서만 허용한다.
+
+## v0.8.0: XFS, Btrfs, F2FS, 공개 Rust 라이브러리, S.M.A.R.T., 스마트 복제
+
+D141. 읽기 전용 Linux XFS 지원(v4·v5, `fs_ext::kernel_crc32c` 재사용 BE CRC32C 검증, GPL 소스·신규 크레이트 미사용)은 `src/fs_xfs/`와 `src/check/xfs.rs`에 둔다. 할당 그룹(`XAGF`/`XAGI`), 단형 B+tree(`IABT`/`FIBT`), v2/v3 inode, local/extent/BMAP 포크, v2/v3 디렉터리, xattr, 순환 로그(`0xFEEDBABA`)를 해석하며 오프라인 복구는 정직하게 거부한다(`XFS_REPAIR_UNSUPPORTED`).
+
+D142. 읽기 전용 단일 장치 Btrfs 지원(GPL 소스·신규 크레이트 미사용)은 `src/fs_btrfs/`와 `src/check/btrfs.rs`에 둔다. 슈퍼블록 사본(64 KiB, 64 MiB, 256 GiB), CoW B-tree, 청크·스트라이프 매핑, 서브볼륨·스냅샷, 고아 리프, 인라인/zlib/LZO/zstd extent를 읽으며 `BTRFS_BACKUP_SUPERBLOCK`·`BTRFS_CSUM_UNSUPPORTED`·`BTRFS_MISSING_DEVICE`·`BTRFS_RAID_UNSUPPORTED`·`BTRFS_ORPHAN_SCAN_LIMIT` 경고와 함께 오프라인 복구를 거부한다(`BTRFS_REPAIR_UNSUPPORTED`).
+
+D143. 읽기 전용 F2FS 지원(GPL 소스·신규 크레이트 미사용)은 `src/fs_f2fs/`와 `src/check/f2fs.rs`에 둔다. 주·예비 슈퍼블록, 이중 체크포인트, NAT/SIT 비트맵, 노드/인라인/직접/간접 배치, 고아 노드를 검증하며 `F2FS_VOLUME_DIRTY`·`F2FS_CP_ERROR_FLAG`·`F2FS_CP_FSCK_NEEDED`·`F2FS_ENCRYPTED`·`F2FS_ORPHAN_SCAN_LIMIT`·`F2FS_WALK_LIMIT` 경고와 함께 오프라인 복구를 거부한다(`F2FS_REPAIR_UNSUPPORTED`).
+
+D144. 작업 20D는 `necrofs`를 공개 Rust 라이브러리 크레이트(`src/lib.rs` + `src/api.rs`)와 얇은 `src/main.rs` 실행 파일 래퍼로 분리한다. Cargo 피처는 `default = ["cli", "tui", "update"]`, `cli = ["dep:clap"]`, `tui = ["cli", "dep:crossterm", "dep:unicode-width"]`, `update = ["dep:ureq"]`, `[[bin]] name = "necrofs" required-features = ["cli"]`로 구성한다. 공용 옵션 구조체는 `#[cfg_attr(feature = "cli", ...)]`로 유지해 기본 바이너리 동작은 100% 그대로 유지하면서 `--no-default-features --lib`에서 `clap`·`crossterm`·`unicode-width`·`ureq`/`rustls` 없이 깔끔하게 컴파일된다.
+
+D145. 순수 Rust 읽기 전용 S.M.A.R.T. 상태 점검·하드웨어 식별은 `smartctl`을 호출하지 않고 `src/smart/`(`nvme`, `ata`, `health`, `platform`, `mod`)에 둔다. Linux는 읽기 전용 SAT-4/NVMe ioctl, Windows는 읽기 전용 OS 저장장치 질의, macOS는 정직한 폴백을 사용한다. 고장 징후는 `CRITICAL_IMAGING_RECOMMENDED`, 일반 파일은 `NOT_A_PHYSICAL_DISK`로 보고하며 `--agent` 모드에서 허용한다.
+
+D146. Norton Ghost 방식 스마트 이미징(`image create --used-only`)과 직접 디스크·파티션 복제(`necrofs clone`, `src/clone.rs`)는 정상 Ext2/3/4·FAT12/16/32·exFAT·NTFS·HFS+/HFSX 할당 비트맵을 재사용하고 불가 시 `BITMAP_UNAVAILABLE_FULL_COPY`로 정직하게 전체 복사한다. `clone`은 예비 GPT 재배치, `--auto-expand`, 스테이징 기반 `--auto-shrink`(원본 미수정), `--new-uuids`, 기본 재읽기 검증을 이중 플래그 쓰기 관문(`--agent`는 종료 22 `HUMAN_REQUIRED` 거부, 디스크 전용 기록) 아래 수행한다. `src/part_resize/ext.rs`의 `EXT4_BG_BLOCK_UNINIT` 마지막 부분 그룹 수정도 포함한다.

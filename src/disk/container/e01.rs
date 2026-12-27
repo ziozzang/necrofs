@@ -816,17 +816,17 @@ pub(crate) struct E01WriteResult {
     pub sha1: String,
 }
 
-/// Write a spec-valid EWF v1 `.E01` image (and `.E02`… when `segment_size` is given).
+/// Write a spec-valid EWF v1 `.E01` image (and `.E02`… when `segment_size` is given) from a custom chunk reader.
 ///
 /// The caller must validate output safety against the source before calling.
-pub(crate) fn write_e01(
-    reader: &mut BlockReader,
+pub(crate) fn write_e01_from(
+    total: u64,
     out_path: &Path,
     meta: &ForensicWriteMeta,
     segment_size: Option<u64>,
     assert_safe_path: impl Fn(&Path) -> Result<()>,
+    mut read_chunk: impl FnMut(u64, &mut [u8]) -> Result<()>,
 ) -> Result<E01WriteResult> {
-    let total = reader.length;
     if total == 0 {
         return Err(Error::Invalid("source image is empty".into()));
     }
@@ -918,7 +918,7 @@ pub(crate) fn write_e01(
             let valid_len = total.saturating_sub(byte_off).min(chunk_size as u64) as usize;
             raw_buf.fill(0);
             if valid_len > 0 {
-                reader.read(byte_off, &mut raw_buf[..valid_len])?;
+                read_chunk(byte_off, &mut raw_buf[..valid_len])?;
                 md5_h.update(&raw_buf[..valid_len]);
                 sha1_h.update(&raw_buf[..valid_len]);
                 sha256_h.update(&raw_buf[..valid_len]);
@@ -1025,6 +1025,28 @@ pub(crate) fn write_e01(
         md5: md5_hex,
         sha1: sha1_hex,
     })
+}
+
+/// Write a spec-valid EWF v1 `.E01` image (and `.E02`… when `segment_size` is given).
+///
+/// The caller must validate output safety against the source before calling.
+#[allow(dead_code)]
+pub(crate) fn write_e01(
+    reader: &mut BlockReader,
+    out_path: &Path,
+    meta: &ForensicWriteMeta,
+    segment_size: Option<u64>,
+    assert_safe_path: impl Fn(&Path) -> Result<()>,
+) -> Result<E01WriteResult> {
+    let total = reader.length;
+    write_e01_from(
+        total,
+        out_path,
+        meta,
+        segment_size,
+        assert_safe_path,
+        |off, buf| reader.read(off, buf),
+    )
 }
 
 fn build_descriptor(kind: &str, next_offset: u64, section_size: u64) -> [u8; SECTION_DESC_LEN] {

@@ -2503,10 +2503,15 @@ fn prepare_shrink(
     }
 
     // Pad the final surviving group's block bitmap beyond new_block_count.
+    // A partial final group must never remain EXT4_BG_BLOCK_UNINIT, or e2fsck rejects its padding.
     let last_g = (new_groups - 1) as usize;
     let new_last_blocks = sb.group_blocks(new_block_count, new_groups - 1);
     let old_last_blocks = sb.group_blocks(sb.block_count, new_groups - 1);
-    if new_last_blocks < old_last_blocks && groups[last_g].flags & EXT4_BG_BLOCK_UNINIT == 0 {
+    if new_last_blocks < old_last_blocks {
+        if groups[last_g].flags & EXT4_BG_BLOCK_UNINIT != 0 {
+            groups[last_g].flags &= !EXT4_BG_BLOCK_UNINIT;
+            mark_group_metadata(&mut groups, sb, last_g, old_gdt_blocks);
+        }
         for bit in new_last_blocks as usize..old_last_blocks as usize {
             set_bit(&mut groups[last_g].bb, bit, true);
         }

@@ -278,4 +278,13 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
 
 - `cargo test --locked --test forensic_containers`: GPT Ext4+FAT32+NTFS 이미지에서 단일·다중 분할 E01/EWF v1(`--segment-size`/`--split` 별칭, 누락 세그먼트 거부, 심볼릭 링크 거부, `EWF_V2_UNSUPPORTED`)과 AFF4 v1.0 ZIP64(`stored`, `deflate`, `snappy`, `lz4`, `aff4:Map` 희소·0 매핑, 일반 ZIP 비오인, `AFF4_ENCRYPTED`) 왕복을 검증하고 `devices --source` `container_info`, `inspect`, `scan`, `dump` SHA-256 일치, 쓰기 명령의 `READONLY_CONTAINER` 거부를 확인한다.
 
-하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작, EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`이 직접 만든 이미지 시험, Windows/macOS 네이티브 `chkdsk`/`fsck_hfs` 검증.
+## v0.8.0 추가 검증 (XFS, Btrfs, F2FS, 라이브러리 크레이트, S.M.A.R.T., 스마트 복제)
+
+- `cargo test --locked --test xfs`: 합성 XFS v4·v5 CRC32C 이미지(`devices`, `inspect --live-tree`, `journal`, `timeline`, `scan`/`dump`, 지정 `--only`, 읽기 전용 `check`, `XFS_REPAIR_UNSUPPORTED`).
+- `cargo test --locked --test btrfs`: 합성 단일 장치 Btrfs 이미지(슈퍼블록 사본, 청크 매핑, 스냅샷, 고아 리프, 인라인/zlib/LZO/zstd extent, RAID·누락 장치·체크섬 경고, `BTRFS_REPAIR_UNSUPPORTED`).
+- `cargo test --locked --test f2fs`: 합성 F2FS 이미지(이중 체크포인트, NAT/SIT, 인라인/직접/간접 배치, 고아 스캔, `fscrypt` 경고, 지정 `--only`, `F2FS_REPAIR_UNSUPPORTED`).
+- `cargo check --locked --no-default-features --lib`, `cargo clippy --locked --no-default-features --lib -- -D warnings`, `cargo test --locked --doc`, `cargo test --locked --test lib_api`: 공개 Rust 라이브러리 크레이트 API(`disk`, `scan`, `extract`, `check`, `forensics`, `smart`, `part`, `part_resize`, `image`, `BlockReader`) 검증.
+- `cargo test --locked --test smart`: `--from-dump` 기반 합성 NVMe 2.0·ATA/ACS-4 S.M.A.R.T. 덤프, `CRITICAL_IMAGING_RECOMMENDED`, 체크섬 경고, 일반 파일 `NOT_A_PHYSICAL_DISK` 검증(`/dev` 미접근).
+- `cargo test --locked --test smart_clone`: `image create --used-only`와 `necrofs clone`(`--smart`, 예비 GPT 재배치, `--auto-expand`, 스테이징 `--auto-shrink`, `--new-uuids`, 재읽기 검증, `EXT4_BG_BLOCK_UNINIT`, 이중 플래그 및 `--agent` 종료 22 안전 관문).
+
+하지 않은 것: 실제 블록 장치(`/dev/*`), 실제 운영체제 시스템 디스크 거부 동작, 마운트된 실제 블록 장치 파티션 거부 동작, `mkfs.xfs`/`mkfs.btrfs`/`mkfs.f2fs`/EnCase/FTK Imager/`aff4imager`/QEMU/Hyper-V/VMware/VirtualBox/`hdiutil`이 직접 만든 이미지 시험, Windows/macOS 네이티브 `chkdsk`/`fsck_hfs` 검증.
