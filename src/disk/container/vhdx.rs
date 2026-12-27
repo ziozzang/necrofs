@@ -45,6 +45,10 @@ const GUID_VIRTUAL_SIZE: [u8; 16] = [
 const GUID_LOGICAL_SECTOR: [u8; 16] = [
     0x1d, 0xbf, 0x41, 0x81, 0x6f, 0xa9, 0x09, 0x47, 0xba, 0x47, 0xf2, 0x33, 0xa8, 0xfa, 0xab, 0x5f,
 ];
+// [MS-VHDX] 2.6.2.4 Page 83 Data: BECA12AB-B2E6-4523-93EF-C309E000C746 (16-byte unique ID).
+const GUID_PAGE83_DATA: [u8; 16] = [
+    0xab, 0x12, 0xca, 0xbe, 0xe6, 0xb2, 0x23, 0x45, 0x93, 0xef, 0xc3, 0x09, 0xe0, 0x00, 0xc7, 0x46,
+];
 
 const PARAM_FIXED: u32 = 0x01;
 const PARAM_HAS_PARENT: u32 = 0x02;
@@ -298,6 +302,10 @@ pub(crate) fn open(file: &Input, raw_len: u64) -> Result<Vhdx> {
             logical_sector = Some(u64::from(
                 le32(item, 0).ok_or_else(|| err_invalid("short VHDX sector size"))?,
             ));
+        } else if guid == GUID_PAGE83_DATA {
+            if len != 16 {
+                return Err(err_invalid("invalid VHDX Page 83 Data metadata length"));
+            }
         } else if flags & 0x04 != 0 {
             // IsRequired flag on an unknown metadata item other than PhysicalSectorSize.
             const GUID_PHYSICAL_SECTOR: [u8; 16] = [
