@@ -146,6 +146,18 @@ pub(super) enum FormId {
     CopyToDisk,
     Part,
     Quit,
+    /// S.M.A.R.T. details of one disk.
+    Health,
+    /// Integrity report of a range, which may lead to a repair.
+    CheckReport,
+    /// Typed confirmation of an in-place repair.
+    Repair,
+    /// Choose between a new image file and a clone.
+    Wizard,
+    ImageSetup,
+    CloneSetup,
+    /// Typed confirmation of a clone that erases its target.
+    CloneConfirm,
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -1,20 +1,23 @@
 //! What the screen shows and how keys change it. Drawing lives in `view`.
 use super::{
     engine::{
-        Disk, Engine, Exported, Order, Preflight, Probe, ReadRequest, Reply, Target, Task, Trouble,
+        CloneOrder, Disk, Engine, Exported, Order, Preflight, Probe, ReadRequest, Reply, Target,
+        Task, Trouble, Verified,
     },
     files::{Folder, Kind},
     form::{Field, Form, FormId, Input, Outcome, Spot},
     lang::Lang,
     link::{self, DiskRow, Elevation, Match},
     model::{
-        Carried, Depth, Filter, Findings, Item, Listing, STATES, SortKey, Tally, carried, found_in,
+        Carried, Depth, FLAGS, Filter, Findings, Item, Listing, MACB, STATES, SortKey, Tally,
+        carried, found_in,
     },
     preview::{Landing, Move, Preview, WINDOW},
     region::{self, Origin},
     screen::{Charset, Rect},
     text::{self, grouped, short},
     theme::Theme,
+    tools::{self, Health, Wizard},
     trace,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -64,6 +67,10 @@ pub(super) enum Action {
     Warnings,
     Refresh,
     PartEditor,
+    Health,
+    Check,
+    Image,
+    Forensic,
 }
 
 /// The function-key row, left to right.
@@ -88,6 +95,9 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
         &[
             (Action::Pick, "Choose target", "c"),
             (Action::PartEditor, "Partition editor", "p"),
+            (Action::Health, "Disk health", "h"),
+            (Action::Check, "Check integrity", "k"),
+            (Action::Image, "Image or clone", "g"),
             (Action::Scan, "Scan", "F2"),
             (Action::Recover, "Recover", "F5"),
             (Action::Refresh, "Refresh", "r"),
@@ -112,6 +122,7 @@ pub(super) const MENUS: [(&str, &[Entry]); 4] = [
             (Action::Sort, "Sort", "o"),
             (Action::Filter, "Filter", "F4"),
             (Action::Find, "Find by name", "F7"),
+            (Action::Forensic, "Forensic columns", "i"),
             (Action::Warnings, "Scan warnings", "w"),
         ],
     ),
@@ -230,8 +241,21 @@ pub(super) struct App {
     pub engine: Engine,
     pub place: Place,
     pub side: Side,
-    home: PathBuf,
+    pub(super) home: PathBuf,
     pub disks: Option<Result<Vec<DiskRow>, Trouble>>,
+    /// S.M.A.R.T. answers by disk, asked once per disk beside any job.
+    pub health: HashMap<PathBuf, Health>,
+    /// Asks a disk for its health. None asks nothing, as in tests.
+    pub health_probe: Option<fn(&Path) -> crate::smart::SmartReport>,
+    /// The integrity report on screen, which a repair acts on.
+    pub verified: Option<Verified>,
+    /// The source of the image or clone being set up.
+    pub wizard: Option<Wizard>,
+    pub clone_order: Option<CloneOrder>,
+    /// The clone plan awaiting its typed confirmation.
+    pub clone_plan: Option<serde_json::Value>,
+    /// The file list shows entropy, MIME type, flags and hashes.
+    pub forensic: bool,
     /// The left panel shows local folders instead of disks, to open an image file.
     pub browsing: bool,
     pub images: Folder,
@@ -328,6 +352,13 @@ impl App {
             side: Side::Left,
             home: home.into(),
             disks: None,
+            health: HashMap::new(),
+            health_probe: tools::smart_probe(),
+            verified: None,
+            wizard: None,
+            clone_order: None,
+            clone_plan: None,
+            forensic: false,
             browsing: false,
             images: Folder::open(home),
             disk: None,
@@ -387,11 +418,11 @@ impl App {
         self.engine.job.as_ref().map(|j| j.task)
     }
 
-    fn say(&mut self, text: &'static str) {
+    pub(super) fn say(&mut self, text: &'static str) {
         self.message = Some(self.lang.t(text).to_owned());
     }
 
-    fn notice(&mut self, title: &str, alert: bool, fields: Vec<Field>) {
+    pub(super) fn notice(&mut self, title: &str, alert: bool, fields: Vec<Field>) {
         let mut fields = fields;
         fields.push(Field::Gap);
         fields.push(Field::Buttons {
@@ -403,7 +434,7 @@ impl App {
         self.dialogs.push(Dialog::Form(form));
     }
 
-    fn trouble(&mut self, title: &str, t: &Trouble) {
+    pub(super) fn trouble(&mut self, title: &str, t: &Trouble) {
         let (what, next) = t.explain(self.lang);
         let mut fields = vec![
             Field::Strong(what.into()),
@@ -482,6 +513,7 @@ impl App {
         let chosen = self.disk_cursor.at.checked_sub(PICK_ACTIONS);
         let chosen = chosen.and_then(|i| before.as_ref()?.get(i).cloned());
         self.disks = Some(rows);
+        self.ask_health();
         let Some(now) = known(&self.disks) else {
             return;
         };
@@ -1185,6 +1217,12 @@ impl App {
             input: Input::new(&value),
         };
         let time = |t: Option<i64>| t.map(text::when).unwrap_or_default();
+        let span = |(from, before): (Option<i64>, Option<i64>)| match (from, before) {
+            (Some(a), Some(b)) => format!("{}..{}", text::when(a), text::when(b)),
+            (Some(a), None) => text::when(a),
+            (None, Some(b)) => format!("..{}", text::when(b)),
+            (None, None) => String::new(),
+        };
         let short_engines = [
             l.t("journal"),
             l.t("orphan"),
@@ -1234,6 +1272,20 @@ impl App {
                     .collect(),
                 at: 0,
             },
+            Field::Checks {
+                label: l.t("Flags").into(),
+                items: FLAGS
+                    .iter()
+                    .zip(f.flags)
+                    .map(|((_, badge), on)| ((*badge).to_owned(), on))
+                    .collect(),
+                at: 0,
+            },
+            Field::Note(l.t("The file's own dates: FROM, FROM..BEFORE or ..BEFORE").into()),
+            field("Created", span(f.macb[0])),
+            field("Modified", span(f.macb[1])),
+            field("Changed", span(f.macb[2])),
+            field("Accessed", span(f.macb[3])),
             Field::Gap,
             Field::Buttons {
                 labels: vec![
@@ -1276,6 +1328,25 @@ impl App {
                 *slot = on;
             }
         }
+        let flags: [bool; 4] = form.checks(3).try_into().unwrap_or([false; 4]);
+        let date = |s: &str, label: &str| match s.trim() {
+            "" => Ok(None),
+            s => text::instant(s)
+                .map(Some)
+                .ok_or_else(|| format!("{label}: {}", l.t("write a date like 2026-01-31."))),
+        };
+        let mut macb = [(None, None); MACB];
+        for (i, label) in ["Created", "Modified", "Changed", "Accessed"]
+            .into_iter()
+            .enumerate()
+        {
+            let typed = form.input(4 + i);
+            let label = l.t(label);
+            macb[i] = match typed.split_once("..") {
+                Some((from, before)) => (date(from, label)?, date(before, label)?),
+                None => (date(typed, label)?, None),
+            };
+        }
         Ok(Filter {
             after: time(0, l.t("Deleted from"))?,
             before: time(1, l.t("Deleted before"))?,
@@ -1284,6 +1355,8 @@ impl App {
             kinds,
             states,
             engines,
+            flags,
+            macb,
         })
     }
 
@@ -1975,6 +2048,17 @@ impl App {
                 }
             }
             Action::PartEditor => self.open_part_editor(),
+            Action::Health => self.health_dialog(),
+            Action::Check => self.start_check(),
+            Action::Image => self.wizard_form(),
+            Action::Forensic => {
+                self.forensic = !self.forensic;
+                if self.forensic {
+                    self.say("Forensic columns: entropy, MIME type, flags, and hashes below.");
+                } else {
+                    self.say("Forensic columns off.");
+                }
+            }
             _ if self.found.is_none() => self.no_results(),
             _ if !results => {
                 self.place = Place::Files;
@@ -2052,8 +2136,18 @@ impl App {
             if !asking {
                 if matches!(key.code, KeyCode::Esc | KeyCode::F(10)) {
                     match task {
-                        Task::Scan(_) | Task::Export | Task::Search => self.stop_form(),
-                        Task::Open | Task::Probe | Task::Read | Task::Recognize => {
+                        Task::Scan(_) | Task::Export | Task::Search | Task::Image => {
+                            self.stop_form();
+                        }
+                        Task::Repair | Task::Clone(true) => {
+                            self.say("This step cannot be stopped safely. Wait for it to finish.");
+                        }
+                        Task::Open
+                        | Task::Probe
+                        | Task::Read
+                        | Task::Recognize
+                        | Task::Check
+                        | Task::Clone(false) => {
                             if let Some(job) = &self.engine.job {
                                 job.monitor.stop();
                             }
@@ -2124,6 +2218,10 @@ impl App {
             }
             KeyCode::Char(c) => {
                 let action = match c {
+                    // On a disk in the list, h shows its health. Help stays on ? and F1.
+                    'h' if self.side == Side::Left && self.chosen_disk().is_some() => {
+                        Action::Health
+                    }
                     '?' | 'h' => Action::Help,
                     's' => Action::Scan,
                     'v' => Action::View,
@@ -2147,6 +2245,9 @@ impl App {
                     'w' => Action::Warnings,
                     'r' => Action::Refresh,
                     'p' if self.place == Place::Pick => Action::PartEditor,
+                    'k' => Action::Check,
+                    'g' => Action::Image,
+                    'i' => Action::Forensic,
                     'P' if self.place == Place::Files => {
                         self.copy_to_disk_form();
                         return;
@@ -2230,6 +2331,13 @@ impl App {
     }
 
     fn dialog_key(&mut self, key: KeyEvent) {
+        // R in an integrity report stages the repair, as its first button does.
+        if key.code == KeyCode::Char('R')
+            && matches!(self.dialogs.last(), Some(Dialog::Form(f)) if f.id == FormId::CheckReport)
+        {
+            self.dialogs.pop();
+            return self.stage_repair();
+        }
         let outcome = match self.dialogs.last_mut() {
             Some(Dialog::Form(f)) => f.key(key),
             Some(Dialog::Page(p)) => {
@@ -2429,6 +2537,19 @@ impl App {
             (FormId::CopyToDisk, _) => {
                 self.pending_copy = None;
             }
+            (FormId::Health, 0) => self.wizard_form(),
+            (FormId::CheckReport, 0) => self.stage_repair(),
+            (FormId::CheckReport, _) => self.verified = None,
+            (FormId::Repair, 0) => self.confirm_repair(form.input(0)),
+            (FormId::Repair, _) => self.verified = None,
+            (FormId::Wizard, 0) => match form.choice() {
+                0 => self.image_form(),
+                _ => self.clone_form(),
+            },
+            (FormId::ImageSetup, 0) => self.start_image(form),
+            (FormId::CloneSetup, 0) => self.plan_clone(form),
+            (FormId::CloneConfirm, 0) => self.confirm_clone(form.input(0)),
+            (FormId::CloneConfirm, _) => (self.clone_order, self.clone_plan) = (None, None),
             _ => {}
         }
     }
@@ -2534,7 +2655,10 @@ impl App {
             .job
             .as_ref()
             .is_some_and(|j| j.monitor.stopped());
-        if !matches!(reply, Reply::Disks(_) | Reply::Checked(..)) {
+        if !matches!(
+            reply,
+            Reply::Disks(_) | Reply::Checked(..) | Reply::Health(..)
+        ) {
             self.engine.job = None;
             // The question "stop?" is moot once the job has ended.
             self.dialogs
@@ -2543,6 +2667,18 @@ impl App {
         let l = self.lang;
         match reply {
             Reply::Disks(rows) => self.update_disks(rows),
+            Reply::Health(path, report) => {
+                self.health.insert(path, Some(report));
+            }
+            Reply::Verified(result) => self.verified_reply(*result, task == Some(Task::Repair)),
+            Reply::Imaged(result) => match *result {
+                Ok(created) => self.imaged(&created),
+                Err(_) if stopped => self.say(
+                    "Imaging was stopped. A partial file may remain where the image was going.",
+                ),
+                Err(t) => self.trouble(l.t("Imaging failed"), &t),
+            },
+            Reply::Cloned(written, result) => self.cloned(written, *result),
             Reply::Recognized(path, result) => self.recognized(path, result),
             // A disk that went away while it was being read gives no usable result.
             Reply::Scanned(_) if self.lost.is_some() => {}

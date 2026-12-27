@@ -5,10 +5,15 @@ use super::{
     model::{Depth, Findings, holes},
 };
 use crate::{
+    check::{CheckArgs, InternalCheckReport},
     cli,
+    clone::CloneArgs,
+    disk::Selection,
     error::{Error, Result},
     fs_ext::recovery::Candidate,
+    image::{CompressArg, CreateArgs, Created, ImageFormat},
     progress::{Monitor, Progress},
+    smart::{HardwareInfo, SmartReport},
 };
 use std::{
     collections::BTreeMap,
@@ -39,6 +44,7 @@ impl From<Error> for Trouble {
             Error::Invalid(s) if s.starts_with("catalog") || s.contains("catalog version") => {
                 "CATALOG"
             }
+            Error::Output(s) if s.starts_with("READONLY_CONTAINER") => "READONLY_CONTAINER",
             e => e.key(),
         };
         Self {
@@ -113,6 +119,14 @@ impl Trouble {
                 l.t("Reading or writing failed."),
                 l.t("Check the disk connection and free space."),
             ),
+            "SYSTEM_DISK" => (
+                l.t("This disk holds the running system, so nothing is written to it."),
+                l.t("Make an image with g and work on the image, or use the disk from another computer."),
+            ),
+            "READONLY_CONTAINER" => (
+                l.t("This is a virtual disk or forensic container, which necrofs only reads."),
+                l.t("Make a raw image of it with g, then work on the raw image."),
+            ),
             _ => (
                 l.t("The source or the result failed a check."),
                 l.t("Keep the source unchanged and review the message below."),
@@ -184,8 +198,17 @@ pub(super) struct Preflight {
     pub available: u64,
 }
 
+/// An integrity report of one range. With `repair` it tells what an in-place repair did.
+pub(super) struct Verified {
+    pub target: Target,
+    pub repair: bool,
+    pub report: InternalCheckReport,
+}
+
 pub(super) enum Reply {
     Disks(std::result::Result<Vec<DiskRow>, Trouble>),
+    /// The health of one listed disk. It is read beside any job and never ends one.
+    Health(PathBuf, Box<SmartReport>),
     Recognized(PathBuf, std::result::Result<Match, Trouble>),
     Opened(PathBuf, std::result::Result<Disk, Trouble>),
     Probed(Box<std::result::Result<Probe, Trouble>>),
@@ -193,6 +216,10 @@ pub(super) enum Reply {
     Read(std::result::Result<Slice, Trouble>),
     Checked(u64, std::result::Result<Preflight, Trouble>),
     Exported(std::result::Result<Exported, Trouble>),
+    Verified(Box<std::result::Result<Verified, Trouble>>),
+    Imaged(Box<std::result::Result<Created, Trouble>>),
+    /// A planned clone, or with `true` one that was written.
+    Cloned(bool, Box<std::result::Result<Created, Trouble>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -204,6 +231,11 @@ pub(super) enum Task {
     Scan(Depth),
     Read,
     Export,
+    Check,
+    Repair,
+    Image,
+    /// Planning a clone, or with `true` writing it.
+    Clone(bool),
 }
 
 pub(super) struct Job {
@@ -377,6 +409,185 @@ impl Engine {
                 Ok(Exported { folder, manifest })
             }))
         });
+    }
+
+    /// Read the health of disks one after another, beside any job. Only read-only queries are sent.
+    pub(super) fn health(&self, paths: Vec<PathBuf>, probe: fn(&Path) -> SmartReport) {
+        let send = self.send.clone();
+        let _ = std::thread::Builder::new()
+            .name(WORKER.into())
+            .spawn(move || {
+                for path in paths {
+                    let report =
+                        catch_unwind(AssertUnwindSafe(|| probe(&path))).unwrap_or_else(|_| {
+                            crate::smart::health::SmartReport::unsupported(
+                                path.display().to_string(),
+                                "none",
+                                "SMART_QUERY_FAILED",
+                                "The health query stopped on a program error.",
+                                HardwareInfo::default(),
+                            )
+                        });
+                    if send.send(Reply::Health(path, Box::new(report))).is_err() {
+                        break;
+                    }
+                }
+            });
+    }
+
+    /// Check the integrity of a range read-only, or repair it in place after the typed confirmation.
+    pub(super) fn verify(&mut self, target: Target, repair: bool) {
+        let task = if repair { Task::Repair } else { Task::Check };
+        self.start(task, move |_| {
+            Reply::Verified(Box::new(guarded(|| {
+                let report = crate::check::check_report(check_args(&target, repair), false)?;
+                Ok(Verified {
+                    target,
+                    repair,
+                    report,
+                })
+            })))
+        });
+    }
+
+    /// Copy a disk, range or image into a new image file. The source is only read.
+    pub(super) fn image(&mut self, order: ImageOrder) {
+        self.start(Task::Image, move |progress| {
+            Reply::Imaged(Box::new(guarded(|| {
+                crate::image::create_report(order.args(), Some(progress))
+            })))
+        });
+    }
+
+    /// Plan a clone, or with `write` carry it out. Writing repeats the target as its confirmation.
+    pub(super) fn clone_disk(&mut self, order: CloneOrder, write: bool) {
+        self.start(Task::Clone(write), move |_| {
+            Reply::Cloned(
+                write,
+                Box::new(guarded(|| crate::clone::clone_report(order.args(write)))),
+            )
+        });
+    }
+}
+
+/// Options of `necrofs check` for one range. A repair passes the confirmation the user typed.
+fn check_args(target: &Target, repair: bool) -> CheckArgs {
+    let region = match target.range() {
+        Some((offset, length)) => Selection {
+            partition: None,
+            offset: Some(offset),
+            length: Some(length),
+        },
+        None => Selection::default(),
+    };
+    CheckArgs {
+        source: target.path.clone(),
+        region,
+        repair,
+        dry_run: false,
+        out_image: None,
+        allow_write: repair,
+        i_understand_this_erases: repair.then(|| target.path.clone()),
+        json: true,
+    }
+}
+
+/// Output formats offered by the imaging dialog, in its order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Shape {
+    Raw,
+    Zst,
+    E01,
+    Aff4,
+}
+
+impl Shape {
+    pub(super) const ALL: [Self; 4] = [Self::Raw, Self::Zst, Self::E01, Self::Aff4];
+
+    /// The usual file name ending.
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            Self::Raw => ".img",
+            Self::Zst => ".img.zst",
+            Self::E01 => ".E01",
+            Self::Aff4 => ".aff4",
+        }
+    }
+}
+
+/// A new image of a disk, a range of it or an image file.
+#[derive(Clone, Debug)]
+pub(super) struct ImageOrder {
+    pub source: PathBuf,
+    pub range: link::Range,
+    pub out: PathBuf,
+    pub shape: Shape,
+    pub split: Option<u64>,
+    pub used_only: bool,
+}
+
+impl ImageOrder {
+    fn args(&self) -> CreateArgs {
+        let region = match self.range {
+            Some((offset, length)) => Selection {
+                partition: None,
+                offset: Some(offset),
+                length: Some(length),
+            },
+            None => Selection::default(),
+        };
+        let (format, compress) = match self.shape {
+            Shape::Raw => (ImageFormat::Raw, CompressArg::None),
+            Shape::Zst => (ImageFormat::Raw, CompressArg::Zst),
+            Shape::E01 => (ImageFormat::E01, CompressArg::None),
+            Shape::Aff4 => (ImageFormat::Aff4, CompressArg::None),
+        };
+        CreateArgs {
+            source: self.source.clone(),
+            region,
+            format,
+            out: self.out.clone(),
+            map: None,
+            resume: false,
+            compress,
+            split: self.split,
+            case_number: None,
+            evidence_number: None,
+            examiner: None,
+            description: None,
+            compression: None,
+            used_only: self.used_only,
+            json: true,
+        }
+    }
+}
+
+/// A whole source copied onto an existing disk or image file of a fitting size.
+#[derive(Clone, Debug)]
+pub(super) struct CloneOrder {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub smart: bool,
+    pub auto_expand: bool,
+    pub auto_shrink: bool,
+    pub new_uuids: bool,
+}
+
+impl CloneOrder {
+    fn args(&self, write: bool) -> CloneArgs {
+        CloneArgs {
+            source: self.source.clone(),
+            target: self.target.clone(),
+            smart: self.smart,
+            auto_expand: self.auto_expand,
+            auto_shrink: self.auto_shrink,
+            new_uuids: self.new_uuids,
+            no_verify: false,
+            dry_run: !write,
+            allow_write: write,
+            i_understand_this_erases: write.then(|| self.target.clone()),
+            json: true,
+        }
     }
 }
 

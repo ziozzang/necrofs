@@ -1075,6 +1075,279 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "F5 recover · P copy file to disk",
         "F5 복구 · P 디스크에 파일 복사",
     ),
+    ("health:OK", "정상"),
+    ("health:WARN", "주의"),
+    ("health:CRIT", "위험"),
+    (
+        "A new check found no problems.",
+        "다시 확인해 보니 문제가 없습니다.",
+    ),
+    (
+        "A new check still finds problems.",
+        "다시 확인해도 문제가 남아 있습니다.",
+    ),
+    (
+        "A new file holds a copy of every byte. Scan the copy instead of a failing disk.",
+        "새 파일에 모든 바이트를 복사합니다. 고장 난 디스크 대신 복사본을 검사하세요.",
+    ),
+    ("AFF4", "AFF4"),
+    ("Accessed", "읽은 때"),
+    (
+        "Auto-expand grows the last partition onto a larger target. Auto-shrink fits it onto a smaller one when the data fits. New UUIDs keeps the two disks apart.",
+        "자동 확장은 큰 대상에 맞게 마지막 파티션을 늘리고, 자동 축소는 데이터가 들어갈 때 작은 대상에 맞춥니다. 새 UUID는 두 디스크를 서로 구별합니다.",
+    ),
+    ("Bus", "연결 방식"),
+    (
+        "Byte for byte. Every tool can read it.",
+        "바이트 그대로 복사합니다. 모든 도구에서 읽을 수 있습니다.",
+    ),
+    ("Changed", "속성 바뀐 때"),
+    ("Check integrity", "무결성 검사"),
+    ("Checking integrity", "무결성 검사 중"),
+    ("Choose a disk first.", "먼저 디스크를 고르세요."),
+    (
+        "Choose a range on the right first, then press k.",
+        "먼저 오른쪽에서 구간을 고른 뒤 k를 누르세요.",
+    ),
+    (
+        "Choose where the image goes and its format. Keep it off the source disk.",
+        "이미지를 저장할 위치와 형식을 고르세요. 원본 디스크가 아닌 곳에 두세요.",
+    ),
+    ("Clone finished", "복제 완료"),
+    ("Clone now", "지금 복제"),
+    (
+        "Clone to another disk or image file",
+        "다른 디스크·이미지 파일로 복제",
+    ),
+    ("Cloning", "복제 중"),
+    ("Compressed size", "압축된 크기"),
+    (
+        "Compressed while copying, so free space takes almost no room.",
+        "복사하면서 압축하므로 빈 공간이 자리를 거의 차지하지 않습니다.",
+    ),
+    ("Confirm the clone", "복제 확인"),
+    (
+        "Copies the whole source onto an existing disk or file. Everything on the target is replaced.",
+        "원본 전체를 이미 있는 디스크나 파일에 복사합니다. 대상의 기존 내용은 모두 바뀝니다.",
+    ),
+    ("Copy", "복사"),
+    (
+        "Copy the files you need first, then use the repair tool of the operating system.",
+        "필요한 파일을 먼저 복사한 뒤 운영체제의 복구 도구를 쓰세요.",
+    ),
+    ("Copy the source", "원본 복사"),
+    ("Created", "만든 때"),
+    ("Details", "상세 정보"),
+    ("Disk health", "디스크 건강"),
+    ("E01 (EWF)", "E01 (EWF)"),
+    ("Engine advice", "엔진 권고"),
+    ("Ent.", "엔트"),
+    (
+        "Every read can wear a failing disk further. Image it once, then scan the image.",
+        "고장 난 디스크는 읽을수록 더 나빠질 수 있습니다. 한 번 이미지로 뜬 뒤 그 이미지를 검사하세요.",
+    ),
+    (
+        "Everything on this target is replaced:",
+        "이 대상의 기존 내용은 모두 바뀝니다:",
+    ),
+    (
+        "Failing. Make an image before scanning.",
+        "위험합니다. 검사 전에 이미지부터 만드세요.",
+    ),
+    ("Forensic columns", "포렌식 열"),
+    ("Forensic columns off.", "포렌식 열을 껐습니다."),
+    (
+        "Forensic columns: entropy, MIME type, flags, and hashes below.",
+        "포렌식 열: 엔트로피, MIME 종류, 플래그, 아래 해시 표시.",
+    ),
+    (
+        "Forensic container of compressed chunks. Cannot be split.",
+        "압축된 조각을 담는 포렌식 형식입니다. 나눌 수 없습니다.",
+    ),
+    (
+        "Forensic format with its own MD5 and SHA-1. Can be split.",
+        "자체 MD5·SHA-1을 담는 포렌식 형식입니다. 나눌 수 있습니다.",
+    ),
+    ("Format", "형식"),
+    (
+        "Healthy. The disk reports no warning signs.",
+        "정상입니다. 디스크에 이상 징후가 없습니다.",
+    ),
+    ("Image", "이미지"),
+    ("Image created", "이미지 생성 완료"),
+    ("Image or clone", "이미지·복제"),
+    ("Imaging failed", "이미지 생성 실패"),
+    (
+        "Imaging was stopped. A partial file may remain where the image was going.",
+        "이미지 생성을 멈췄습니다. 저장 위치에 덜 만든 파일이 남았을 수 있습니다.",
+    ),
+    ("Integrity check", "무결성 검사"),
+    ("Life left", "남은 수명"),
+    ("Life used", "사용한 수명"),
+    (
+        "Make a raw image of it with g, then work on the raw image.",
+        "g로 원본(raw) 이미지를 먼저 만든 뒤 그 이미지에서 작업하세요.",
+    ),
+    ("Make an image", "이미지 만들기"),
+    (
+        "Make an image before scanning",
+        "검사 전 이미지 만들기 권장",
+    ),
+    ("Make an image file", "이미지 파일 만들기"),
+    (
+        "Make an image with g and work on the image, or use the disk from another computer.",
+        "g로 이미지를 만들어 작업하거나 다른 컴퓨터에서 이 디스크를 연결해 보세요.",
+    ),
+    ("Making an image", "이미지 만드는 중"),
+    ("Media", "매체"),
+    ("Media errors", "매체 오류"),
+    ("Model", "모델"),
+    ("More problems, not shown:", "보이지 않은 추가 문제:"),
+    ("Next", "다음"),
+    (
+        "No health data. The disk or its connection does not report it.",
+        "건강 정보가 없습니다. 디스크나 연결 방식이 이를 알려 주지 않습니다.",
+    ),
+    (
+        "No integrity problems were found.",
+        "무결성 문제가 발견되지 않았습니다.",
+    ),
+    (
+        "No problem here can be repaired safely.",
+        "여기서 안전하게 수리할 수 있는 문제가 없습니다.",
+    ),
+    ("Nothing was repaired", "수리한 내용 없음"),
+    (
+        "Nothing was written. R repairs what can be repaired safely, after you type the file name.",
+        "아무것도 쓰지 않았습니다. R을 누르고 파일 이름을 입력하면 안전한 항목만 수리합니다.",
+    ),
+    ("Options", "선택 사항"),
+    ("Output", "저장 위치"),
+    ("Pending sectors", "대기 중인 섹터"),
+    ("Plan the clone", "복제 계획 보기"),
+    ("Planned repairs:", "수리할 항목:"),
+    ("Planned resize", "크기 변경 계획"),
+    ("Planning the clone", "복제 계획 세우는 중"),
+    ("Power cycles", "전원 켠 횟수"),
+    ("Power-on hours", "사용 시간"),
+    ("Problems found", "발견한 문제"),
+    ("Raw (.img)", "원본 (.img)"),
+    ("Raw + zstd (.img.zst)", "원본 + zstd (.img.zst)"),
+    (
+        "Reading the health of the disk...",
+        "디스크 건강 정보를 읽는 중…",
+    ),
+    ("Reallocated sectors", "재할당된 섹터"),
+    ("Reasons reported by the disk:", "디스크가 알려 준 사유:"),
+    ("Repair (R)", "수리 (R)"),
+    ("Repair finished", "수리 완료"),
+    (
+        "Repair finished, problems remain",
+        "수리 완료, 남은 문제 있음",
+    ),
+    ("Repair in place", "제자리 수리"),
+    ("Repair is not offered", "수리를 지원하지 않음"),
+    ("Repairing", "수리 중"),
+    ("Serial", "일련번호"),
+    ("Source size", "원본 크기"),
+    ("Spare", "예비 영역"),
+    ("Split size", "분할 크기"),
+    (
+        "Split size: write a number of bytes such as 4GiB.",
+        "분할 크기: 4GiB처럼 용량을 적으세요.",
+    ),
+    (
+        "Split: empty for one file, or a size such as 4GiB. Used blocks only skips free space of clean ext, FAT, exFAT, NTFS and HFS+ volumes.",
+        "분할: 비우면 한 파일로, 4GiB처럼 적으면 나눠서 씁니다. 사용 중인 블록만 복사는 정상인 ext·FAT·exFAT·NTFS·HFS+의 빈 공간을 건너뜁니다.",
+    ),
+    ("Start imaging", "이미지 만들기 시작"),
+    ("Temperature", "온도"),
+    (
+        "That file already exists. Choose a new name.",
+        "그 파일이 이미 있습니다. 다른 이름을 고르세요.",
+    ),
+    (
+        "The SHA-256 is of the source bytes. Keep it to show later that the image is unchanged.",
+        "이 SHA-256은 원본 바이트의 지문입니다. 나중에 이미지가 바뀌지 않았음을 보일 때 쓰세요.",
+    ),
+    ("The check failed", "무결성 검사 실패"),
+    (
+        "The clone cannot be planned",
+        "복제 계획을 세울 수 없습니다",
+    ),
+    ("The clone failed", "복제 실패"),
+    (
+        "The file's own dates: FROM, FROM..BEFORE or ..BEFORE",
+        "파일의 날짜: 시작, 시작..끝 또는 ..끝",
+    ),
+    (
+        "The health of this disk was not read. Image files have none.",
+        "이 디스크의 건강 정보를 읽지 않았습니다. 이미지 파일에는 없습니다.",
+    ),
+    ("The repair failed", "수리 실패"),
+    ("The source is only read.", "원본은 읽기만 합니다."),
+    (
+        "The target must differ from the source.",
+        "대상은 원본과 달라야 합니다.",
+    ),
+    (
+        "This disk holds the running system, so nothing is written to it.",
+        "실행 중인 시스템 디스크이므로 아무것도 쓰지 않습니다.",
+    ),
+    (
+        "This is a virtual disk or forensic container, which necrofs only reads.",
+        "가상 디스크나 포렌식 컨테이너는 읽기 전용으로만 엽니다.",
+    ),
+    (
+        "This step cannot be stopped safely. Wait for it to finish.",
+        "이 단계는 안전하게 멈출 수 없습니다. 끝날 때까지 기다려 주세요.",
+    ),
+    (
+        "This target cannot be repaired",
+        "이 대상은 수리할 수 없습니다",
+    ),
+    (
+        "Type the disk or image file that receives the copy.",
+        "복사본을 받을 디스크나 이미지 파일 경로를 적으세요.",
+    ),
+    (
+        "Type the disk or image file that receives the copy. It must already exist.",
+        "복사본을 받을 디스크나 이미지 파일 경로를 적으세요. 이미 있어야 합니다.",
+    ),
+    (
+        "Type where the image goes.",
+        "이미지를 저장할 경로를 적으세요.",
+    ),
+    ("Uncorrectable sectors", "복구 불가 섹터"),
+    ("Unsafe shutdowns", "비정상 종료"),
+    ("Verified SHA-256", "확인된 SHA-256"),
+    (
+        "Warning signs. Copy what matters soon.",
+        "주의 징후가 있습니다. 중요한 파일부터 빨리 복사하세요.",
+    ),
+    (
+        "Writing. Do not unplug the disk.",
+        "기록 중입니다. 디스크를 뽑지 마세요.",
+    ),
+    ("Written (TBW)", "누적 쓰기 (TBW)"),
+    ("auto-expand", "자동 확장"),
+    ("auto-shrink", "자동 축소"),
+    ("can be repaired", "수리 가능"),
+    ("cannot be repaired safely", "안전하게 수리 불가"),
+    ("copied", "복사됨"),
+    ("error", "오류"),
+    ("info", "안내"),
+    (
+        "necrofs only inspects this kind of filesystem. It does not repair it.",
+        "necrofs는 이 파일시스템을 검사만 하며 수리는 하지 않습니다.",
+    ),
+    ("new UUIDs", "새 UUID"),
+    ("repairable", "수리 가능"),
+    ("saved", "절약"),
+    ("skipped free space", "건너뛴 빈 공간"),
+    ("threshold", "기준"),
+    ("used blocks only", "사용 중인 블록만"),
+    ("warning", "경고"),
 ];
 
 const HELP: &str = "\
@@ -1093,6 +1366,8 @@ const HELP: &str = "\
   F7 / 이름 찾기     F8 u 표시 비우기  F9 m 메뉴
   F10 q 끝           c 대상 고르기     l 나무/목록
   o 정렬             w 검사 경고       L 한국어/English
+  i 포렌식 열        g 이미지·복제     k 검사 / R 수리
+  h 디스크 건강 (디스크 목록에서)
   Tab 칸 옮기기      Enter 들어가기    Backspace 위 폴더
   스페이스·Insert 표시   + - 무늬로 표시·지우기   * 뒤집기
   n N 다음·이전 찾기     r 폴더와 디스크 다시 읽기

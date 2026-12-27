@@ -1520,3 +1520,470 @@ fn probe_writable_fs_enables_ntfs_hfs_and_refuses_apfs_bitlocker() {
         None
     );
 }
+
+fn smart_report(path: &str, status: crate::smart::HealthStatus) -> crate::smart::SmartReport {
+    use crate::smart::{
+        HealthStatus,
+        ata::AtaSmartReport,
+        health::{HardwareInfo, SmartReport},
+        nvme::{CriticalWarningFlags, NvmeSmartLog},
+    };
+    let hw = HardwareInfo {
+        model: Some("Test Drive".into()),
+        serial: Some("SN-1234".into()),
+        bus: Some(if status == HealthStatus::CriticalImagingRecommended {
+            "NVMe".into()
+        } else {
+            "SATA".into()
+        }),
+        media_type: Some("ssd".into()),
+        ..HardwareInfo::default()
+    };
+    let mut r = SmartReport::unsupported(path, "test", "NONE", "", hw);
+    r.supported = status != HealthStatus::Unsupported;
+    r.status = status;
+    r.reason_code = None;
+    r.message = None;
+    r.warnings.clear();
+    if r.supported {
+        r.temperature_celsius = Some(42);
+        r.power_on_hours = Some(1234);
+        r.power_cycles = Some(56);
+    }
+    match status {
+        HealthStatus::Healthy => {
+            r.ata = Some(AtaSmartReport {
+                data_revision: 1,
+                data_checksum_ok: true,
+                thresholds_revision: None,
+                thresholds_checksum_ok: None,
+                attributes: Vec::new(),
+                reallocated_sectors: Some(0),
+                power_on_hours: Some(1234),
+                power_cycle_count: Some(56),
+                reported_uncorrect: Some(0),
+                temperature_celsius: Some(42),
+                current_pending_sectors: Some(0),
+                offline_uncorrectable_sectors: Some(0),
+                ssd_life_left_percent: Some(98),
+                total_lbas_written: Some(1000),
+                tbw_tb: Some(12.34),
+            });
+        }
+        HealthStatus::Warning => {
+            r.reasons.push("reallocated sectors increased".into());
+        }
+        HealthStatus::CriticalImagingRecommended => {
+            r.reasons
+                .push("available spare dropped below threshold".into());
+            r.nvme = Some(NvmeSmartLog {
+                critical_warning: 0x01,
+                critical_warning_flags: CriticalWarningFlags::from_byte(0x01),
+                composite_temperature_kelvin: 315,
+                temperature_celsius: Some(42),
+                available_spare: 3,
+                available_spare_threshold: 10,
+                percentage_used: 99,
+                endurance_group_critical_warning_summary: 0,
+                data_units_read: 100,
+                data_units_written: 200,
+                bytes_read: 51_200_000,
+                bytes_written: 102_400_000,
+                tbw_tb: 55.5,
+                host_read_commands: 10,
+                host_write_commands: 20,
+                controller_busy_time_minutes: 5,
+                power_cycles: 56,
+                power_on_hours: 1234,
+                unsafe_shutdowns: 7,
+                media_errors: 12,
+                num_err_log_entries: 12,
+                warning_composite_temp_time_minutes: 0,
+                critical_composite_temp_time_minutes: 0,
+                temperature_sensors_celsius: Vec::new(),
+            });
+        }
+        HealthStatus::Unsupported => {}
+    }
+    r
+}
+
+#[test]
+fn smart_health_badges_banner_and_dialog() {
+    use crate::smart::HealthStatus;
+    let mut a = app(Lang::EN);
+    a.reply(Reply::Disks(Ok(vec![
+        disk("/dev/sda", "Good SSD", "SATA", 256 << 30),
+        disk("/dev/sdb", "Warm HDD", "USB", 512 << 30),
+        disk("/dev/nvme0n1", "Dying NVMe", "NVMe", 1000 << 30),
+        disk("/dev/sdc", "No Smart", "USB", 64 << 30),
+    ])));
+    a.reply(Reply::Health(
+        PathBuf::from("/dev/sda"),
+        Box::new(smart_report("/dev/sda", HealthStatus::Healthy)),
+    ));
+    a.reply(Reply::Health(
+        PathBuf::from("/dev/sdb"),
+        Box::new(smart_report("/dev/sdb", HealthStatus::Warning)),
+    ));
+    a.reply(Reply::Health(
+        PathBuf::from("/dev/nvme0n1"),
+        Box::new(smart_report(
+            "/dev/nvme0n1",
+            HealthStatus::CriticalImagingRecommended,
+        )),
+    ));
+    a.reply(Reply::Health(
+        PathBuf::from("/dev/sdc"),
+        Box::new(smart_report("/dev/sdc", HealthStatus::Unsupported)),
+    ));
+
+    // Move cursor to the failing NVMe disk (PICK_ACTIONS + 2).
+    for _ in 0..4 {
+        press(&mut a, KeyCode::Down);
+    }
+    CUT.with_borrow_mut(Vec::clear);
+    let en = show(&mut a, 80, 24);
+    assert!(
+        en.contains("OK") && en.contains("WARN") && en.contains("CRIT"),
+        "{en}"
+    );
+    assert!(en.contains("Make an image before scanning (g)"), "{en}");
+    let en_cuts = CUT.with_borrow(Clone::clone);
+    assert!(
+        !en_cuts.iter().any(|s| s.contains("image before scanning")),
+        "banner truncated in EN: {en_cuts:?}"
+    );
+
+    // Switch to Korean and verify translated badges and banner.
+    a.lang = Lang::KO;
+    CUT.with_borrow_mut(Vec::clear);
+    let ko = show(&mut a, 80, 24);
+    assert!(
+        ko.contains("정상") && ko.contains("주의") && ko.contains("위험"),
+        "{ko}"
+    );
+    assert!(ko.contains("검사 전 이미지 만들기 권장 (g)"), "{ko}");
+    let ko_cuts = CUT.with_borrow(Clone::clone);
+    assert!(
+        !ko_cuts.iter().any(|s| s.contains("검사 전")),
+        "banner truncated in KO: {ko_cuts:?}"
+    );
+
+    // Open S.M.A.R.T. detail dialog with `h` on the failing NVMe disk.
+    a.lang = Lang::EN;
+    press(&mut a, KeyCode::Char('h'));
+    let dlg = show(&mut a, 80, 28);
+    assert!(dlg.contains("Disk health"), "{dlg}");
+    assert!(
+        dlg.contains("Failing. Make an image before scanning."),
+        "{dlg}"
+    );
+    assert!(dlg.contains("SN-1234"), "{dlg}");
+    assert!(dlg.contains("3% (threshold 10%)"), "{dlg}");
+    assert!(dlg.contains("Media errors: 12"), "{dlg}");
+    assert!(
+        dlg.contains("available spare dropped below threshold"),
+        "{dlg}"
+    );
+
+    // Button 0 ("Make an image") hands off straight to the imaging wizard.
+    press(&mut a, KeyCode::Enter);
+    let wiz = show(&mut a, 80, 24);
+    assert!(wiz.contains("Image or clone"), "{wiz}");
+    assert!(wiz.contains("/dev/nvme0n1"), "{wiz}");
+    press(&mut a, KeyCode::Esc);
+
+    // Healthy ATA disk shows ATA fields and opens in Korean too.
+    press(&mut a, KeyCode::Up);
+    press(&mut a, KeyCode::Up);
+    a.lang = Lang::KO;
+    press(&mut a, KeyCode::Char('h'));
+    let ko_dlg = show(&mut a, 80, 28);
+    assert!(ko_dlg.contains("디스크 건강"), "{ko_dlg}");
+    assert!(ko_dlg.contains("정상입니다."), "{ko_dlg}");
+    assert!(ko_dlg.contains("남은 수명: 98%"), "{ko_dlg}");
+    assert!(ko_dlg.contains("누적 쓰기 (TBW): 12.34 TB"), "{ko_dlg}");
+}
+
+#[test]
+fn integrity_check_and_repair_on_temp_fat32() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("broken_fat32.img");
+    let mut fat = fat_image::Fat::new(32);
+    // Write a valid FSInfo sector first, then corrupt its lead signature so repair can fix it.
+    fat.img[512..516].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    std::fs::write(&img_path, &fat.img).unwrap();
+    let orig = std::fs::read(&img_path).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = dir.path().to_path_buf();
+    a.engine.open(img_path.clone(), false);
+    wait(&mut a);
+    assert_eq!(a.side, Side::Right);
+
+    // Press `k` to run read-only integrity check.
+    press(&mut a, KeyCode::Char('k'));
+    wait(&mut a);
+    let report = show(&mut a, 80, 28);
+    assert!(report.contains("Integrity check"), "{report}");
+    assert!(report.contains("FAT_FSINFO_DAMAGED"), "{report}");
+    assert!(report.contains("repairable"), "{report}");
+    assert_eq!(
+        std::fs::read(&img_path).unwrap(),
+        orig,
+        "check must be read-only"
+    );
+
+    // Press `R` to stage the in-place repair and verify typed confirmation gate.
+    press(&mut a, KeyCode::Char('R'));
+    let confirm = show(&mut a, 80, 28);
+    assert!(confirm.contains("Repair in place"), "{confirm}");
+    assert!(confirm.contains("broken_fat32.img"), "{confirm}");
+    assert!(confirm.contains("Disk-only write"), "{confirm}");
+
+    // Wrong confirmation name writes nothing.
+    for ch in "wrong.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let err = show(&mut a, 80, 28);
+    assert!(err.contains("Typed filename does not match"), "{err}");
+    assert_eq!(std::fs::read(&img_path).unwrap(), orig);
+
+    // Exact filename runs repair and verifies post-check passes.
+    a.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "broken_fat32.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    let done = show(&mut a, 80, 28);
+    assert!(done.contains("Repair finished"), "{done}");
+    assert!(done.contains("A new check found no problems."), "{done}");
+    let after = std::fs::read(&img_path).unwrap();
+    assert_eq!(&after[512..516], &0x4161_5252u32.to_le_bytes());
+    press(&mut a, KeyCode::Enter);
+
+    // Re-running check on the repaired image finds no problems, and R refuses cleanly.
+    press(&mut a, KeyCode::Char('k'));
+    wait(&mut a);
+    let clean = show(&mut a, 80, 28);
+    assert!(
+        clean.contains("No integrity problems were found."),
+        "{clean}"
+    );
+    press(&mut a, KeyCode::Char('R'));
+    let refused = show(&mut a, 80, 28);
+    assert!(
+        refused.contains("No problem here can be repaired safely."),
+        "{refused}"
+    );
+}
+
+#[test]
+fn imaging_wizard_creates_zst_image_and_clone_requires_confirmation() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let src_path = dir.path().join("source.img");
+    let mut fat = fat_image::Fat::new(16);
+    let data = fat_image::pattern(4096, 7);
+    let _ = fat.file(
+        fat_image::Dir::Root,
+        Some("hello.bin"),
+        b"HELLO   BIN",
+        &data,
+        false,
+    );
+    std::fs::write(&src_path, &fat.img).unwrap();
+
+    // 1. Imaging wizard (`g`) producing raw+zst (.img.zst) image.
+    let mut a = app(Lang::EN);
+    a.home = dir.path().to_path_buf();
+    a.engine.open(src_path.clone(), false);
+    wait(&mut a);
+    assert_eq!(a.side, Side::Right);
+
+    press(&mut a, KeyCode::Char('g'));
+    let wiz = show(&mut a, 80, 24);
+    assert!(wiz.contains("Image or clone"), "{wiz}");
+    press(&mut a, KeyCode::Enter); // Next -> ImageSetup (Make an image file)
+
+    let setup = show(&mut a, 80, 30);
+    assert!(setup.contains("Raw + zstd (.img.zst)"), "{setup}");
+    // Focus starts on Output text input; step down past Raw to Zst and select it.
+    press(&mut a, KeyCode::Down); // Raw
+    press(&mut a, KeyCode::Down); // Zst
+    press(&mut a, KeyCode::Char(' '));
+    press(&mut a, KeyCode::Enter); // Start imaging
+    wait(&mut a);
+
+    let done = show(&mut a, 80, 28);
+    assert!(done.contains("Image created"), "{done}");
+    assert!(done.contains("SHA-256"), "{done}");
+    let zst_path = dir.path().join("source-image.img.zst");
+    assert!(zst_path.exists(), "expected {}", zst_path.display());
+    let zst_bytes = std::fs::read(&zst_path).unwrap();
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(zst_bytes.as_slice()).unwrap();
+    let mut unpacked = Vec::new();
+    decoder.read_to_end(&mut unpacked).unwrap();
+    assert_eq!(unpacked, fat.img);
+    press(&mut a, KeyCode::Enter);
+
+    // 2. Clone wizard (`g` -> Clone) dry-run plan + typed confirmation.
+    let dst_path = dir.path().join("target.img");
+    std::fs::write(&dst_path, vec![0u8; fat.img.len()]).unwrap();
+    let dst_before = std::fs::read(&dst_path).unwrap();
+
+    press(&mut a, KeyCode::Char('g'));
+    press(&mut a, KeyCode::Down); // Clone choice
+    press(&mut a, KeyCode::Char(' '));
+    press(&mut a, KeyCode::Enter); // Next -> CloneSetup
+    for ch in dst_path.to_str().unwrap().chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter); // Plan the clone (dry run)
+    wait(&mut a);
+
+    let confirm = show(&mut a, 80, 28);
+    assert!(confirm.contains("Confirm the clone"), "{confirm}");
+    assert!(
+        confirm.contains("Everything on this target is replaced"),
+        "{confirm}"
+    );
+    assert_eq!(
+        std::fs::read(&dst_path).unwrap(),
+        dst_before,
+        "dry run must not write"
+    );
+
+    // Wrong typed name must leave target untouched.
+    for ch in "wrong.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    assert!(show(&mut a, 80, 28).contains("Typed filename does not match"));
+    assert_eq!(std::fs::read(&dst_path).unwrap(), dst_before);
+
+    // Exact filename performs the clone and verifies SHA-256.
+    a.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for ch in "target.img".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    let cloned = show(&mut a, 80, 28);
+    assert!(cloned.contains("Clone finished"), "{cloned}");
+    assert!(cloned.contains("Verified SHA-256"), "{cloned}");
+    assert_eq!(std::fs::read(&dst_path).unwrap(), fat.img);
+}
+
+#[test]
+fn forensic_columns_multi_hashes_and_f4_flag_and_macb_filters() {
+    let mut high = candidate(0, "/docs/secret.txt", 4096, "VERIFIED", Some(4));
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut random_bytes = vec![0u8; 4096];
+    for b in &mut random_bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *b = (state & 0xff) as u8;
+    }
+    let mut hasher = crate::forensics::hashes::MultiHasher::new();
+    hasher.update(&random_bytes);
+    let digests = hasher.finalize();
+    let expected_sha1 = digests.sha1.clone();
+    let expected_md5 = digests.md5.clone();
+    high.content_sha256 = digests.sha256.clone();
+    high.event.mtime = Some(1_720_000_000); // 2024-07-03 UTC
+    crate::forensics::enrich_candidate(&mut high, digests);
+    assert!(
+        high.event
+            .evidence
+            .flags
+            .iter()
+            .any(|f| f == crate::forensics::FLAG_HIGH_ENTROPY_MISMATCH)
+    );
+
+    let mut plain = candidate(1, "/docs/readme.txt", 1200, "VERIFIED", Some(2));
+    let mut plain_hasher = crate::forensics::hashes::MultiHasher::new();
+    plain_hasher.update(b"hello world ".repeat(100).as_slice());
+    let plain_digests = plain_hasher.finalize();
+    plain.content_sha256 = plain_digests.sha256.clone();
+    plain.event.mtime = Some(1_700_000_000); // 2023-11-14 UTC
+    crate::forensics::enrich_candidate(&mut plain, plain_digests);
+
+    let mut a = app(Lang::EN);
+    a.reply(Reply::Scanned(Box::new(Ok(findings(
+        vec![high, plain],
+        Depth::Full,
+    )))));
+    press(&mut a, KeyCode::Enter); // dismiss FullDone; descend() already opens /docs
+    // SortKey::Name puts readme.txt before secret.txt; move down to secret.txt.
+    press(&mut a, KeyCode::Down);
+
+    // Toggle forensic columns on with `i`.
+    press(&mut a, KeyCode::Char('i'));
+    assert!(a.forensic);
+    let wide = show(&mut a, 130, 24);
+    assert!(
+        wide.contains("Ent.") && wide.contains("MIME") && wide.contains("Flags"),
+        "{wide}"
+    );
+    assert!(wide.contains("ENT!"), "{wide}");
+    assert!(wide.contains("text/plain"), "{wide}");
+    assert!(wide.contains(&format!("SHA-1 {expected_sha1}")), "{wide}");
+    assert!(wide.contains(&format!("MD5 {expected_md5}")), "{wide}");
+
+    // Narrow view hides MIME column and keeps entropy + flags.
+    let narrow = show(&mut a, 80, 24);
+    let narrow_header = narrow.lines().find(|l| l.contains("Ent.")).unwrap();
+    assert!(
+        narrow_header.contains("Flags") && !narrow_header.contains("MIME"),
+        "{narrow_header}"
+    );
+    assert!(narrow.contains("ENT!"), "{narrow}");
+
+    // F4 flag filter: tick ENT! (index 1 in Flags checks field).
+    press(&mut a, KeyCode::F(4));
+    for _ in 0..7 {
+        press(&mut a, KeyCode::Down);
+    }
+    press(&mut a, KeyCode::Right);
+    press(&mut a, KeyCode::Char(' '));
+    press(&mut a, KeyCode::Enter);
+    let filtered = show(&mut a, 130, 24);
+    assert!(filtered.contains("secret.txt"), "{filtered}");
+    assert!(!filtered.contains("readme.txt"), "{filtered}");
+
+    // Clear filter and filter by Modified date range (MACB input).
+    press(&mut a, KeyCode::F(4));
+    for _ in 0..12 {
+        press(&mut a, KeyCode::Down);
+    }
+    press(&mut a, KeyCode::Right); // "Show all"
+    press(&mut a, KeyCode::Enter);
+    let both = show(&mut a, 130, 24);
+    assert!(
+        both.contains("secret.txt") && both.contains("readme.txt"),
+        "{both}"
+    );
+
+    press(&mut a, KeyCode::F(4));
+    for _ in 0..9 {
+        press(&mut a, KeyCode::Down); // Modified input
+    }
+    for ch in "2024-01-01..2025-01-01".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    let by_date = show(&mut a, 130, 24);
+    assert!(by_date.contains("secret.txt"), "{by_date}");
+    assert!(!by_date.contains("readme.txt"), "{by_date}");
+
+    // Toggle forensic columns off restores standard columns.
+    press(&mut a, KeyCode::Char('i'));
+    assert!(!a.forensic);
+    let normal = show(&mut a, 130, 24);
+    assert!(!normal.contains("Ent."), "{normal}");
+}
