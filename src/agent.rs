@@ -131,6 +131,10 @@ impl Output {
                 "safety",
                 "The server is strictly read-only and rejects mutating HTTP methods with 405. Use Bearer auth when exposing beyond loopback.",
             ),
+            "overlay" => (
+                "safety",
+                "Preview repaired files through --overlay before committing with overlay apply --allow-write --i-understand-this-erases <EXACT_SOURCE>. Keep the .nfovlbak rollback backup until verified.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.

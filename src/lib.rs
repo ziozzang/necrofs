@@ -62,6 +62,7 @@ pub mod image;
 #[cfg(feature = "cli")]
 mod linux_app;
 mod match_path;
+pub(crate) mod overlay;
 pub mod part;
 pub(crate) mod part_format;
 pub mod part_resize;

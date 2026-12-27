@@ -20,11 +20,8 @@ mod tests_ntfs_hfs;
 pub(crate) use hfs::refuse_apfs;
 
 use crate::error::{Error, Result};
-use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    path::Path,
-};
+use crate::overlay::TargetFile;
+use std::path::Path;
 
 const REFUSAL_PREFIXES: &[&str] = &[
     "READONLY_CONTAINER",
@@ -133,17 +130,18 @@ pub(crate) fn apply_resize(
     res.map_err(map_refusal)
 }
 
-/// Bounds-checked positional I/O over a `[offset, offset + len)` slice of an image file.
+/// Bounds-checked positional I/O over a `[offset, offset + len)` slice of an image file
+/// (or an active CoW shadow overlay targeting that image).
 pub(crate) struct SliceIo {
-    file: File,
+    file: TargetFile,
     base: u64,
     len: u64,
 }
 
 impl SliceIo {
     pub(crate) fn open_ro(path: &Path, offset: u64, len: u64) -> Result<Self> {
-        let file = OpenOptions::new().read(true).open(path)?;
-        let file_len = file.metadata()?.len();
+        let file = TargetFile::open_ro(path)?;
+        let file_len = file.file_len()?;
         let end = offset
             .checked_add(len)
             .ok_or_else(|| Error::Invalid("partition slice offset + length overflows".into()))?;
@@ -160,8 +158,8 @@ impl SliceIo {
     }
 
     pub(crate) fn open_rw(path: &Path, offset: u64, len: u64) -> Result<Self> {
-        let file = OpenOptions::new().read(true).write(true).open(path)?;
-        let file_len = file.metadata()?.len();
+        let file = TargetFile::open_rw(path)?;
+        let file_len = file.file_len()?;
         let end = offset
             .checked_add(len)
             .ok_or_else(|| Error::Invalid("partition slice offset + length overflows".into()))?;
@@ -178,7 +176,7 @@ impl SliceIo {
     }
 
     pub(super) fn file_len(path: &Path) -> Result<u64> {
-        Ok(std::fs::metadata(path)?.len())
+        TargetFile::open_ro(path)?.file_len()
     }
 
     pub(crate) fn read_at(&mut self, rel: u64, out: &mut [u8]) -> Result<()> {
@@ -196,8 +194,7 @@ impl SliceIo {
             .base
             .checked_add(rel)
             .ok_or_else(|| Error::Invalid("absolute read offset overflows".into()))?;
-        self.file.seek(SeekFrom::Start(abs))?;
-        self.file.read_exact(out)?;
+        self.file.read_exact_at(out, abs)?;
         Ok(())
     }
 
@@ -222,14 +219,12 @@ impl SliceIo {
             .base
             .checked_add(rel)
             .ok_or_else(|| Error::Invalid("absolute write offset overflows".into()))?;
-        self.file.seek(SeekFrom::Start(abs))?;
-        self.file.write_all(data)?;
+        self.file.write_all_at(data, abs)?;
         Ok(())
     }
 
     pub(crate) fn sync(&mut self) -> Result<()> {
-        self.file.sync_all()?;
-        Ok(())
+        self.file.sync_all()
     }
 }
 

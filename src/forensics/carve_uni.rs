@@ -719,6 +719,7 @@ pub fn carve_image(path: impl AsRef<Path>, opts: &CarveOptions) -> Result<CarveR
         partition: opts.partition,
         offset: opts.offset,
         length: opts.length,
+        overlay: None,
         unlock: Default::default(),
         http_headers: Vec::new(),
         http_token_file: None,
