@@ -1381,8 +1381,14 @@ impl Volume {
                     reused_by: plan.reused_by.clone(),
                 },
             };
-            out.push(self.stream_plan(media, plan, event, &mut std::io::sink())?);
+            let c = self.stream_plan(media, plan, event, &mut std::io::sink())?;
+            progress.emit_candidate(&c);
+            out.push(c);
+            if progress.should_stop() {
+                break;
+            }
         }
+        progress.flush_candidates();
         phase.set(plans.len() as u64)?;
         Ok(out)
     }

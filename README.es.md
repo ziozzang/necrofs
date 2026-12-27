@@ -248,6 +248,13 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.2.0 Mapa visual de sectores, editor de metadatos, flujos TUI e interop ampliada
+
+- **Mapa visual 2D de sectores e inspector Hex+ASCII (`necrofs map`, TUI `M`)**: vista de solo lectura estilo Norton Disk Doctor (`Bad > Metadata > Journal > Deleted > Used > Free`), zoom, superposición de mapfile de rescate y volcado Hex+ASCII anotado (permitido en `--agent`).
+- **Editor de metadatos sin montaje (`necrofs meta show|set`, TUI `E`)**: edita etiquetas, UUIDs/series, IDs GPT/MBR y banderas dirty en Ext2/3/4, FAT16/32, exFAT, NTFS, HFS+/HFSX, XFS v4/v5 y GPT/MBR preservando sumas de verificación y respaldos. Simulación por defecto, `--shadow-overlay`/`--out-image`, escritura directa protegida por flags humanas y copia `NFOVL001` (`kernel_notified: false`).
+- **Flujos TUI (8 idiomas)**: asistente de rescate multipasada (`g`), exportación `F5` directa a nueva imagen GPT `.img` (FAT32/exFAT/Ext4/NTFS), búsqueda rápida `O` (CLI `scan --stop-after <COUNT>`), diagnóstico de arranque `B` de solo lectura y menús desplazables para terminales compactas.
+- **Interoperabilidad OS ampliada**: ISO 9660 (`xorriso` Joliet/Rock Ridge, corrección de archivos vacíos con LBA compartido), SquashFS v4, UDF, macOS APFS (`hdiutil` UDRW/UDZO, correcciones `0xD8`/`OMAP_VAL_DELETED`/`xp_desc_blocks`) y OpenZFS (omitido de forma segura si falta).
+
 ### v1.1.0 Recuperación profunda, rescate, reparación de arranque y overlay shadow
 
 - **Overlay Copy-on-Write shadow (`NFOVL001`)**: `--shadow-overlay <PATH>` en `check --repair`, `part`, `fs put|mkdir|rm` y `boot repair` mantiene `--source` en `O_RDONLY`; `--overlay <PATH>` previsualiza en todos los comandos de lectura (incluido `boot check`). `necrofs overlay inspect|apply|rollback` opera en simulación por defecto con copia reversible `.nfovlbak` y validación de huella (`OVERLAY_SOURCE_MISMATCH`).
@@ -263,7 +270,7 @@ Desactive las características predeterminadas (`cli`, `tui`, `update`) para inc
 
 ```toml
 [dependencies]
-necrofs = { version = "1.1.0", default-features = false }
+necrofs = { version = "1.2.0", default-features = false }
 ```
 
 ```rust
@@ -387,7 +394,7 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Estrategia de pruebas, fixtures y suites de verificación |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Detalles internos de Linux, macOS y Windows y matriz de dispositivos |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Evidencia de verificación paso a paso y registros de prueba |
-| [CHANGELOG.md](CHANGELOG.md) | Historial de versiones (`0.2.0`–`1.1.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Historial de versiones (`0.2.0`–`1.2.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Manual integrado (`necrofs agent-guide`): flujo, seguridad, códigos de salida, filtros, motores, salidas, límites y resolución de problemas |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Revisión histórica de diseño v0.2 (conservada como referencia) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Guía para colaboradores del repositorio |

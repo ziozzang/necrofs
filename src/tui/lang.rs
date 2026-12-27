@@ -274,6 +274,11 @@ impl Lang {
             "udf_candidates" => self.t("Read UDF files"),
             "squashfs_candidates" => self.t("Read SquashFS files"),
             "image_bytes" => self.t("Copy the source"),
+            "rescue_priority" => self.t("Rescue priority ranges"),
+            "rescue_copy" => self.t("Rescue fast copy"),
+            "rescue_trim" => self.t("Rescue trim bad edges"),
+            "rescue_scrape" => self.t("Rescue reverse scrape"),
+            "rescue_retry" => self.t("Rescue retry bad sectors"),
             "dump_files" => self.t("Write recovered files"),
             "verify_files" => self.t("Read back and verify"),
             other => other,
@@ -444,7 +449,9 @@ mod tests {
             include_str!("view.rs"),
             include_str!("help.rs"),
             include_str!("model.rs"),
+            include_str!("meta_ui.rs"),
             include_str!("part_ui.rs"),
+            include_str!("map_ui.rs"),
             include_str!("tools.rs"),
         ]
         .map(|file| {

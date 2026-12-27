@@ -250,7 +250,7 @@ fn check_region(partition: Option<u32>, offset: Option<u64>, length: Option<u64>
     Ok(())
 }
 
-/// Library version as a static NUL-terminated string (for example `"1.1.0"`).
+/// Library version as a static NUL-terminated string (for example `"1.2.0"`).
 ///
 /// The pointer is owned by the library and valid for the life of the process. Never free it.
 #[unsafe(no_mangle)]
@@ -326,6 +326,7 @@ pub unsafe extern "C" fn necrofs_scan(
             only: args.only,
             quick,
             max_entries: args.max_entries,
+            stop_after: None,
             catalog: args.catalog,
             filters: args.filters,
         };

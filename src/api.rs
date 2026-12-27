@@ -708,6 +708,8 @@ pub mod scan {
         pub only: Vec<String>,
         pub quick: bool,
         pub max_entries: Option<usize>,
+        /// Stop scanning cleanly once this many matching entries are found.
+        pub stop_after: Option<usize>,
         /// Keep the persistent SQLite catalog of a full scan at this path (on storage other
         /// than the source). A later full scan of the same unchanged source reuses it.
         /// Rejected together with `quick` or `only`, which never write a catalog.
@@ -730,6 +732,7 @@ pub mod scan {
                 only: Vec::new(),
                 quick: false,
                 max_entries: None,
+                stop_after: None,
                 catalog: None,
                 filters: Vec::new(),
             }
@@ -833,6 +836,16 @@ pub mod scan {
             .map(entry_from_candidate)
             .filter(|e| (e.live && opts.include_live) || (!e.live && opts.include_deleted))
             .collect();
+        let mut partial = collected.partial;
+        if let Some(limit) = opts.stop_after {
+            if limit == 0 {
+                return Err(Error::Usage("stop_after must be at least 1".into()));
+            }
+            if entries.len() >= limit {
+                entries.truncate(limit);
+                partial = true;
+            }
+        }
         if let Some(limit) = opts.max_entries {
             entries.truncate(limit);
         }
@@ -841,7 +854,7 @@ pub mod scan {
             source_size: collected.source_size,
             entries,
             warnings: collected.warnings,
-            partial: collected.partial,
+            partial,
         })
     }
 
@@ -2062,5 +2075,48 @@ pub mod overlay {
         opts: &OverlayApplyOptions,
     ) -> Result<OverlayApplyReport> {
         crate::overlay::rollback_overlay(source_path.as_ref(), backup_path.as_ref(), opts)
+    }
+}
+
+/// Norton Disk Doctor (NDD)-style 2D visual sector map and read-only Hex+ASCII sector inspector.
+pub mod sectormap {
+    pub use crate::sectormap::{
+        CellKind, HexDump, HexRow, KindSummary, SectorCell, SectorMapOptions, SectorMapReport,
+        SectorMapSummary, build_sector_map, read_sector_hex,
+    };
+}
+
+/// Mount-free volume and partition metadata inspection and safe disk-only editing.
+pub mod meta {
+    use crate::error::Result;
+    pub use crate::meta::{
+        MetaByteRange, MetaChange, MetaEditOptions, MetaEditOutcome, MetaRegion, MetaReport,
+        PartitionMeta,
+    };
+    use std::path::Path;
+
+    /// Inspect filesystem label, UUID/serial, dirty flag, and GPT/MBR identifiers read-only.
+    pub fn inspect_metadata(
+        source_path: impl AsRef<Path>,
+        partition: Option<u32>,
+        offset: Option<u64>,
+        length: Option<u64>,
+        overlay_path: Option<&Path>,
+    ) -> Result<MetaReport> {
+        crate::meta::inspect_metadata(
+            source_path.as_ref(),
+            partition,
+            offset,
+            length,
+            overlay_path,
+        )
+    }
+
+    /// Preview (default dry-run) or safely apply metadata edits on `source_path`.
+    pub fn edit_metadata(
+        source_path: impl AsRef<Path>,
+        opts: &MetaEditOptions,
+    ) -> Result<MetaEditOutcome> {
+        crate::meta::edit_metadata(source_path.as_ref(), opts)
     }
 }

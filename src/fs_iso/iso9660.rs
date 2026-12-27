@@ -506,73 +506,117 @@ impl IsoVolume {
         let has_joliet = joliet_root.is_some();
         let has_rock_ridge = pvd_files.iter().any(|f| f.has_rr);
 
-        let mut by_key: BTreeMap<(u32, u64), IsoFile> = BTreeMap::new();
-        let mut rr_named_keys: BTreeSet<(u32, u64)> = BTreeSet::new();
+        let mut files: Vec<IsoFile> = Vec::with_capacity(pvd_files.len());
+        let mut rr_named: Vec<bool> = Vec::with_capacity(pvd_files.len());
+        let mut extent_groups: BTreeMap<(u32, u64), Vec<usize>> = BTreeMap::new();
         for f in pvd_files {
             let first_lba = f.extents.first().map_or(0, |e| e.lba);
             let key = (first_lba, f.size);
-            if f.rr_has_nm {
-                rr_named_keys.insert(key);
-            }
-            by_key.insert(
-                key,
-                IsoFile {
-                    path: f.rel_path,
-                    name: f.name,
-                    extents: f.extents,
-                    size: f.size,
-                    mode: f.mode,
-                    uid: f.uid,
-                    gid: f.gid,
-                    atime: f.atime,
-                    mtime: f.mtime,
-                    ctime: f.ctime,
-                    crtime: f.crtime,
-                    has_joliet: false,
-                    has_rock_ridge: f.has_rr,
-                    multi_extent: f.multi_extent,
-                },
-            );
+            let idx = files.len();
+            rr_named.push(f.rr_has_nm);
+            extent_groups.entry(key).or_default().push(idx);
+            files.push(IsoFile {
+                path: f.rel_path,
+                name: f.name,
+                extents: f.extents,
+                size: f.size,
+                mode: f.mode,
+                uid: f.uid,
+                gid: f.gid,
+                atime: f.atime,
+                mtime: f.mtime,
+                ctime: f.ctime,
+                crtime: f.crtime,
+                has_joliet: false,
+                has_rock_ridge: f.has_rr,
+                multi_extent: f.multi_extent,
+            });
         }
         if let Some(jroot) = joliet_root {
             let jfiles = walk_tree(media, bs, jroot, true, &mut check_issues);
+            let mut j_groups: BTreeMap<(u32, u64), Vec<WalkedRaw>> = BTreeMap::new();
             for jf in jfiles {
                 let key = (jf.extents.first().map_or(0, |e| e.lba), jf.size);
-                if let Some(existing) = by_key.get_mut(&key) {
+                j_groups.entry(key).or_default().push(jf);
+            }
+            let mut drop_indices = BTreeSet::new();
+            let mut extra_files = Vec::new();
+            let push_joliet = |dst: &mut Vec<IsoFile>, jf: WalkedRaw| {
+                dst.push(IsoFile {
+                    path: jf.rel_path,
+                    name: jf.name,
+                    extents: jf.extents,
+                    size: jf.size,
+                    mode: jf.mode,
+                    uid: jf.uid,
+                    gid: jf.gid,
+                    atime: jf.atime,
+                    mtime: jf.mtime,
+                    ctime: jf.ctime,
+                    crtime: jf.crtime,
+                    has_joliet: true,
+                    has_rock_ridge: false,
+                    multi_extent: jf.multi_extent,
+                });
+            };
+            for (key, jlist) in j_groups {
+                let Some(pidxs) = extent_groups.get(&key) else {
+                    for jf in jlist {
+                        push_joliet(&mut extra_files, jf);
+                    }
+                    continue;
+                };
+                if pidxs.len() == 1 && jlist.len() == 1 {
+                    let idx = pidxs[0];
+                    let existing = &mut files[idx];
+                    let jf = &jlist[0];
                     let j_non_ascii = !jf.name.is_ascii();
                     let ex_non_ascii = !existing.name.is_ascii();
-                    let prefer_joliet =
-                        !rr_named_keys.contains(&key) || (j_non_ascii && !ex_non_ascii);
+                    let prefer_joliet = !rr_named[idx] || (j_non_ascii && !ex_non_ascii);
                     if prefer_joliet {
-                        existing.path = jf.rel_path;
-                        existing.name = jf.name;
+                        existing.path = jf.rel_path.clone();
+                        existing.name = jf.name.clone();
                         existing.has_joliet = true;
                     }
+                } else if !has_rock_ridge {
+                    // Without Rock Ridge, replace the PVD 8.3 group with the Joliet UTF-16BE names
+                    // (preserves multiple empty files sharing a dummy LBA).
+                    drop_indices.extend(pidxs.iter().copied());
+                    for jf in jlist {
+                        push_joliet(&mut extra_files, jf);
+                    }
                 } else {
-                    by_key.insert(
-                        key,
-                        IsoFile {
-                            path: jf.rel_path,
-                            name: jf.name,
-                            extents: jf.extents,
-                            size: jf.size,
-                            mode: jf.mode,
-                            uid: jf.uid,
-                            gid: jf.gid,
-                            atime: jf.atime,
-                            mtime: jf.mtime,
-                            ctime: jf.ctime,
-                            crtime: jf.crtime,
-                            has_joliet: true,
-                            has_rock_ridge: false,
-                            multi_extent: jf.multi_extent,
-                        },
-                    );
+                    let all_rr = pidxs.iter().all(|&i| rr_named[i]);
+                    if all_rr && pidxs.len() == jlist.len() {
+                        continue;
+                    }
+                    for jf in jlist {
+                        if pidxs.iter().any(|&i| files[i].path == jf.rel_path) {
+                            continue;
+                        }
+                        if let Some(&ci_idx) = pidxs.iter().find(|&&i| {
+                            !rr_named[i] && files[i].path.eq_ignore_ascii_case(&jf.rel_path)
+                        }) {
+                            files[ci_idx].path = jf.rel_path;
+                            files[ci_idx].name = jf.name;
+                            files[ci_idx].has_joliet = true;
+                        } else {
+                            push_joliet(&mut extra_files, jf);
+                        }
+                    }
                 }
             }
+            if !drop_indices.is_empty() {
+                files = files
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| !drop_indices.contains(i))
+                    .map(|(_, f)| f)
+                    .collect();
+            }
+            files.extend(extra_files);
         }
 
-        let mut files: Vec<IsoFile> = by_key.into_values().collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         for (code, _, detail) in &check_issues {
             warnings.push(format!("{code} {detail}"));

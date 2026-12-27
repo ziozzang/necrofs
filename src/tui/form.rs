@@ -133,6 +133,12 @@ pub(super) enum Field {
         note: String,
         on: bool,
     },
+    /// One inline selector cycling through fixed options (Left/Right/Space/click).
+    Select {
+        label: String,
+        items: Vec<&'static str>,
+        at: usize,
+    },
     Checks {
         label: String,
         items: Vec<(String, bool)>,
@@ -177,9 +183,10 @@ pub(super) enum FormId {
     CheckReport,
     /// Typed confirmation of an in-place repair.
     Repair,
-    /// Choose between a new image file and a clone.
+    /// Choose between a new image file, a clone, or multi-pass rescue.
     Wizard,
     ImageSetup,
+    RescueSetup,
     CloneSetup,
     /// Typed confirmation of a clone that erases its target.
     CloneConfirm,
@@ -187,6 +194,10 @@ pub(super) enum FormId {
     Unlock,
     /// Prompt for the "before" image path when diffing against the selected target.
     Diff,
+    /// Edit volume label, UUID/serial, GPT partition name, and dirty flag.
+    MetaEdit,
+    /// Typed filename confirmation before writing metadata changes to disk.
+    MetaConfirm,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -273,6 +284,17 @@ impl Form {
             .unwrap_or_default()
     }
 
+    pub(super) fn select(&self, nth: usize) -> usize {
+        self.fields
+            .iter()
+            .filter_map(|f| match f {
+                Field::Select { at, .. } => Some(*at),
+                _ => None,
+            })
+            .nth(nth)
+            .unwrap_or(0)
+    }
+
     pub(super) fn choice(&self) -> usize {
         self.fields
             .iter()
@@ -351,6 +373,17 @@ impl Form {
                     };
                 }
             }
+            Some(Field::Select { items, at, .. }) if !items.is_empty() => match key.code {
+                KeyCode::Left => {
+                    *at = (*at + items.len() - 1) % items.len();
+                    return Outcome::Changed;
+                }
+                KeyCode::Right | KeyCode::Char(' ') => {
+                    *at = (*at + 1) % items.len();
+                    return Outcome::Changed;
+                }
+                _ => {}
+            },
             Some(Field::Checks { items, at, .. }) => match key.code {
                 KeyCode::Left => *at = at.saturating_sub(1),
                 KeyCode::Right => *at = (*at + 1).min(items.len().saturating_sub(1)),
@@ -389,6 +422,10 @@ impl Form {
         self.focus = field;
         match self.fields.get_mut(field) {
             Some(Field::Choice { .. }) => self.choose(field),
+            Some(Field::Select { items, at, .. }) if !items.is_empty() => {
+                *at = (*at + 1) % items.len();
+                return Outcome::Changed;
+            }
             Some(Field::Checks { items, at, .. }) => {
                 *at = item;
                 if let Some(i) = items.get_mut(item) {
@@ -521,6 +558,24 @@ impl Form {
                 }
                 spots.push((Rect::new(x, y, used, 1), (i, 0)));
             }
+            Field::Select { label, items, at } => {
+                let column = self.label_width(room);
+                s.field(x, y, column, label, body);
+                let value = items.get(*at).copied().unwrap_or("-");
+                let cell = format!("< {value} >");
+                let left = room.saturating_sub(column);
+                let used = s.put(
+                    x + column,
+                    y,
+                    left,
+                    &cell,
+                    if focused { theme.button() } else { body },
+                );
+                if focused {
+                    s.cursor = Some((x + column, y));
+                }
+                spots.push((Rect::new(x, y, column + used, 1), (i, 0)));
+            }
             Field::Checks { label, items, at } => {
                 let column = self.label_width(room);
                 s.field(x, y, column, label, body);
@@ -576,6 +631,7 @@ impl Form {
             .map(|f| match f {
                 Field::Text { label, .. }
                 | Field::Secret { label, .. }
+                | Field::Select { label, .. }
                 | Field::Checks { label, .. } => text::width(label) + 1,
                 _ => 0,
             })

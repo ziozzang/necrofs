@@ -123,6 +123,6 @@ jobs:
         run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal && rustup default ${{ env.RUST_VERSION }}
       - name: Install userspace filesystem and container tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y e2fsprogs dosfstools exfatprogs ntfs-3g xfsprogs btrfs-progs f2fs-tools qemu-utils
+        run: sudo apt-get update && sudo apt-get install -y e2fsprogs dosfstools exfatprogs ntfs-3g xfsprogs btrfs-progs f2fs-tools qemu-utils squashfs-tools xorriso udftools
       - name: Run real OS tool interoperability suite
         run: cargo test --locked --test os_interop -- --nocapture

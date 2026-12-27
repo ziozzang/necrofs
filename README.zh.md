@@ -247,6 +247,13 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.2.0 可视化扇区图、元数据编辑器、TUI 救援工作流与扩展工具互操作
+
+- **可视化 2D 扇区图与 Hex+ASCII 检查器（`necrofs map`、TUI `M`）**：Norton Disk Doctor 风格只读分布图（`Bad > Metadata > Journal > Deleted > Used > Free`），支持缩放、救援 mapfile 叠加与带头部注释的 16 字节 Hex+ASCII 转储（允许 `--agent`）。
+- **免挂载卷与分区元数据编辑器（`necrofs meta show|set`、TUI `E`）**：支持 Ext2/3/4、FAT16/32、exFAT、NTFS、HFS+/HFSX、XFS v4/v5 及 GPT/MBR 的卷标、UUID/序列号、GPT/MBR 标识与脏标志编辑并维护校验和与备份。默认空运行，支持 `--shadow-overlay`/`--out-image`，就地写入需人工确认标志与 `NFOVL001` 回滚备份（`kernel_notified: false`）。
+- **TUI 救援与快速检索（8 种语言）**：`g`（导出为磁盘镜像 / 克隆）新增多遍坏扇区救援向导；`F5` 可直接导出到新格式化的 GPT `.img`（FAT32/exFAT/Ext4/NTFS）；`O` 快速定向查找文件（CLI `scan --stop-after <COUNT>`）；`B` 只读启动诊断；菜单支持小终端滚动裁剪。
+- **真实 OS 工具互操作扩展**：覆盖 ISO 9660（`xorriso` Joliet/Rock Ridge，修复共享 LBA 空文件）、SquashFS v4、UDF、macOS APFS（`hdiutil` UDRW/UDZO，修复 `0xD8`/`OMAP_VAL_DELETED`/`xp_desc_blocks`）及 OpenZFS（条件跳过）。
+
 ### v1.1.0 深度恢复、坏扇区救援、启动修复与影子覆盖层
 
 - **写时复制影子修复覆盖层（`NFOVL001`）**：在 `check --repair`、`part` 写入子命令、`fs put|mkdir|rm` 及 `boot repair` 上通过 `--shadow-overlay <PATH>` 将修改写入独立覆盖层，保持 `--source` 始终 `O_RDONLY`；所有读取命令（含 `boot check`）支持 `--overlay <PATH>` 透明预览。`necrofs overlay inspect|apply|rollback` 默认演练并保存可逆 `.nfovlbak` 回滚备份，校验源盘指纹（`OVERLAY_SOURCE_MISMATCH`）。
@@ -262,7 +269,7 @@ necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind s
 
 ```toml
 [dependencies]
-necrofs = { version = "1.1.0", default-features = false }
+necrofs = { version = "1.2.0", default-features = false }
 ```
 
 ```rust
@@ -386,7 +393,7 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | 测试策略、样本与验证套件 |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux、macOS 与 Windows 内部实现与设备检查矩阵 |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | 各阶段验证证据与测试日志 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本发布历史（`0.2.0`–`1.1.0`） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本发布历史（`0.2.0`–`1.2.0`） |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | 内置手册（`necrofs agent-guide`）：工作流、安全、退出码、筛选器、引擎、输出、限制、排障 |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | v0.2 历史设计评审（保留作来源记录） |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | 仓库贡献指南 |

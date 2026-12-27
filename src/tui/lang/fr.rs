@@ -179,10 +179,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Pattern", "Motif"),
     (
-        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
-        "Aucun fichier actif ou supprimé correspondant. Les données sans nom de l'espace libre exigent une analyse complète.",
-    ),
-    (
         "Intact live and verified files go under files/. Everything else goes under files_partial/.",
         "Les fichiers actifs intacts et vérifiés vont dans files/. Tout le reste va dans files_partial/.",
     ),
@@ -1305,7 +1301,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Image", "Image"),
     ("Image created", "Image créée"),
-    ("Image or clone", "Image ou clone"),
     ("Imaging failed", "Échec de l'image"),
     (
         "Imaging was stopped. A partial file may remain where the image was going.",
@@ -1597,6 +1592,159 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier (origine web)",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    ("Disk sector map", "Carte des secteurs"),
+    ("Cannot open sector map", "Carte des secteurs impossible"),
+    ("Meta", "Méta"),
+    ("Jrnl", "Jrn"),
+    ("Used", "Util"),
+    ("Bad", "Err"),
+    ("Metadata", "Métadonnées"),
+    ("Journal", "Journal"),
+    ("Move", "Dépl"),
+    ("Zoom", "Zoom"),
+    ("Reset", "Init"),
+    ("Hex", "Hex"),
+    ("Back", "Retour"),
+    ("Scroll", "Défil"),
+    ("Sector Hex Viewer", "Visionneuse Hex secteur"),
+    (
+        "Unreadable sector (I/O error)",
+        "Secteur illisible (erreur E/S)",
+    ),
+    ("Raw sector data", "Données brutes du secteur"),
+    ("Edit volume metadata", "Modifier métadonnées du volume"),
+    ("Cannot read metadata", "Impossible de lire les métadonnées"),
+    ("Volume metadata", "Métadonnées du volume"),
+    (
+        "Metadata changes are written to disk only. The OS kernel is not notified.",
+        "Les changements sont écrits sur le disque uniquement. Le noyau n'est pas averti.",
+    ),
+    ("Label", "Étiquette"),
+    ("UUID / Serial", "UUID / Série"),
+    ("GPT Partition Name", "Nom de partition GPT"),
+    ("Dirty flag", "Indicateur sale"),
+    ("Clear dirty flag", "Effacer l'indicateur sale"),
+    ("Preview (dry-run)", "Aperçu (simulation)"),
+    ("Confirm metadata edit", "Confirmer la modification"),
+    (
+        "Type the exact filename to write metadata to disk only:",
+        "Saisissez le nom exact du fichier pour écrire sur disque uniquement :",
+    ),
+    ("Filename", "Nom de fichier"),
+    (
+        "Metadata preview (0 bytes written)",
+        "Aperçu métadonnées (0 octet écrit)",
+    ),
+    (
+        "Metadata updated on disk only",
+        "Métadonnées écrites sur disque uniquement",
+    ),
+    (
+        "Filename did not match; metadata was not modified.",
+        "Nom différent ; métadonnées non modifiées.",
+    ),
+    ("No metadata fields changed.", "Aucun champ modifié."),
+    ("Metadata edit failed", "Échec de la modification"),
+    (
+        "Export to disk image / Clone",
+        "Exporter image disque / Cloner",
+    ),
+    (
+        "Rescue failing disk to image (multi-pass)",
+        "Secourir disque défaillant (multipasse)",
+    ),
+    (
+        "Multi-pass bad-sector copy with an atomic mapfile and resume support.",
+        "Copie multipasse des secteurs défectueux avec carte atomique et reprise.",
+    ),
+    (
+        "Choose output image and mapfile paths off the source disk. Resume continues from an existing mapfile.",
+        "Placez l'image et la carte hors du disque source. La reprise continue depuis la carte existante.",
+    ),
+    ("Mapfile", "Fichier carte"),
+    ("Priority files", "Fichiers prio."),
+    ("resume from mapfile", "reprendre via la carte"),
+    ("Start rescue", "Lancer secours"),
+    (
+        "Type the mapfile path.",
+        "Saisissez le chemin du fichier carte.",
+    ),
+    (
+        "Output and mapfile paths must differ.",
+        "Les chemins image et carte doivent différer.",
+    ),
+    (
+        "Mapfile already exists. Enable resume or pick a new name.",
+        "La carte existe déjà. Activez la reprise ou changez de nom.",
+    ),
+    (
+        "To resume, both output image and mapfile must already exist.",
+        "Pour reprendre, l'image et la carte doivent exister.",
+    ),
+    ("Rescue finished", "Secours terminé"),
+    (
+        "Rescue stopped. Mapfile saved; enable resume to continue.",
+        "Secours arrêté. Carte enregistrée ; activez la reprise pour continuer.",
+    ),
+    ("Rescue failed", "Échec du secours"),
+    ("Rescued", "Secourus"),
+    ("Bad sectors", "Secteurs défect."),
+    ("Passes", "Passes"),
+    ("Phase", "Phase"),
+    ("Rescuing disk", "Secours du disque"),
+    ("Rescue priority ranges", "Zones prioritaires"),
+    ("Rescue fast copy", "Copie rapide"),
+    ("Rescue trim bad edges", "Découpe bords défect."),
+    ("Rescue reverse scrape", "Grattage inverse"),
+    ("Rescue retry bad sectors", "Nouvel essai secteurs"),
+    ("Boot diagnostics", "Diag. démarrage"),
+    ("Checking boot configuration", "Vérification du démarrage"),
+    ("Boot check failed", "Échec diag. démarrage"),
+    (
+        "No boot problems were found.",
+        "Aucun problème de démarrage détecté.",
+    ),
+    ("Boot problems found", "Problèmes de démarrage"),
+    ("Table", "Table"),
+    ("UEFI ESP", "UEFI ESP"),
+    ("not found", "introuvable"),
+    ("UEFI bootloaders", "Chargeurs UEFI"),
+    ("Partitions", "Partitions"),
+    ("Issues", "Problèmes"),
+    ("Remediation", "Réparation"),
+    ("Quick find file", "Recherche rapide"),
+    (
+        "Choose a range on the right first, then press O.",
+        "Choisissez d'abord une plage à droite, puis O.",
+    ),
+    (
+        "No matching live or deleted file was found. Press F2 or choose Start full scan for a full streaming scan.",
+        "Aucun fichier actif ou supprimé trouvé. Appuyez sur F2 ou lancez une analyse complète.",
+    ),
+    ("Archive (.tar.zst)", "Archive (.tar.zst)"),
+    (
+        "Single compressed archive with manifest, log, and SHA256SUMS.",
+        "Archive compressée unique avec manifest, journal et SHA256SUMS.",
+    ),
+    ("Disk image (.img)", "Image disque (.img)"),
+    (
+        "Fresh GPT disk image formatted in pure Rust with files copied mount-free.",
+        "Nouvelle image GPT formatée en Rust pur, fichiers copiés sans montage.",
+    ),
+    ("Image FS", "FS image"),
+    (
+        "Recovery finished: archive created",
+        "Récupération finie : archive créée",
+    ),
+    (
+        "Recovery finished: disk image created",
+        "Récupération finie : image créée",
+    ),
+    ("Archive", "Archive"),
+    (
+        "Names changed for compatibility:",
+        "Noms adaptés pour compatibilité :",
+    ),
 ];
 
 const HELP: &str = "\
@@ -1615,9 +1763,10 @@ Touches
   F7 / chercher nom  F8 u tout démarq.  F9 m menu
   F10 q quitter      c choisir cible    l arbre/liste
   o trier            w avertissements   L langue
-  i col. forensiques g image ou clone   k contrôle / R réparer
+  i col. forensiques g image / secours  k contrôle / R réparer
   U déverr. chiffré  D comparer images  A artefacts OS
-  h santé du disque (sur un disque de la liste)
+  O rech. rapide     B diag. démarrage h santé disque
+  M carte secteurs   E éd. métadonnées
   Tab autre panneau  Enter ouvrir       Backspace dossier parent
   Espace, Insert marquer   + - motif    * inverser
   n N suiv., préc.   r relire dossiers et disques

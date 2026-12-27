@@ -2,7 +2,7 @@
 //! every write waits for the exact file name to be typed, as the partition editor does.
 use super::{
     app::{App, Dialog, PICK_ACTIONS, Place, Side, Slot, target_line},
-    engine::{CloneOrder, ImageOrder, Shape, Target, Trouble, Verified},
+    engine::{CloneOrder, ImageOrder, RescueOrder, Shape, Target, Trouble, Verified},
     form::{Field, Form, FormId, Input},
     lang::Lang,
     link::{self, DiskRow},
@@ -656,6 +656,13 @@ impl App {
                     .into(),
                 on: false,
             },
+            Field::Choice {
+                label: l.t("Rescue failing disk to image (multi-pass)").into(),
+                note: l
+                    .t("Multi-pass bad-sector copy with an atomic mapfile and resume support.")
+                    .into(),
+                on: false,
+            },
             Field::Gap,
             Field::Buttons {
                 labels: vec![l.t("Next").into(), l.t("Cancel").into()],
@@ -665,7 +672,7 @@ impl App {
         self.wizard = Some(wizard);
         self.dialogs.push(Dialog::Form(Form::new(
             FormId::Wizard,
-            l.t("Image or clone"),
+            l.t("Export to disk image / Clone"),
             fields,
         )));
     }
@@ -850,6 +857,157 @@ impl App {
         ));
         self.wizard = None;
         self.notice(l.t("Image created"), false, fields);
+    }
+
+    pub(super) fn rescue_form(&mut self) {
+        let l = self.lang;
+        let Some(w) = &self.wizard else {
+            return;
+        };
+        let mut out_name = w.stem.clone().into_os_string();
+        out_name.push("-rescue.img");
+        let mut map_name = w.stem.clone().into_os_string();
+        map_name.push("-rescue.map");
+        let fields = vec![
+            Field::Note(
+                l.t("Choose output image and mapfile paths off the source disk. Resume continues from an existing mapfile.")
+                    .into(),
+            ),
+            Field::Strong(w.label.clone()),
+            Field::Gap,
+            Field::Text {
+                label: l.t("Output").into(),
+                input: Input::new(&PathBuf::from(out_name).to_string_lossy()),
+            },
+            Field::Text {
+                label: l.t("Mapfile").into(),
+                input: Input::new(&PathBuf::from(map_name).to_string_lossy()),
+            },
+            Field::Text {
+                label: l.t("Priority files").into(),
+                input: Input::default(),
+            },
+            Field::Checks {
+                label: l.t("Options").into(),
+                items: vec![(l.t("resume from mapfile").into(), false)],
+                at: 0,
+            },
+            Field::Gap,
+            Field::Buttons {
+                labels: vec![l.t("Start rescue").into(), l.t("Cancel").into()],
+                at: 0,
+            },
+        ];
+        self.dialogs.push(Dialog::Form(Form::new(
+            FormId::RescueSetup,
+            l.t("Rescue failing disk to image (multi-pass)"),
+            fields,
+        )));
+    }
+
+    fn read_rescue(&self, form: &Form) -> Result<RescueOrder, String> {
+        let l = self.lang;
+        let Some(w) = &self.wizard else {
+            return Err(String::new());
+        };
+        let out_raw = form.input(0).trim();
+        let map_raw = form.input(1).trim();
+        if out_raw.is_empty() {
+            return Err(l.t("Type where the image goes.").into());
+        }
+        if map_raw.is_empty() {
+            return Err(l.t("Type the mapfile path.").into());
+        }
+        let out = PathBuf::from(out_raw);
+        let mapfile = PathBuf::from(map_raw);
+        if out == mapfile {
+            return Err(l.t("Output and mapfile paths must differ.").into());
+        }
+        let resume = form.checks(0) == [true];
+        if resume {
+            if !out.exists() || !mapfile.exists() {
+                return Err(l
+                    .t("To resume, both output image and mapfile must already exist.")
+                    .into());
+            }
+        } else if out.exists() {
+            return Err(l.t("That file already exists. Choose a new name.").into());
+        } else if mapfile.exists() {
+            return Err(l
+                .t("Mapfile already exists. Enable resume or pick a new name.")
+                .into());
+        }
+        let only: Vec<String> = form
+            .input(2)
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        Ok(RescueOrder {
+            source: w.source.clone(),
+            range: w.range,
+            out,
+            mapfile,
+            only,
+            resume,
+        })
+    }
+
+    pub(super) fn start_rescue(&mut self, mut form: Form) {
+        match self.read_rescue(&form) {
+            Ok(order) => self.engine.rescue(order),
+            Err(why) => {
+                form.fields[0] = Field::Strong(why);
+                self.dialogs.push(Dialog::Form(form));
+            }
+        }
+    }
+
+    pub(super) fn rescued(&mut self, r: &crate::rescue::RescueReport) {
+        let l = self.lang;
+        let mut fields = vec![
+            Field::Strong(format!(
+                "{}: {} / {} ({} B)",
+                l.t("Rescued"),
+                short(r.rescued_bytes),
+                short(r.source_bytes),
+                grouped(r.rescued_bytes)
+            )),
+            Field::Note(format!(
+                "{}: {} ({} B, {} areas)",
+                l.t("Bad sectors"),
+                short(r.bad_bytes),
+                grouped(r.bad_bytes),
+                r.bad_areas
+            )),
+            Field::Note(format!(
+                "{}: {} · {}: {}",
+                l.t("Passes"),
+                r.passes_completed,
+                l.t("Phase"),
+                r.phase
+            )),
+            Field::Note(format!(
+                "{}: {}",
+                l.t("Image"),
+                text::show(r.output_path.as_bytes())
+            )),
+            Field::Note(format!(
+                "{}: {}",
+                l.t("Mapfile"),
+                text::show(r.mapfile_path.as_bytes())
+            )),
+        ];
+        if !r.warnings.is_empty() {
+            fields.push(Field::Note(format!(
+                "{}: {}",
+                l.t("Warnings"),
+                r.warnings.join(" ")
+            )));
+        }
+        self.wizard = None;
+        self.notice(l.t("Rescue finished"), r.bad_bytes > 0, fields);
     }
 
     pub(super) fn clone_form(&mut self) {
@@ -1160,7 +1318,7 @@ impl App {
 
     // ---- diff against another image (D) ----
 
-    fn active_target(&self) -> Option<Target> {
+    pub(super) fn active_target(&self) -> Option<Target> {
         if self.place != Place::Pick {
             return self.probe.as_ref().map(|p| p.target.clone());
         }
@@ -1634,6 +1792,160 @@ impl App {
         }
         self.dialogs.push(Dialog::Page(super::app::Page {
             title: l.t("Forensic artifacts").into(),
+            lines,
+            top: 0,
+        }));
+    }
+
+    // ---- read-only boot diagnostics (B) ----
+
+    pub(super) fn start_boot_check(&mut self) {
+        let Some(target) = self.active_target() else {
+            return self.say("Open a disk or image first.");
+        };
+        self.engine.boot_check(target.path);
+    }
+
+    pub(super) fn boot_reply(&mut self, result: Result<crate::boot::BootReport, Trouble>) {
+        let l = self.lang;
+        let report = match result {
+            Ok(r) => r,
+            Err(t) => return self.trouble(l.t("Boot check failed"), &t),
+        };
+        let clean = |s: &str| text::show(s.as_bytes());
+        let mut lines = vec![
+            format!("{}: {}", l.t("Target"), clean(&report.source)),
+            format!(
+                "{}: {} ({} B)",
+                l.t("Table"),
+                clean(&report.table),
+                report.sector_size
+            ),
+        ];
+        if let Some(guid) = &report.disk_guid {
+            lines.push(format!("  GUID: {}", clean(guid)));
+        }
+        if let Some(sig) = &report.mbr_signature {
+            lines.push(format!("  MBR sig: {}", clean(sig)));
+        }
+        let esp_state = if report.esp_found {
+            match report.esp_partition {
+                Some(n) => format!("{} (#{n})", l.t("found")),
+                None => l.t("found").to_owned(),
+            }
+        } else {
+            l.t("not found").to_owned()
+        };
+        lines.push(format!("{}: {esp_state}", l.t("UEFI ESP")));
+        lines.push(if report.issues.is_empty() {
+            l.t("No boot problems were found.").to_owned()
+        } else {
+            format!("{}: {}", l.t("Boot problems found"), report.issues.len())
+        });
+        if !report.partitions.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("Partitions"),
+                report.partitions.len()
+            ));
+            for p in &report.partitions {
+                let flag = if p.bootable { " *" } else { "" };
+                let uuid = p.fs_uuid.as_deref().unwrap_or("-");
+                let label = p
+                    .label
+                    .as_deref()
+                    .map(|s| format!(" \"{}\"", clean(s)))
+                    .unwrap_or_default();
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  #{} {}{} {} {}{} uuid={}",
+                        p.number,
+                        clean(&p.fs),
+                        flag,
+                        short(p.len_bytes),
+                        clean(p.gpt_type.as_deref().unwrap_or("")),
+                        label,
+                        clean(uuid),
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.bootloaders.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "{} ({})",
+                l.t("UEFI bootloaders"),
+                report.bootloaders.len()
+            ));
+            for b in &report.bootloaders {
+                let pe = if b.pe_valid { "PE-OK" } else { "PE-BAD" };
+                let mach = b.machine.as_deref().unwrap_or("-");
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  p{}:{} ({} B, {mach}, {pe}) {}",
+                        b.partition,
+                        clean(&b.path),
+                        grouped(b.size),
+                        clean(&b.detail)
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+        }
+        if !report.issues.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("{} ({})", l.t("Issues"), report.issues.len()));
+            for issue in &report.issues {
+                let sev = match issue.severity {
+                    crate::boot::BootSeverity::Error => "ERROR",
+                    crate::boot::BootSeverity::Warning => "WARN",
+                    crate::boot::BootSeverity::Info => "INFO",
+                };
+                let fix = if issue.repairable {
+                    l.t("can be repaired")
+                } else {
+                    l.t("cannot be repaired safely")
+                };
+                push_wrapped(
+                    &mut lines,
+                    format!(
+                        "  [{sev}] {} ({}) {} · {fix}: {}",
+                        clean(&issue.code),
+                        clean(&issue.os),
+                        clean(&issue.location),
+                        clean(&issue.detail)
+                    ),
+                    72,
+                    "    ",
+                );
+            }
+            lines.push(String::new());
+            lines.push(l.t("Remediation").into());
+            push_wrapped(
+                &mut lines,
+                format!(
+                    "  necrofs boot repair --source \"{}\" --dry-run",
+                    clean(&report.source)
+                ),
+                72,
+                "    ",
+            );
+        }
+        if !report.warnings.is_empty() {
+            lines.push(String::new());
+            lines.push(l.t("Warnings").into());
+            for w in &report.warnings {
+                push_wrapped(&mut lines, format!("  {}", clean(w)), 72, "    ");
+            }
+        }
+        self.dialogs.push(Dialog::Page(super::app::Page {
+            title: l.t("Boot diagnostics").into(),
             lines,
             top: 0,
         }));

@@ -1,7 +1,7 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 1.1.0
+   File    Mark    View    Help                                   necrofs 1.2.0
  ╔═══════════════════════════════════ Help ═══════════════════════════════════╗
 ╔║ Steps                                                                      ║╗
 ║║   1. Choose a target: open a disk or image on the left, then an ext range  ║║
@@ -19,9 +19,10 @@ source: src/tui/tests.rs
 ║║   F7 / find name     F8 u clear marks  F9 m menu                           ║║
 ║║   F10 q quit         c choose target   l tree/list                         ║║
 ║║   o sort             w scan warnings   L Korean/English                    ║║
-║║   i forensic cols    g image or clone  k check / R repair                  ║║
+║║   i forensic cols    g image / rescue  k check / R repair                  ║║
 ║║   U unlock encrypted   D diff images     A OS artifacts                    ║║
-║║   h disk health (on a disk in the list)                                    ║║
+║║   O quick find file    B boot check      h disk health                     ║║
+║║   M sector map         E edit metadata                                     ║║
 ║║   Tab other panel    Enter open        Backspace parent folder             ║║
 ║║   Space, Insert mark    + - mark, unmark by pattern    * invert            ║║
 ║║   n N next, previous match    r reread folders and disks                   ║║
@@ -34,10 +35,9 @@ source: src/tui/tests.rs
 ║║   part   some ranges were reused or not found                              ║║
 ║║   unver  not enough evidence for the original content                      ║║
 ║║   zeros  every byte reads as zero, possibly discarded by an SSD            ║║
-║║                                                                            ║║
-╟║ Verified does not mean compared with a hash from before the deletion.      ║╢
+╟║                                                                            ║╢
+║║ Verified does not mean compared with a hash from before the deletion.      ║║
 ║║ Compare with one if you have it.                                           ║║
-║║                                                                            ║║
 ╚║                                                                            ║╝
  ╚════════════════════════ Up/Down scroll, Esc close ═════════════════════════╝
 1Help   2Scan   3View   4Filter 5Rescue 6Time   7Find   8Unmark 9Menu   10Exit

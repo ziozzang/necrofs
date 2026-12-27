@@ -247,6 +247,24 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.2.0 visual sector map, metadata editor, TUI rescue workflows & expanded interop
+
+```sh
+# Norton Disk Doctor (NDD)-style read-only 2D sector map & Hex+ASCII sector inspector (also TUI: M)
+necrofs map --source disk.img --width 64 --height 12
+necrofs map --source disk.img --sector 0 --bytes 512 --json
+
+# Mount-free volume & partition metadata editor (dry-run by default; also TUI: E)
+necrofs meta show --source disk.img --json
+necrofs meta set --source disk.img --label DATA --uuid auto --shadow-overlay meta.ovl
+
+# Early bounded scan for fast triage on very large disks
+necrofs scan --source disk.img --catalog case.sqlite --stop-after 50 --json
+```
+
+- **TUI workflows (all 8 languages)**: `M` opens the interactive NDD sector map & Hex+ASCII inspector; `E` edits volume/partition metadata safely; `g` (`Export to disk image / Clone`) runs multi-pass bad-sector rescue with mapfile resume; `F5` exports marked files directly into a newly formatted mount-free GPT `.img` (FAT32, exFAT, Ext4, or NTFS) in addition to folders and `.tar.zst`; `O` runs a fast targeted filename/path find; `B` runs read-only boot diagnostics. Scrollable clamped menus fit compact terminals cleanly.
+- **Expanded real OS tool interop**: verified ISO 9660 (`xorriso` Joliet & Rock Ridge, including shared-LBA empty files), added SquashFS v4, UDF, macOS APFS (`hdiutil` UDRW/UDZO, fixing `APSB_NUM_SNAPSHOTS` `0xD8`, `OMAP_VAL_DELETED`, and `xp_desc_blocks` virtual flags), and graceful-skip OpenZFS suites in CI.
+
 ### v1.1.0 deep recovery, rescue, boot repair & shadow repair overlay
 
 ```sh
@@ -280,7 +298,7 @@ Disable default features (`cli`, `tui`, `update`) to embed the lightweight core 
 
 ```toml
 [dependencies]
-necrofs = { version = "1.1.0", default-features = false }
+necrofs = { version = "1.2.0", default-features = false }
 ```
 
 ```rust
@@ -409,7 +427,7 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Test strategy, fixtures, and verification suites |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux, macOS, and Windows internals and device-check matrix |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Stage-by-stage verification evidence and test logs |
-| [CHANGELOG.md](CHANGELOG.md) | Release history (`0.2.0`–`1.1.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Release history (`0.2.0`–`1.2.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Embedded manual (`necrofs agent-guide`): workflow, safety, exit codes, filters, engines, outputs, limits, troubleshooting |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Historical v0.2 design review (kept for provenance) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Repository contributor guide |

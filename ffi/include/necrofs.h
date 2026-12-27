@@ -52,7 +52,7 @@ extern "C" {
 /* Version of the contract in this header. */
 #define NECROFS_ABI_VERSION 1
 
-/* Library version, for example "1.1.0". Static string: never free. */
+/* Library version, for example "1.2.0". Static string: never free. */
 const char *necrofs_version(void);
 
 /* Contract version implemented by the library (compare with NECROFS_ABI_VERSION). */

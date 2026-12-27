@@ -6,6 +6,8 @@ mod form;
 mod help;
 mod lang;
 mod link;
+mod map_ui;
+mod meta_ui;
 mod model;
 mod part_ui;
 mod preview;

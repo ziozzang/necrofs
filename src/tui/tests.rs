@@ -218,7 +218,7 @@ fn main_screens_look_as_recorded() {
     snapshot("help-en", &without_times(&show(&mut app, 80, 40)));
     press(&mut app, KeyCode::Esc);
     app.act(Action::Menu);
-    snapshot("menu-en", &without_times(&show(&mut app, 80, 16)));
+    snapshot("menu-en", &without_times(&show(&mut app, 80, 17)));
     press(&mut app, KeyCode::Esc);
     app.act(Action::Filter);
     snapshot("filter-en", &without_times(&show(&mut app, 80, 24)));
@@ -816,7 +816,7 @@ fn pictures_of_every_screen() {
             {"status": "VERIFIED", "ok": true},
             {"status": "PARTIAL", "ok": false},
         ]});
-        a.reply(Reply::Exported(Ok(Exported {
+        a.reply(Reply::Exported(Ok(Exported::Folder {
             folder: PathBuf::from("/recovery/recovered"),
             manifest,
         })));
@@ -1803,7 +1803,7 @@ fn smart_health_badges_banner_and_dialog() {
     // Button 0 ("Make an image") hands off straight to the imaging wizard.
     press(&mut a, KeyCode::Enter);
     let wiz = show(&mut a, 80, 24);
-    assert!(wiz.contains("Image or clone"), "{wiz}");
+    assert!(wiz.contains("Export to disk image / Clone"), "{wiz}");
     assert!(wiz.contains("/dev/nvme0n1"), "{wiz}");
     press(&mut a, KeyCode::Esc);
 
@@ -1919,7 +1919,7 @@ fn imaging_wizard_creates_zst_image_and_clone_requires_confirmation() {
 
     press(&mut a, KeyCode::Char('g'));
     let wiz = show(&mut a, 80, 24);
-    assert!(wiz.contains("Image or clone"), "{wiz}");
+    assert!(wiz.contains("Export to disk image / Clone"), "{wiz}");
     press(&mut a, KeyCode::Enter); // Next -> ImageSetup (Make an image file)
 
     let setup = show(&mut a, 80, 30);
@@ -3019,4 +3019,421 @@ fn live_stream_supports_browsing_filtering_marking_pause_stop_and_concurrent_dum
     assert!(a.scan_partial);
     assert!(!a.scan_running());
     assert!(a.found.as_ref().unwrap().rows.len() >= 2);
+}
+
+#[test]
+fn sector_map_opens_navigates_zooms_hex_and_fits_all_languages() {
+    use super::screen::CUT;
+
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("ndd_tui.img");
+    let size = 2 * MIB;
+    let mut raw = vec![0u8; size as usize];
+    // Protective MBR at LBA 0.
+    raw[510] = 0x55;
+    raw[511] = 0xaa;
+    raw[446 + 4] = 0xee;
+    raw[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    let last_lba = size / 512 - 1;
+    raw[446 + 12..446 + 16].copy_from_slice(&(last_lba as u32).to_le_bytes());
+    // Primary GPT header at LBA 1.
+    let mut entries = vec![0u8; 128 * 128];
+    let guid: [u8; 16] = [
+        0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99,
+        0xc7,
+    ];
+    entries[0..16].copy_from_slice(&guid);
+    entries[16] = 1;
+    entries[32..40].copy_from_slice(&2048u64.to_le_bytes());
+    entries[40..48].copy_from_slice(&(last_lba - 64).to_le_bytes());
+    let entries_crc = {
+        let mut c = flate2::Crc::new();
+        c.update(&entries);
+        c.sum()
+    };
+    for (hdr_lba, alt_lba, tbl_lba) in [(1u64, last_lba, 2u64), (last_lba, 1u64, last_lba - 32)] {
+        let h_off = (hdr_lba * 512) as usize;
+        raw[h_off..h_off + 8].copy_from_slice(b"EFI PART");
+        raw[h_off + 8..h_off + 12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        raw[h_off + 12..h_off + 16].copy_from_slice(&92u32.to_le_bytes());
+        raw[h_off + 24..h_off + 32].copy_from_slice(&hdr_lba.to_le_bytes());
+        raw[h_off + 32..h_off + 40].copy_from_slice(&alt_lba.to_le_bytes());
+        raw[h_off + 40..h_off + 48].copy_from_slice(&34u64.to_le_bytes());
+        raw[h_off + 48..h_off + 56].copy_from_slice(&(last_lba - 33).to_le_bytes());
+        raw[h_off + 56..h_off + 72].copy_from_slice(&[0x33; 16]);
+        raw[h_off + 72..h_off + 80].copy_from_slice(&tbl_lba.to_le_bytes());
+        raw[h_off + 80..h_off + 84].copy_from_slice(&128u32.to_le_bytes());
+        raw[h_off + 84..h_off + 88].copy_from_slice(&128u32.to_le_bytes());
+        raw[h_off + 88..h_off + 92].copy_from_slice(&entries_crc.to_le_bytes());
+        let h_crc = {
+            let mut c = flate2::Crc::new();
+            c.update(&raw[h_off..h_off + 92]);
+            c.sum()
+        };
+        raw[h_off + 16..h_off + 20].copy_from_slice(&h_crc.to_le_bytes());
+        let t_off = (tbl_lba * 512) as usize;
+        raw[t_off..t_off + entries.len()].copy_from_slice(&entries);
+    }
+    std::fs::write(&img, &raw).unwrap();
+
+    for lang in Lang::all() {
+        let mut a = app(lang);
+        a.reply(Reply::Opened(
+            img.clone(),
+            Ok(Disk {
+                path: img.clone(),
+                size,
+                regions: vec![Region {
+                    start: MIB,
+                    len: size - MIB - 64 * 512,
+                    origin: Origin::Gpt(1),
+                    label: Some("Data".into()),
+                    fs: FsKind::Unknown,
+                }],
+                refused: vec![None],
+                notes: Vec::new(),
+                deep: false,
+            }),
+        ));
+        a.side = Side::Left;
+
+        // Open via `M` from Pick screen.
+        press(&mut a, KeyCode::Char('M'));
+        assert!(
+            a.sector_map.is_some(),
+            "{}: M must open sector map",
+            lang.code()
+        );
+
+        CUT.with_borrow_mut(Vec::clear);
+        let screen_txt = show(&mut a, 80, 24);
+        let cuts = CUT.with_borrow(std::clone::Clone::clone);
+        assert!(
+            cuts.is_empty(),
+            "{}: clipped map text: {cuts:?}\n{screen_txt}",
+            lang.code()
+        );
+        assert!(screen_txt.contains(lang.t("Disk sector map")));
+        assert!(screen_txt.contains("0x00000000"));
+
+        // Move cursor.
+        press(&mut a, KeyCode::Right);
+        assert_eq!(a.sector_map.as_ref().unwrap().cursor, 1);
+        press(&mut a, KeyCode::Down);
+        assert!(a.sector_map.as_ref().unwrap().cursor > 1);
+        press(&mut a, KeyCode::Up);
+        press(&mut a, KeyCode::Left);
+        assert_eq!(a.sector_map.as_ref().unwrap().cursor, 0);
+
+        // Zoom in (+) / zoom out (-) / reset (0).
+        let full_len = a.sector_map.as_ref().unwrap().report.view_len;
+        press(&mut a, KeyCode::Char('+'));
+        let zoomed_len = a.sector_map.as_ref().unwrap().report.view_len;
+        assert!(
+            zoomed_len < full_len,
+            "{}: + must shrink view_len",
+            lang.code()
+        );
+        press(&mut a, KeyCode::Char('-'));
+        assert_eq!(a.sector_map.as_ref().unwrap().report.view_len, full_len);
+        press(&mut a, KeyCode::Char('+'));
+        press(&mut a, KeyCode::Char('0'));
+        assert_eq!(a.sector_map.as_ref().unwrap().report.view_len, full_len);
+
+        // Open Hex+ASCII modal via Enter and check zero clipping across all 8 languages.
+        press(&mut a, KeyCode::Enter);
+        assert!(a.sector_map.as_ref().unwrap().hex_modal.is_some());
+        CUT.with_borrow_mut(Vec::clear);
+        let hex_txt = show(&mut a, 80, 24);
+        let hex_cuts = CUT.with_borrow(std::clone::Clone::clone);
+        assert!(
+            hex_cuts.is_empty(),
+            "{}: clipped hex modal text: {hex_cuts:?}\n{hex_txt}",
+            lang.code()
+        );
+        assert!(hex_txt.contains("Protective MBR"), "{hex_txt}");
+
+        // Scroll inside Hex viewer, Esc closes modal, Esc closes sector map.
+        press(&mut a, KeyCode::Down);
+        assert_eq!(
+            a.sector_map
+                .as_ref()
+                .unwrap()
+                .hex_modal
+                .as_ref()
+                .unwrap()
+                .offset,
+            16
+        );
+        press(&mut a, KeyCode::Up);
+        assert_eq!(
+            a.sector_map
+                .as_ref()
+                .unwrap()
+                .hex_modal
+                .as_ref()
+                .unwrap()
+                .offset,
+            0
+        );
+        press(&mut a, KeyCode::Esc);
+        assert!(a.sector_map.as_ref().unwrap().hex_modal.is_none());
+        assert!(a.sector_map.is_some());
+        press(&mut a, KeyCode::Esc);
+        assert!(a.sector_map.is_none());
+    }
+
+    // Also verify `M` works from Files screen and `x` opens the Hex viewer.
+    let mut a = browsing(Lang::EN);
+    a.place = Place::Files;
+    a.probe = Some(probe(&img, 1));
+    a.probe.as_mut().unwrap().target.region.start = 0;
+    a.probe.as_mut().unwrap().target.region.len = size;
+    a.probe.as_mut().unwrap().target.region.origin = Origin::Whole;
+    press(&mut a, KeyCode::Char('M'));
+    assert!(
+        a.sector_map.is_some(),
+        "M must open sector map on Files screen"
+    );
+    press(&mut a, KeyCode::Char('x'));
+    assert!(
+        a.sector_map.as_ref().unwrap().hex_modal.is_some(),
+        "x must open hex modal"
+    );
+    press(&mut a, KeyCode::Esc);
+    press(&mut a, KeyCode::Esc);
+    assert!(a.sector_map.is_none());
+
+    // Source image strictly untouched.
+    assert_eq!(std::fs::read(&img).unwrap(), raw);
+}
+
+#[test]
+fn v120_rescue_wizard_runs_multipass_and_reports_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_dir = dir.path().join("src");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let src_path = src_dir.join("failing.img");
+    let mut fat = fat_image::Fat::new(32);
+    fat.file(
+        fat_image::Dir::Root,
+        Some("note.txt"),
+        b"NOTE    TXT",
+        &fat_image::pattern(2048, 0x77),
+        false,
+    );
+    std::fs::write(&src_path, &fat.img).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = out_dir.clone();
+    a.engine.open(src_path.clone(), false);
+    wait(&mut a);
+
+    press(&mut a, KeyCode::Char('g'));
+    let wiz = show(&mut a, 80, 28);
+    assert!(
+        wiz.contains("Rescue failing disk to image (multi-pass)"),
+        "{wiz}"
+    );
+    // Select 3rd choice: Make image (0) -> Clone (1) -> Rescue (2).
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char(' '));
+    press(&mut a, KeyCode::Enter); // Next -> RescueSetup
+
+    let setup = show(&mut a, 80, 28);
+    assert!(setup.contains("Mapfile"), "{setup}");
+    assert!(setup.contains("resume from mapfile"), "{setup}");
+    press(&mut a, KeyCode::Enter); // Start rescue
+    wait(&mut a);
+
+    let done = show(&mut a, 80, 28);
+    assert!(done.contains("Rescue finished"), "{done}");
+    assert!(done.contains("Rescued:"), "{done}");
+    assert!(done.contains("Bad sectors:"), "{done}");
+    assert!(done.contains("Passes:"), "{done}");
+    let out_img = out_dir.join("failing-image-rescue.img");
+    let out_map = out_dir.join("failing-image-rescue.map");
+    assert!(out_img.is_file());
+    assert!(out_map.is_file());
+    assert_eq!(std::fs::read(&out_img).unwrap(), fat.img);
+
+    // Starting again without resume must refuse existing mapfile / output cleanly.
+    press(&mut a, KeyCode::Enter);
+    press(&mut a, KeyCode::Char('g'));
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char(' '));
+    press(&mut a, KeyCode::Enter);
+    press(&mut a, KeyCode::Enter);
+    let refused = show(&mut a, 80, 28);
+    assert!(refused.contains("already exists"), "{refused}");
+}
+
+#[test]
+fn v120_quick_find_o_key_hits_and_zero_hit_escalation() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("quick.img");
+    let mut fat = fat_image::Fat::new(32);
+    let payload = fat_image::pattern(1500, 0x42);
+    fat.file(
+        fat_image::Dir::Root,
+        Some("report.txt"),
+        b"REPORT  TXT",
+        &payload,
+        false,
+    );
+    std::fs::write(&img_path, &fat.img).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = dir.path().to_path_buf();
+    a.engine.open(img_path, false);
+    wait(&mut a);
+    assert_eq!(a.place, Place::Pick);
+    assert_eq!(a.side, Side::Right);
+
+    // 1. Press `O` -> enter "report.txt" -> hit appears immediately in Files.
+    press(&mut a, KeyCode::Char('O'));
+    let prompt = show(&mut a, 80, 24);
+    assert!(prompt.contains("Find specific file (fast)"), "{prompt}");
+    for ch in "report.txt".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    assert_eq!(a.place, Place::Files);
+    assert_eq!(a.found.as_ref().unwrap().rows.len(), 1);
+    assert!(
+        a.found.as_ref().unwrap().rows[0]
+            .event
+            .path
+            .ends_with("report.txt")
+    );
+    press(&mut a, KeyCode::Enter); // close Targeted scan finished notice
+
+    // 2. Return to Pick (`c`), press `O` with non-matching pattern -> 0-hit notice offers F2 full scan.
+    press(&mut a, KeyCode::Char('c'));
+    assert_eq!(a.place, Place::Pick);
+    press(&mut a, KeyCode::Char('O'));
+    for ch in "missing-file-xyz.pdf".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    let zero = show(&mut a, 80, 28);
+    assert!(
+        zero.contains("F2"),
+        "expected F2 hint in 0-hit notice: {zero}"
+    );
+    assert!(zero.contains("Start full scan"), "{zero}");
+}
+
+#[test]
+fn v120_boot_check_b_key_and_menu_show_scrollable_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("fat_boot.img");
+    let fat = fat_image::Fat::new(32);
+    std::fs::write(&img_path, &fat.img).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = dir.path().to_path_buf();
+    a.engine.open(img_path, false);
+    wait(&mut a);
+
+    // Trigger via `B` on Pick screen.
+    press(&mut a, KeyCode::Char('B'));
+    wait(&mut a);
+    let report = show(&mut a, 80, 28);
+    assert!(report.contains("Boot diagnostics"), "{report}");
+    assert!(report.contains("UEFI ESP"), "{report}");
+    assert!(report.contains("Table:"), "{report}");
+    press(&mut a, KeyCode::Esc);
+
+    // Also accessible via F9 File menu -> Boot diagnostics.
+    press(&mut a, KeyCode::F(9));
+    let menu = show(&mut a, 80, 24);
+    assert!(menu.contains("Boot diagnostics"), "{menu}");
+    press(&mut a, KeyCode::Down); // Partition editor
+    press(&mut a, KeyCode::Down); // Disk sector map
+    press(&mut a, KeyCode::Down); // Edit volume metadata
+    press(&mut a, KeyCode::Down); // Disk health
+    press(&mut a, KeyCode::Down); // Check integrity
+    press(&mut a, KeyCode::Down); // Boot diagnostics
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    let report2 = show(&mut a, 80, 28);
+    assert!(report2.contains("Boot diagnostics"), "{report2}");
+}
+
+#[test]
+fn v120_recover_form_switches_to_disk_image_and_selects_fs() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_dir = dir.path().join("src");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let src_path = src_dir.join("src.img");
+    let mut fat = fat_image::Fat::new(32);
+    let data = fat_image::pattern(2000, 0x19);
+    fat.file(
+        fat_image::Dir::Root,
+        Some("hello.txt"),
+        b"HELLO   TXT",
+        &data,
+        false,
+    );
+    std::fs::write(&src_path, &fat.img).unwrap();
+
+    let mut a = app(Lang::EN);
+    a.home = out_dir.clone();
+    a.folder = super::files::Folder::open(&out_dir);
+    a.engine.open(src_path, false);
+    wait(&mut a);
+    // Start targeted scan via `O` for hello.txt.
+    press(&mut a, KeyCode::Char('O'));
+    for ch in "hello.txt".chars() {
+        press(&mut a, KeyCode::Char(ch));
+    }
+    press(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    press(&mut a, KeyCode::Enter); // dismiss Targeted scan finished
+
+    // Open F5 Recover dialog, pick Disk image (.img) + Ext4.
+    press(&mut a, KeyCode::F(5));
+    let form_view = show(&mut a, 80, 30);
+    assert!(form_view.contains("Disk image (.img)"), "{form_view}");
+    assert!(form_view.contains("Archive (.tar.zst)"), "{form_view}");
+    press(&mut a, KeyCode::Down); // Archive
+    press(&mut a, KeyCode::Down); // Disk image (.img)
+    press(&mut a, KeyCode::Char(' '));
+    // Move to Image FS select, cycle FAT32 -> exFAT -> Ext4.
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Right);
+    press(&mut a, KeyCode::Right);
+    let ext4_view = show(&mut a, 80, 30);
+    assert!(ext4_view.contains("< Ext4 >"), "{ext4_view}");
+    assert!(ext4_view.contains("recovered.img"), "{ext4_view}");
+
+    // Wait for preflight Checked reply.
+    while !show(&mut a, 80, 30).contains("Ready") {
+        let reply = a
+            .engine
+            .replies
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        a.reply(reply);
+    }
+    press(&mut a, KeyCode::Enter); // Start recovery
+    wait(&mut a);
+
+    let done = show(&mut a, 80, 28);
+    assert!(
+        done.contains("Recovery finished: disk image created"),
+        "{done}"
+    );
+    let out_img = out_dir.join("recovered.img");
+    assert!(out_img.is_file());
+    assert_eq!(std::fs::metadata(&out_img).unwrap().len(), 40 * MIB);
 }

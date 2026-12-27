@@ -186,6 +186,11 @@ pub(crate) fn quick_scan(
             },
         )?;
     }
+    let stopped_early =
+        progress.stopped_early() || output.stop_after.is_some_and(|n| rows.len() >= n);
+    if let Some(n) = output.stop_after {
+        rows.truncate(n);
+    }
     rows.sort_by(|a, b| {
         b.event
             .size
@@ -211,7 +216,7 @@ pub(crate) fn quick_scan(
             .take(5)
             .map(|c| json!({"path":c.event.path, "size_bytes":c.event.size, "status":c.event.status, "kind":c.event.kind, "engine":c.event.evidence.engine, "confidence":c.event.evidence.confidence}))
             .collect();
-        return output.report(&json!({
+        let mut report = json!({
             "scan_kind":"quick", "estimate":true, "filesystem":kind.name(), "journal":false,
             "examined":["directory_entries"], "not_examined":["source_hash"], "skipped":["source_hash"],
             "conclusion":conclusion, "advice":advice,
@@ -223,7 +228,11 @@ pub(crate) fn quick_scan(
             "live_files":live, "deleted_files":deleted, "previous_versions":Summary::default(),
             "latest_deleted_at":null, "largest_files":largest,
             "warnings":warnings
-        }));
+        });
+        if stopped_early || output.stop_after.is_some() {
+            report["stopped_early"] = json!(stopped_early);
+        }
+        return output.report(&report);
     }
     for w in &warnings {
         output.warning(w)?;
@@ -303,9 +312,12 @@ pub(crate) fn inventory(
         && !reader.impaired()
         && let Some(mut view) = catalog::load(opts, &digest_before, region)?
     {
-        if progress.is_streaming() {
+        if progress.is_streaming() || progress.stop_after().is_some() {
             for row in &view.rows {
                 progress.emit_candidate(row);
+                if progress.should_stop() {
+                    break;
+                }
             }
             progress.flush_candidates();
         }
@@ -331,7 +343,7 @@ pub(crate) fn inventory(
     if volume.limited {
         warnings.push("Inference incomplete: folder walk limit".into());
     }
-    if recover::digest(&mut reader, progress, None)? != digest_before {
+    if !progress.stopped_early() && recover::digest(&mut reader, progress, None)? != digest_before {
         return Err(Error::Invalid("source changed during scan".into()));
     }
     sentinel.check(&mut reader)?;
@@ -471,6 +483,13 @@ pub(crate) fn scan(
             },
         )?;
     }
+    let stopped_early = progress.stopped_early()
+        || output
+            .stop_after
+            .is_some_and(|n| found.view.rows.len() >= n);
+    if let Some(n) = output.stop_after {
+        found.view.rows.truncate(n);
+    }
     let count = |status: &str| {
         found
             .view
@@ -481,7 +500,13 @@ pub(crate) fn scan(
     };
     let (live_count, deleted_count, prev_count) = recover::split_kinds(&found.view.rows);
     let partial = count("PARTIAL");
-    let cover = coverage(&found);
+    let mut cover = coverage(&found);
+    if stopped_early || output.stop_after.is_some() {
+        cover["stopped_early"] = json!(stopped_early);
+        if stopped_early {
+            cover["complete"] = json!(false);
+        }
+    }
     let merge = |report: &mut Value| {
         if let (Some(r), Value::Object(extra)) = (report.as_object_mut(), cover.clone()) {
             r.extend(extra);

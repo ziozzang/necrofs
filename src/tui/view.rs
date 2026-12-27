@@ -49,6 +49,12 @@ pub(super) fn draw(app: &mut App, s: &mut Screen) {
         if let Some(editor) = &mut app.part_editor {
             editor.draw(s, app.lang, app.theme);
         }
+    } else if app.sector_map.is_some() {
+        menu_bar(app, s);
+        target_bar(app, s);
+        if let Some(map) = &mut app.sector_map {
+            map.draw(s, app.lang, app.theme);
+        }
     } else {
         menu_bar(app, s);
         target_bar(app, s);
@@ -1403,23 +1409,22 @@ fn dialog(app: &mut App, s: &mut Screen, i: usize, top: bool) {
                 .iter()
                 .map(|(label, _)| text::width(l.t(label)) + 4)
                 .sum::<usize>();
-            let r = Rect::new(
-                x.min(s.w.saturating_sub(width + 2)),
-                1,
-                width,
-                entries.len() + 2,
-            );
+            let max_visible = s.h.saturating_sub(4).max(1);
+            let visible = entries.len().min(max_visible);
+            let scroll = row.saturating_add(1).saturating_sub(visible);
+            let r = Rect::new(x.min(s.w.saturating_sub(width + 2)), 1, width, visible + 2);
             form::shadowed(s, r, t.menu(), t);
-            for (n, e) in entries.iter().enumerate() {
+            for (v, n) in (scroll..(scroll + visible)).enumerate() {
+                let e = &entries[n];
                 let style = if n == row { t.menu_open() } else { t.menu() };
                 let line = format!(
                     " {}{} ",
                     text::left(label(e), width - 8),
                     text::right(e.2, 4)
                 );
-                s.field(r.x + 1, r.y + 1 + n, width - 2, &line, style);
+                s.field(r.x + 1, r.y + 1 + v, width - 2, &line, style);
                 app.hits
-                    .push((Rect::new(r.x + 1, r.y + 1 + n, width - 2, 1), Hit::Entry(n)));
+                    .push((Rect::new(r.x + 1, r.y + 1 + v, width - 2, 1), Hit::Entry(n)));
             }
         }
     }
@@ -1499,7 +1504,9 @@ fn progress(app: &App, s: &mut Screen) {
         Task::Export => l.t("Recovering"),
         Task::Check => l.t("Checking integrity"),
         Task::Repair => l.t("Repairing"),
+        Task::BootCheck => l.t("Checking boot configuration"),
         Task::Image => l.t("Making an image"),
+        Task::Rescue => l.t("Rescuing disk"),
         Task::Clone(false) => l.t("Planning the clone"),
         Task::Clone(true) => l.t("Cloning"),
         Task::Diff => l.t("Comparing images"),
@@ -1508,7 +1515,7 @@ fn progress(app: &App, s: &mut Screen) {
     };
     let long = matches!(
         job.task,
-        Task::Scan(_) | Task::Export | Task::Search | Task::Image
+        Task::Scan(_) | Task::Export | Task::Search | Task::Image | Task::Rescue
     );
     let w = 66.min(s.w.saturating_sub(4));
     let past = reading.phases.len().saturating_sub(1).min(8);
@@ -1593,6 +1600,12 @@ fn progress(app: &App, s: &mut Screen) {
             parts.push(format!("{} {}/{}", l.t("files"), reading.done, phase.total));
             parts.push(format!("{} {}", l.t("processed"), short(reading.bytes)));
         }
+    } else if job.task == Task::Rescue {
+        parts.push(format!(
+            "{} / {}",
+            short(reading.bytes_read),
+            short(reading.total_bytes)
+        ));
     } else if !matches!(job.task, Task::Search | Task::Image) {
         parts.push(format!("{} {}", l.t("Found"), reading.found));
     }

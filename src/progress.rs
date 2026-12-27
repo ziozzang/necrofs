@@ -9,7 +9,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{
-            AtomicBool, AtomicU32, AtomicU64,
+            AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
             Ordering::{Acquire, Relaxed, Release},
         },
     },
@@ -704,6 +704,7 @@ impl<W: Write> Write for Watched<'_, W> {
 
 type CandidateSink = Arc<Mutex<dyn FnMut(&Candidate) + Send>>;
 type FlushHook = Arc<Mutex<dyn FnMut() + Send>>;
+type StopFilter = Arc<dyn Fn(&Candidate) -> bool + Send + Sync>;
 
 pub(crate) struct Progress {
     agent: bool,
@@ -717,6 +718,10 @@ pub(crate) struct Progress {
     block_size: Arc<AtomicU32>,
     total_bytes: Arc<AtomicU64>,
     found_count: AtomicU64,
+    stop_after: AtomicUsize,
+    matched_count: AtomicUsize,
+    stopped_early: AtomicBool,
+    stop_filter: Option<StopFilter>,
     telemetry: RefCell<Telemetry>,
     candidate_sink: Option<CandidateSink>,
     flush_hook: Option<FlushHook>,
@@ -736,6 +741,10 @@ impl Progress {
             block_size: Arc::new(AtomicU32::new(512)),
             total_bytes: Arc::new(AtomicU64::new(0)),
             found_count: AtomicU64::new(0),
+            stop_after: AtomicUsize::new(0),
+            matched_count: AtomicUsize::new(0),
+            stopped_early: AtomicBool::new(false),
+            stop_filter: None,
             telemetry: RefCell::new(Telemetry::new(0)),
             candidate_sink: None,
             flush_hook: None,
@@ -746,6 +755,9 @@ impl Progress {
     pub(crate) fn from_output(output: crate::agent::Output) -> Self {
         let mut p = Self::new(output.agent);
         p.stream = output.stream;
+        if let Some(limit) = output.stop_after {
+            p.set_stop_after(limit);
+        }
         p
     }
 
@@ -767,6 +779,10 @@ impl Progress {
             block_size,
             total_bytes: Arc::new(AtomicU64::new(total)),
             found_count: AtomicU64::new(0),
+            stop_after: AtomicUsize::new(0),
+            matched_count: AtomicUsize::new(0),
+            stopped_early: AtomicBool::new(false),
+            stop_filter: None,
             telemetry: RefCell::new(Telemetry::new(total)),
             candidate_sink: None,
             flush_hook: None,
@@ -775,6 +791,37 @@ impl Progress {
 
     pub(crate) fn is_streaming(&self) -> bool {
         self.stream
+    }
+
+    /// Stop cleanly once `limit` candidates have been emitted (0 disables the limit).
+    pub(crate) fn set_stop_after(&mut self, limit: usize) {
+        self.stop_after.store(limit, Release);
+    }
+
+    /// Stop cleanly once `limit` candidates accepted by `filter` have been emitted.
+    pub(crate) fn set_stop_after_with_filter(
+        &mut self,
+        limit: usize,
+        filter: impl Fn(&Candidate) -> bool + Send + Sync + 'static,
+    ) {
+        self.stop_after.store(limit, Release);
+        self.stop_filter = Some(Arc::new(filter));
+    }
+
+    /// Configured `--stop-after` cap, if any.
+    pub(crate) fn stop_after(&self) -> Option<usize> {
+        let n = self.stop_after.load(Acquire);
+        (n > 0).then_some(n)
+    }
+
+    /// True once `--stop-after` has been reached and scanning should stop cleanly.
+    pub(crate) fn should_stop(&self) -> bool {
+        self.stopped_early.load(Acquire)
+    }
+
+    /// True if scanning stopped early due to `--stop-after`.
+    pub(crate) fn stopped_early(&self) -> bool {
+        self.stopped_early.load(Acquire)
     }
 
     /// Attach a callback invoked immediately as each candidate is discovered.
@@ -789,6 +836,18 @@ impl Progress {
 
     /// Emit a single discovered candidate to any live streaming sink (NDJSON or TUI batcher).
     pub(crate) fn emit_candidate(&self, c: &Candidate) {
+        let limit = self.stop_after.load(Acquire);
+        let matches = self.stop_filter.as_ref().is_none_or(|f| f(c));
+        if matches {
+            let prev = self.matched_count.fetch_add(1, Relaxed);
+            if limit > 0 && prev >= limit {
+                self.stopped_early.store(true, Release);
+                return;
+            }
+            if limit > 0 && prev + 1 >= limit {
+                self.stopped_early.store(true, Release);
+            }
+        }
         self.found_count.fetch_add(1, Relaxed);
         if let Some(monitor) = &self.monitor {
             monitor.found.fetch_add(1, Relaxed);
@@ -853,6 +912,22 @@ impl Progress {
 
     pub(crate) fn bytes_read(&self) -> u64 {
         self.bytes_read.load(Relaxed)
+    }
+
+    pub(crate) fn set_bytes_read(&self, bytes: u64) {
+        self.bytes_read.store(bytes, Relaxed);
+    }
+
+    /// True if the attached screen monitor requested a stop.
+    pub(crate) fn monitor_stopped(&self) -> bool {
+        self.monitor.as_ref().is_some_and(|m| m.stopped())
+    }
+
+    /// Update the monitor's completed byte counter (for non-phase-counter jobs like rescue).
+    pub(crate) fn set_phase_done(&self, done: u64) {
+        if let Some(monitor) = &self.monitor {
+            monitor.done.store(done, Relaxed);
+        }
     }
 
     pub(crate) fn total_bytes(&self) -> u64 {

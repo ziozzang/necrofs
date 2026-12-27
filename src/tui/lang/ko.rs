@@ -164,10 +164,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Pattern", "이름·무늬"),
     (
-        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
-        "맞는 생존·삭제 파일을 찾지 못했습니다. 이름 없는 빈 공간 데이터는 전체 검사가 필요합니다.",
-    ),
-    (
         "Intact live and verified files go under files/. Everything else goes under files_partial/.",
         "온전한 생존 파일과 검증됨은 files/ 아래에, 나머지는 files_partial/ 아래에 따로 씁니다.",
     ),
@@ -1220,7 +1216,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Image", "이미지"),
     ("Image created", "이미지 생성 완료"),
-    ("Image or clone", "이미지·복제"),
     ("Imaging failed", "이미지 생성 실패"),
     (
         "Imaging was stopped. A partial file may remain where the image was going.",
@@ -1462,6 +1457,159 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier (다운로드 출처)",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    ("Disk sector map", "디스크 섹터 맵"),
+    ("Cannot open sector map", "섹터 맵을 열 수 없음"),
+    ("Meta", "메타"),
+    ("Jrnl", "저널"),
+    ("Used", "사용"),
+    ("Bad", "불량"),
+    ("Metadata", "메타데이터"),
+    ("Journal", "저널"),
+    ("Move", "이동"),
+    ("Zoom", "배율"),
+    ("Reset", "초기화"),
+    ("Hex", "16진"),
+    ("Back", "뒤로"),
+    ("Scroll", "스크롤"),
+    ("Sector Hex Viewer", "섹터 16진 뷰어"),
+    (
+        "Unreadable sector (I/O error)",
+        "읽을 수 없는 섹터 (I/O 오류)",
+    ),
+    ("Raw sector data", "원본 섹터 데이터"),
+    ("Edit volume metadata", "볼륨 메타데이터 편집"),
+    ("Cannot read metadata", "메타데이터를 읽을 수 없습니다"),
+    ("Volume metadata", "볼륨 메타데이터"),
+    (
+        "Metadata changes are written to disk only. The OS kernel is not notified.",
+        "메타데이터 변경은 디스크에만 기록됩니다. 운영체제 커널에는 알리지 않습니다.",
+    ),
+    ("Label", "레이블"),
+    ("UUID / Serial", "UUID / 일련번호"),
+    ("GPT Partition Name", "GPT 파티션 이름"),
+    ("Dirty flag", "더티 플래그"),
+    ("Clear dirty flag", "더티 플래그 지우기"),
+    ("Preview (dry-run)", "미리 보기(dry-run)"),
+    ("Confirm metadata edit", "메타데이터 편집 확인"),
+    (
+        "Type the exact filename to write metadata to disk only:",
+        "디스크에만 기록하려면 정확한 파일 이름을 입력하세요:",
+    ),
+    ("Filename", "파일 이름"),
+    (
+        "Metadata preview (0 bytes written)",
+        "메타데이터 미리 보기 (0바이트 기록)",
+    ),
+    (
+        "Metadata updated on disk only",
+        "메타데이터가 디스크에만 반영됨",
+    ),
+    (
+        "Filename did not match; metadata was not modified.",
+        "파일 이름이 일치하지 않아 메타데이터를 바꾸지 않았습니다.",
+    ),
+    (
+        "No metadata fields changed.",
+        "바뀐 메타데이터 항목이 없습니다.",
+    ),
+    ("Metadata edit failed", "메타데이터 편집 실패"),
+    (
+        "Export to disk image / Clone",
+        "디스크 이미지 내보내기 / 복제",
+    ),
+    (
+        "Rescue failing disk to image (multi-pass)",
+        "고장 디스크 이미지 구조 (다중 패스)",
+    ),
+    (
+        "Multi-pass bad-sector copy with an atomic mapfile and resume support.",
+        "원자적 맵파일과 이어하기를 지원하는 다중 패스 불량 섹터 복사입니다.",
+    ),
+    (
+        "Choose output image and mapfile paths off the source disk. Resume continues from an existing mapfile.",
+        "출력 이미지와 맵파일은 원본과 다른 디스크에 두세요. 이어하기는 기존 맵파일에서 계속합니다.",
+    ),
+    ("Mapfile", "맵파일"),
+    ("Priority files", "우선 파일"),
+    ("resume from mapfile", "맵파일에서 이어하기"),
+    ("Start rescue", "구조 시작"),
+    ("Type the mapfile path.", "맵파일 경로를 입력하세요."),
+    (
+        "Output and mapfile paths must differ.",
+        "출력과 맵파일 경로는 서로 달라야 합니다.",
+    ),
+    (
+        "Mapfile already exists. Enable resume or pick a new name.",
+        "맵파일이 이미 있습니다. 이어하기를 켜거나 다른 이름을 쓰세요.",
+    ),
+    (
+        "To resume, both output image and mapfile must already exist.",
+        "이어하려면 출력 이미지와 맵파일이 모두 이미 있어야 합니다.",
+    ),
+    ("Rescue finished", "구조 완료"),
+    (
+        "Rescue stopped. Mapfile saved; enable resume to continue.",
+        "구조를 멈췄습니다. 맵파일을 저장했으니 이어하기로 계속하세요.",
+    ),
+    ("Rescue failed", "구조 실패"),
+    ("Rescued", "구조됨"),
+    ("Bad sectors", "불량 섹터"),
+    ("Passes", "패스"),
+    ("Phase", "단계"),
+    ("Rescuing disk", "디스크 구조 중"),
+    ("Rescue priority ranges", "우선 구간 구조"),
+    ("Rescue fast copy", "빠른 복사 구조"),
+    ("Rescue trim bad edges", "불량 경계 다듬기"),
+    ("Rescue reverse scrape", "역방향 긁어내기"),
+    ("Rescue retry bad sectors", "불량 섹터 재시도"),
+    ("Boot diagnostics", "부팅 진단"),
+    ("Checking boot configuration", "부팅 구성을 점검하는 중"),
+    ("Boot check failed", "부팅 점검 실패"),
+    (
+        "No boot problems were found.",
+        "부팅 문제를 찾지 못했습니다.",
+    ),
+    ("Boot problems found", "발견된 부팅 문제"),
+    ("Table", "분할표"),
+    ("UEFI ESP", "UEFI ESP"),
+    ("not found", "없음"),
+    ("UEFI bootloaders", "UEFI 부트로더"),
+    ("Partitions", "파티션"),
+    ("Issues", "문제"),
+    ("Remediation", "복구 명령"),
+    ("Quick find file", "파일 빠른 찾기"),
+    (
+        "Choose a range on the right first, then press O.",
+        "오른쪽에서 구간을 고른 뒤 O를 누르세요.",
+    ),
+    (
+        "No matching live or deleted file was found. Press F2 or choose Start full scan for a full streaming scan.",
+        "일치하는 현재·삭제 파일이 없습니다. F2를 누르거나 전체 검사 시작으로 스트리밍 검사를 실행하세요.",
+    ),
+    ("Archive (.tar.zst)", "압축 묶음 (.tar.zst)"),
+    (
+        "Single compressed archive with manifest, log, and SHA256SUMS.",
+        "manifest, 로그, SHA256SUMS를 담은 단일 압축 파일입니다.",
+    ),
+    ("Disk image (.img)", "디스크 이미지 (.img)"),
+    (
+        "Fresh GPT disk image formatted in pure Rust with files copied mount-free.",
+        "순수 Rust로 만든 GPT 이미지에 마운트 없이 파일을 복사합니다.",
+    ),
+    ("Image FS", "이미지 파일시스템"),
+    (
+        "Recovery finished: archive created",
+        "복구 완료: 압축 묶음 생성됨",
+    ),
+    (
+        "Recovery finished: disk image created",
+        "복구 완료: 디스크 이미지 생성됨",
+    ),
+    ("Archive", "압축 묶음"),
+    (
+        "Names changed for compatibility:",
+        "호환성을 위해 바뀐 이름 수:",
+    ),
 ];
 
 const HELP: &str = "\
@@ -1480,9 +1628,10 @@ const HELP: &str = "\
   F7 / 이름 찾기     F8 u 표시 비우기  F9 m 메뉴
   F10 q 끝           c 대상 고르기     l 나무/목록
   o 정렬             w 검사 경고       L 한국어/English
-  i 포렌식 열        g 이미지·복제     k 검사 / R 수리
+  i 포렌식 열        g 이미지·구조     k 검사 / R 수리
   U 암호 잠금 해제   D 이미지 비교     A OS 아티팩트
-  h 디스크 건강 (디스크 목록에서)
+  O 빠른 파일 찾기   B 부팅 점검       h 디스크 건강
+  M 섹터 맵          E 메타데이터 편집
   Tab 칸 옮기기      Enter 들어가기    Backspace 위 폴더
   스페이스·Insert 표시   + - 무늬로 표시·지우기   * 뒤집기
   n N 다음·이전 찾기     r 폴더와 디스크 다시 읽기

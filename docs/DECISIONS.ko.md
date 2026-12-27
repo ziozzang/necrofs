@@ -356,3 +356,13 @@ D163. 심층 복구 및 단편화 카빙(`src/disk/probe.rs`, `src/fs_*/`, `src/
 D164. NTFS 마운트 없는 디렉터리 쓰기(`src/fs_write/ntfs.rs`)는 `$INDEX_ROOT`를 `$INDEX_ALLOCATION`으로 승격하고 높이 2 이상 B-트리 노드를 분할하며 `fs rm` 시 재균형/축소하도록 확장했고, 실제 `mkntfs` 85개 파일 스트레스 테스트(`tests/ntfs_large_dir.rs`)로 검증했다.
 
 D165. 실시간 스트리밍 스캔(`src/progress.rs`, `src/catalog.rs`, `src/tui/`)은 전용 백그라운드 `scan_job` 슬롯에서 실행되며 `BlockReader`는 `overlay` 및 `is_remote()`와 함께 원자적 바이트·오프셋 카운터를 유지한다. TUI 하단 진행 바는 `hftools` 스타일 `▁▂▃▄▅▆▇█` 스파크라인 속도 그래프, MiB/s, 블록 위치·크기, 경과/ETA, `z` 일시정지/`Z` 중지를 8개 언어로 표시하고 중간 덤프 시 자동 일시정지한다. CLI `scan --stream`은 SQLite WAL 증분 커밋 기반 NDJSON 이벤트를 출력한다(`SCAN_IN_PROGRESS`).
+
+## v1.2.0: 시각적 섹터 맵, 메타데이터 편집기, TUI 복구 워크플로 개선, 실제 OS 도구 상호운용 확장
+
+D166. Norton Disk Doctor 스타일 2D 시각적 섹터 맵(`src/sectormap.rs`, `necrofs map`, TUI `M`, `necrofs::api::sectormap`)은 엄격히 읽기 전용(`O_RDONLY` / `BlockReader::read_shared`, `--agent` 허용)으로 동작한다. 임의 구간을 엄격한 우선순위(`Bad > Metadata > Journal > Deleted > Used > Free`)로 축소 표시하고, 구조 맵파일 불량 구간 오버레이와 기존 저널·할당 헬퍼를 재사용하며, ANSI/ASCII 폴백을 갖춘 헤더 주석 16바이트 Hex+ASCII 덤프를 제공한다.
+
+D167. 마운트 없는 볼륨·파티션 메타데이터 편집기(`src/meta/`, `necrofs meta show|set`, TUI `E`, `necrofs::api::meta`)는 마운트나 커널 통지 없이(`kernel_notified: false`) 라벨, UUID/시리얼, GPT/MBR 식별자, dirty 플래그를 편집한다. Ext2/3/4(`INCOMPAT_CSUM_SEED`), FAT16/32, exFAT, NTFS(`$Volume` + `$MFTMirr`), HFS+/HFSX(TN1150 `0x68` 볼륨 ID), XFS v5(`SB_FEAT_INCOMPAT_META_UUID` + AG 백업), GPT/MBR의 체크섬과 백업을 유지한다. 기본 드라이런, `--shadow-overlay`/`--out-image`, 인간 승인 플래그와 `NFOVL001` 롤백 백업을 강제하며, `Dialog::Menu`는 작은 화면에서도 `F1..F10` 바를 덮지 않도록 높이를 제한하고 스크롤한다.
+
+D168. `v1.2.0` 복구 워크플로는 사용자 취소와 구분해 조기 종료하는 `scan --stop-after <COUNT>`(`ScanOptions::stop_after`, `stopped_early: true`, `complete=false`), `g`(디스크 이미지 내보내기 / 복제) 다중 패스 구조 마법사, `F5`의 마운트 없는 `.img` 포맷 내보내기(`src/export/disk_image.rs`, GPT 레이아웃·여유 공간·SHA-256 검증·noclobber 저장), `O` 빠른 지정 검색, `B` 읽기 전용 부팅 진단을 8개 언어 완전 대칭으로 추가한다.
+
+D169. 실제 사용자 공간 도구 상호운용을 SquashFS v4, ISO 9660(`xorriso` Joliet·Rock Ridge), UDF, macOS APFS(`hdiutil` UDRW/UDZO), OpenZFS(조건부 건너뛰기)까지 확장했다. 검증 중 `xorriso` ISO 9660의 더미 LBA 공유 빈 파일 보존, APFS `APSB_NUM_SNAPSHOTS`(`0xD8`) 오프셋, `OMAP_VAL_DELETED`/0 물리주소 툼스톤 처리, `xp_desc_blocks` 상위 비트 가상 플래그 건너뛰기 버그를 수정했다.

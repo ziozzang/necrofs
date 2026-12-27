@@ -279,6 +279,7 @@ pub(crate) mod apfs {
     pub const OMAP_VAL_FLAGS: usize = 0;
     pub const OMAP_VAL_SIZE_OFF: usize = 4;
     pub const OMAP_VAL_PADDR: usize = 8;
+    pub const OMAP_VAL_DELETED: u32 = 0x0000_0001;
 
     /// Volume superblock `apfs_superblock_t` offsets (Apple File System Reference).
     pub const APSB_MIN_SIZE: usize = 0x3C0;
@@ -305,7 +306,7 @@ pub(crate) mod apfs {
     pub const APSB_NUM_FILES: usize = 0xB8;
     pub const APSB_NUM_DIRS: usize = 0xC0;
     pub const APSB_NUM_SYMLINKS: usize = 0xC8;
-    pub const APSB_NUM_SNAPSHOTS: usize = 0xE0;
+    pub const APSB_NUM_SNAPSHOTS: usize = 0xD8;
     pub const APSB_VOL_UUID: usize = 0xF0;
     pub const APSB_LAST_MOD_TIME: usize = 0x100;
     pub const APSB_FS_FLAGS: usize = 0x108;
@@ -337,10 +338,12 @@ pub(crate) mod apfs {
     pub const BTNODE_NOHEADER: u16 = 0x0010;
     pub const BTOFF_INVALID: u16 = 0xFFFF;
 
-    /// `btree_info_t` sits at the end of a `BTNODE_ROOT` node (40 bytes).
+    /// `btree_info_t` sits at the end of a `BTNODE_ROOT` node (40 bytes):
+    /// `btree_info_fixed_t` (`0x00` flags, `0x04` node_size, `0x08` key_size, `0x0C` val_size),
+    /// followed by `0x10` longest_key, `0x14` longest_val, `0x18` key_count, `0x20` node_count.
     pub const BTREE_INFO_SIZE: usize = 40;
-    pub const BTREE_INFO_FIXED_KEY_SIZE: usize = 0x04;
-    pub const BTREE_INFO_FIXED_VAL_SIZE: usize = 0x08;
+    pub const BTREE_INFO_FIXED_KEY_SIZE: usize = 0x08;
+    pub const BTREE_INFO_FIXED_VAL_SIZE: usize = 0x0C;
     pub const BTREE_INFO_KEY_COUNT: usize = 0x18;
     pub const BTREE_INFO_NODE_COUNT: usize = 0x20;
 

@@ -188,11 +188,11 @@ impl VolumeSuperblock {
         }
         let fs_flags = le64(block, L::APSB_FS_FLAGS)?;
         let crypto_cpflags = le32(block, L::APSB_META_CRYPTO_CPFLAGS).unwrap_or(0);
-        // Per Apple File System Reference: an unencrypted volume sets APFS_FS_UNENCRYPTED (0x1)
-        // and clears APFS_FS_ONEKEY / keybag / crypto state flags.
-        let encrypted = (fs_flags & L::APFS_FS_UNENCRYPTED) == 0
-            || (fs_flags & L::APFS_FS_ONEKEY) != 0
-            || (fs_flags & L::APFS_FS_SPACES_KEYBAG) != 0;
+        // Per Apple File System Reference: `APFS_FS_UNENCRYPTED` (0x1) explicitly marks an
+        // unencrypted volume. Real macOS `newfs_apfs` / `hdiutil -fs APFS` routinely sets
+        // `APFS_FS_UNENCRYPTED | APFS_FS_ONEKEY` (0x9) on unencrypted desktop volumes, so
+        // `APFS_FS_ONEKEY` alone must not override `APFS_FS_UNENCRYPTED`.
+        let encrypted = (fs_flags & L::APFS_FS_UNENCRYPTED) == 0;
         let name_raw = block.get(L::APSB_VOLNAME..L::APSB_VOLNAME + L::APSB_VOLNAME_LEN)?;
         let end = name_raw
             .iter()
@@ -282,11 +282,16 @@ pub(crate) fn load_checkpoints(media: &mut impl Media) -> Result<Vec<ContainerSu
         .ok_or_else(|| invalid("APFS block 0 NXSB failed Fletcher-64 checksum or bounds"))?;
 
     let mut checkpoints = vec![base_nx.clone()];
-    let desc_blocks = usize::try_from(base_nx.xp_desc_blocks)
-        .unwrap_or(0)
-        .min(L::MAX_CHECKPOINTS);
+    // Skip high-bit virtual-flag values (only contiguous physical descriptor rings are scanned).
+    let desc_is_physical = (base_nx.xp_desc_blocks & 0x8000_0000) == 0;
+    let desc_blocks = if desc_is_physical {
+        usize::try_from(base_nx.xp_desc_blocks)
+            .unwrap_or(0)
+            .min(L::MAX_CHECKPOINTS)
+    } else {
+        0
+    };
     let desc_base = base_nx.xp_desc_base;
-    // Skip high-bit virtual-flag values (only physical descriptor rings are supported directly).
     if desc_blocks > 0 && desc_base < base_nx.block_count {
         for i in 0..desc_blocks {
             let paddr = desc_base.saturating_add(i as u64);

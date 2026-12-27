@@ -40,6 +40,7 @@ const PROHIBITIONS: [&str; 2] = [
 pub(crate) struct Output {
     pub agent: bool,
     pub stream: bool,
+    pub stop_after: Option<usize>,
     pub command: &'static str,
 }
 

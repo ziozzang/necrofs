@@ -1,5 +1,35 @@
 # Changes
 
+## 1.2.0
+
+Integrates all four `v1.2.0` feature bundles with **zero new external crates** (`zstd =0.14.3` & `zstd-sys =2.1.2` stay pinned): adds a **Norton Disk Doctor (NDD)-style visual 2D sector map & Hex+ASCII sector inspector** (`necrofs map`, TUI `M`), a **mount-free volume & partition metadata editor** (`necrofs meta show|set`, TUI `E`), **expanded TUI recovery & triage workflows** (`g` multi-pass rescue wizard, `F5` export to formatted `.img`, `O` fast targeted find / CLI `scan --stop-after`, `B` boot diagnostics), and **completed real OS tool interoperability** (ISO 9660 `xorriso`, SquashFS, UDF, macOS APFS `hdiutil`, and OpenZFS graceful skip).
+
+### New
+
+- **Visual 2D sector map & Hex+ASCII sector inspector (`src/sectormap.rs`, `necrofs map`, TUI `M`, `necrofs::api::sectormap`)**:
+  - Strictly read-only (`O_RDONLY` / `BlockReader::read_shared`, permitted in `--agent` mode) downsampled 2D grid with strict visual priority (`Bad > Metadata > Journal > Deleted > Used > Free`), zoom windowing, rescue-mapfile bad-sector overlay, and optional deleted-file discovery pass.
+  - Classic 16-byte Hex+ASCII sector viewer with header annotations (MBR, GPT, Ext, FAT/exFAT, NTFS VBR/FILE/INDX, HFS+/HFSX, XFS, Btrfs, F2FS, JBD2), ANSI colors on terminals, and ASCII fallback when piped or `NO_COLOR` is set.
+  - TUI `M` (on Pick or Files, or `File -> Disk sector map`) with arrow navigation, `+/-` zoom, `0` reset, and `Enter`/`x` Hex+ASCII modal.
+- **Mount-free volume & partition metadata editor (`src/meta/`, `necrofs meta show|set`, TUI `E`, `necrofs::api::meta`)**:
+  - Inspects and edits labels, UUIDs/serials, GPT disk/partition GUIDs and names, MBR disk signatures, and dirty flags across Ext2/3/4, FAT16/32 (FAT12 inspect-only), exFAT, NTFS, HFS+/HFSX, XFS v4/v5, and GPT/MBR while maintaining checksums and backups (Ext4 `INCOMPAT_CSUM_SEED`, FAT32 backup sector 6 + root `ATTR_VOLUME_ID`, exFAT 11-sector boot checksums, NTFS `$Volume` + `$MFTMirr`, HFS+ TN1150 volume ID at `0x68`, XFS v5 `SB_FEAT_INCOMPAT_META_UUID` + AG backups, GPT primary/backup CRC32).
+  - Safety: dry-run default, `--shadow-overlay` (permitted in `--agent` mode), `--out-image` copy mode, and in-place writes gated by `--allow-write` + `--i-understand-this-erases <EXACT_SOURCE>` with reversible `NFOVL001` backup; refuses `--agent`/mounted/system-disk/container/remote writes (`kernel_notified: false`).
+  - TUI `E` (on Pick, or `File -> Edit volume metadata`) plus scrollable clamped `Dialog::Menu` rendering for compact terminals so menus never overwrite the `F1..F10` bar.
+- **TUI rescue, disk-image export, fast targeted find & boot diagnostics (`src/export/disk_image.rs`, `src/rescue/`, `src/tui/`)**:
+  - CLI `scan --stop-after <COUNT>` (and `ScanOptions::stop_after`) halts cleanly once enough matching files are found, emits `stopped_early: true`, and keeps catalogs valid with `complete=false`.
+  - TUI `g` (`Export to disk image / Clone`) adds a multi-pass bad-sector rescue wizard with mapfile resume, priority paths, live byte progress, and completion totals.
+  - TUI `F5` (`Recover`) can now export marked files directly into a newly formatted mount-free GPT `.img` (FAT32, exFAT, Ext4, or NTFS) with automatic headroom sizing, SHA-256 verification, and atomic noclobber writes, alongside folder and `.tar.zst` archive export.
+  - TUI `O` opens a quick targeted filename/path find (metadata & journals first, offering `F2` full scan if empty), and `B` (`File -> Boot diagnostics`) runs a read-only boot-health check in a scrollable dialog.
+- **Real OS tool interoperability & format fixes (`.github/workflows/portable.yml`, `tests/os_interop.rs`, `src/fs_iso/`, `src/fs_mac/`, `src/check/apfs.rs`)**:
+  - Added `squashfs-tools`, `xorriso`, and `udftools` to Linux CI interop job plus `real_macos_apfs_hdiutil_interop` (`UDRW`/`UDZO`) and OpenZFS graceful-skip tests.
+  - Fixed ISO 9660 images from `xorriso` where multiple empty files share a dummy extent location (Joliet and Rock Ridge).
+  - Fixed APFS volume snapshot count offset (`0xD8`), honored `OMAP_VAL_DELETED` / zero-paddr tombstones in object-map resolution, and skipped high-bit virtual-flag values in `xp_desc_blocks`.
+
+### Localization & Docs
+
+- All new UI labels, dialogs, menus, and help lines (`M`, `E`, `O`, `B`, `g`) are translated across all 8 supported languages (`en`, `ko`, `zh`, `ja`, `fr`, `de`, `pt`, `es`) with 0 missing, 0 unused, and 0 width overflow at 80×24.
+- Updated `docs/ONDISK.{md,ko.md}`, `docs/DECISIONS.{md,ko.md}` (`D166`–`D169`), `docs/agent/warnings.tsv`, `docs/agent/glossary.tsv`, and all 8 `README*.md` files.
+- Version bumped to `1.2.0` across `necrofs`, `necrofs-ffi`, `python/necrofs`, `ffi/include/necrofs.h`, `Cargo.lock` (workspace members only), all 7 `src/tui/snapshots/*.snap`, and CLI help snapshots.
+
 ## 1.1.0
 
 Integrates all six `v1.1.0` feature bundles with **zero new external crates** (`zstd =0.14.3` & `zstd-sys =2.1.2` stay pinned): adds a **Copy-on-Write shadow repair overlay** (`NFOVL001`), **filesystem-aware multi-pass bad-sector rescue imaging** (`necrofs image rescue`), **mount-free Windows/Linux boot diagnostics & safe offline repair** (`necrofs boot check|repair`), **automatic backup-header fallback, Btrfs/F2FS rollback & fragmented carving**, **NTFS large-directory B-tree index splits & rebalancing**, and a **non-blocking live streaming TUI scan browser** with sparkline throughput, block position/size telemetry, ETA, CLI `scan --stream` NDJSON, and SQLite WAL incremental commits.

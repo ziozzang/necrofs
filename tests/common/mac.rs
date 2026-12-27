@@ -736,12 +736,14 @@ fn make_apfs_btree_node(
     }
     if let Some((fk, fv)) = fixed_kv {
         if is_root {
-            put_le32(&mut block, val_base + 0x04, fk);
-            put_le32(&mut block, val_base + 0x08, fv);
+            put_le32(&mut block, val_base + 0x04, BS);
+            put_le32(&mut block, val_base + 0x08, fk);
+            put_le32(&mut block, val_base + 0x0C, fv);
             put_le64(&mut block, val_base + 0x18, entries.len() as u64);
             put_le64(&mut block, val_base + 0x20, 1);
         }
     } else if is_root {
+        put_le32(&mut block, val_base + 0x04, BS);
         put_le64(&mut block, val_base + 0x18, entries.len() as u64);
         put_le64(&mut block, val_base + 0x20, 1);
     }

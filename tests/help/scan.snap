@@ -107,6 +107,9 @@ Options:
       --stream
           Stream NDJSON file, progress (rate, elapsed, ETA), and summary events as candidates are discovered. Allowed in --agent mode
 
+      --stop-after <COUNT>
+          Stop scanning cleanly once this many matching files are found
+
   -h, --help
           Print help (see a summary with '-h')
 
