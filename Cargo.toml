@@ -20,15 +20,16 @@ sha2 = "0.10"
 tempfile = "3.27.0"
 unicode-segmentation = "=1.13.3"
 unicode-width = "=0.2.2"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 signal-hook = { version = "=0.3.18", default-features = false }
+# Feeds recovered files to mke2fs on Linux, and unpacks .tar.gz release archives on Unix self-update.
+tar = { version = "0.4.46", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 linux-raw-sys = { version = "0.12", features = ["loop_device", "ioctl"] }
-# Feeds recovered files to mke2fs for image output, which exists only on Linux.
-tar = { version = "0.4.46", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "=0.10.1"

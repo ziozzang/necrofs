@@ -313,6 +313,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
                 .ok_or_else(|| Error::Usage(format!("unknown explanation key {key}")))?,
         ),
         Cmd::Schema { name } => output.report(&schema::get(&name)?),
+        Cmd::Update(args) => crate::update::run(args, output),
     }
 }
 
@@ -320,6 +321,7 @@ pub(crate) fn run() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     let options = || args.iter().skip(1).take_while(|a| *a != "--");
     let agent = options().any(|a| a == "--agent");
+    crate::update::start_background_check(&args, agent);
     let command = cli::with_help(Cli::command()).color(clap::ColorChoice::Never);
     let mut output = Output {
         agent,
@@ -368,7 +370,7 @@ pub(crate) fn run() -> ExitCode {
             Err(e) => Err(Error::Usage(e.to_string())),
         }
     });
-    match result {
+    let exit = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if agent {
@@ -380,5 +382,7 @@ pub(crate) fn run() -> ExitCode {
             }
             ExitCode::from(e.code())
         }
-    }
+    };
+    crate::update::maybe_notify(&args, agent);
+    exit
 }

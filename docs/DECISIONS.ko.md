@@ -204,3 +204,7 @@ D104. 모든 일에 한도가 있다. 클러스터 2^26개까지(더 큰 볼륨�
 D105. 형식 구조의 위치 값은 엔진 옆 `src/fs_fat/layout.rs`에 둔다. Ext가 `src/fs_ext/layout.rs`에 두는 것과 같다. 공개된 Microsoft 규격만 썼다. 「FAT: General Overview of On-Disk Format」 1.03(fatgen103)과 「exFAT file system specification」이다. GPL 소스(리눅스 fat·exfat 드라이버, dosfstools, exfatprogs)는 읽지 않았다. 새 의존성은 없다. 목록 파일 형식은 15판 그대로다. FAT 줄은 기존 후보 기록에 선택 칸 두 개(`details`, `reused_by`)를 더해 쓰며, 예전 줄에는 그 칸이 없을 뿐이다.
 
 D106. 명령마다 문은 하나다. `scan`, `filter`, `dump`, `inspect`, `plan`과 화면은 고른 범위를 먼저 보고 FAT·exFAT이면 `fs_fat::app`으로 보낸다. `journal`과 `timeline`은 `NO_JOURNAL`과 빈 목록으로 답한다. 꺼내기 과정은 `recover::stage`와 `recover::publish`로 나눠, 두 엔진이 임시 폴더, 해시 확인, manifest, 공개 과정을 함께 쓴다. 화면의 거르기 창은 결과가 FAT·exFAT 엔진에서 왔으면 그 엔진만 보여 주므로 Ext 화면은 바뀌지 않는다.
+
+## 자동 업데이트
+
+D107. `necrofs update`(별칭 `self-update`)는 `ureq`(`rustls`와 `webpki-roots` 내장 루트 인증서 사용)로 HTTPS를 통해 GitHub 릴리스를 조회한다. 시스템 OpenSSL에 기대지 않으므로 리눅스 정적 musl·macOS·Windows 실행 파일이 모두 같은 방식으로 동작한다. 내려받은 `.tar.gz`나 `.zip` 묶음은 풀기 전에 반드시 릴리스의 `SHA256SUMS`와 SHA-256을 대조하며, Unix에서는 기존 `tar` 크레이트로, Windows에서는 기존 `flate2` 크레이트 위에 올린 작은 경계 검사 ZIP 판독기로 실행 파일만 꺼낸 뒤 현재 실행 파일을 원자적으로 교체한다(Windows에서는 실행 중인 파일을 `.old`로 먼저 옮기고 실패 시 되돌림). 일반 대화형 CLI 명령에서는 하루에 한 번 백그라운드 스레드가 새 판 여부를 사용자 캐시에 기록하고 다음 출력에 한 줄로 알린다(`--agent` 모드, 파이프, TUI, `NECROFS_NO_UPDATE_CHECK` 설정 시 비활성, 오프라인에서 차단 없음). `scripts/third_party_licenses.py`에 `ISC`(`ring`·`rustls-webpki`)와 `CDLA-Permissive-2.0`(`webpki-roots`) 허가를 더해 `THIRD-PARTY-LICENSES.txt`에 함께 싣는다.

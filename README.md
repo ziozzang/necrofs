@@ -22,6 +22,15 @@ The programs are not signed. If macOS refuses to open it, run `xattr -d com.appl
 
 To build it yourself you need Rust (tested with 1.100) and a C compiler: `cargo build --release`.
 
+To update an installed binary from GitHub Releases (verifying `SHA256SUMS` before replacing):
+
+```sh
+necrofs update --check   # check whether a newer release exists
+necrofs update           # download, verify SHA-256, and replace this binary
+```
+
+Interactive CLI runs check for a newer release once per day in the background (silently skipped offline, in pipes, in `--agent` mode, in the TUI, or when `NECROFS_NO_UPDATE_CHECK=1` is set).
+
 ## Quick start
 
 Reading a disk needs administrator rights: use `sudo` on Linux and macOS, and a terminal opened with "Run as administrator" on Windows. An image file needs none.

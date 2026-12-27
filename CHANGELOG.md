@@ -11,6 +11,7 @@ Reads USB sticks, memory cards and camera cards (exFAT, FAT32, FAT16, FAT12) as 
 - Fragmented live files and folders are followed through the FAT. exFAT files stored in one piece are read from the run their entry records.
 - Damaged tables are compared copy against copy: the two FATs, the FAT32 backup boot sector, the exFAT backup boot region and its checksum. Loops, cuts and out-of-range links in cluster chains are stopped and reported.
 - A new confidence level, `RECORDED_RUN`, and a new engine, `directory` (`--filter engine:directory`). Files whose space a live file now uses are partial, and `reused_by` names that file.
+- `necrofs update` (`self-update`): checks GitHub Releases for a newer build, verifies its SHA-256 against `SHA256SUMS`, unpacks the archive, and replaces the running executable. Interactive CLI commands also run a non-blocking daily background check and print a one-line notice when a newer release exists (disabled in `--agent` mode, pipes, TUI, or when `NECROFS_NO_UPDATE_CHECK` is set).
 
 ### Known limits
 

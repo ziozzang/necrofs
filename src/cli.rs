@@ -126,6 +126,9 @@ pub(crate) enum Cmd {
         #[arg(long)]
         target: Option<PathBuf>,
     },
+    /// Replace this executable with a newer GitHub release verified against SHA256SUMS.
+    #[command(visible_alias = "self-update")]
+    Update(crate::update::UpdateArgs),
 }
 
 #[derive(clap::Args)]
@@ -493,9 +496,20 @@ const HELP: &[ManualEntry] = &[
         "--source copy.img",
         "--source copy.img --target restored"
     ),
+    entry!(
+        "update",
+        "Checks GitHub Releases for a newer necrofs build and replaces the running executable after verifying its SHA-256 against SHA256SUMS. Pass --check to inspect without changing anything. Set NECROFS_NO_UPDATE_CHECK=1 to disable the daily background update notice.",
+        "workflow",
+        "--check",
+        "",
+        "--version v0.4.0 --force"
+    ),
 ];
 
 pub(crate) fn command_name(name: &str) -> Option<&'static str> {
+    if name == "self-update" {
+        return Some("update");
+    }
     HELP.iter().find(|e| e.name == name).map(|e| e.name)
 }
 

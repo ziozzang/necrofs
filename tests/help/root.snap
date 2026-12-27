@@ -19,6 +19,7 @@ Commands:
   explain      Explain a status, warning, exit code, engine, filter or manifest field
   schema       Print a JSON Schema for a report or protocol message
   doctor       Inspect source access, mount state, target space and optional export tools
+  update       Replace this executable with a newer GitHub release verified against SHA256SUMS [alias: self-update]
   help         Print this message or the help of the given subcommand(s)
 
 Options:
