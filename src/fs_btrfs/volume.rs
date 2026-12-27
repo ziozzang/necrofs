@@ -395,6 +395,7 @@ pub(crate) struct Volume {
     pub subvolumes: Vec<SubvolumeInfo>,
     pub warnings: Vec<String>,
     pub orphan_scan_limited: bool,
+    pub backup_root_rollback_gen: Option<u64>,
     plans: Vec<FilePlan>,
 }
 
@@ -412,13 +413,13 @@ impl Volume {
         progress: &Progress,
         scan_orphans: bool,
     ) -> Result<Self> {
-        let (sb, sb_copies, mut warnings) = load_best(media)?;
+        let (mut sb, sb_copies, mut warnings) = load_best(media)?;
         let (mut chunks, sys_warnings) = ChunkMap::from_sys_chunk_array(&sb.sys_chunk_array);
         warnings.extend(sys_warnings);
 
         let mut live_logical_nodes = BTreeSet::new();
         let mut live_physical_nodes = BTreeSet::new();
-        warnings.extend(chunks.load_chunk_tree(media, &sb, &mut live_logical_nodes));
+        let chunk_warnings = chunks.load_chunk_tree(media, &sb, &mut live_logical_nodes);
         let media_len = media.len();
         for &logical in &live_logical_nodes {
             for phys in chunks.physical_copies(logical, sb.dev_id, media_len) {
@@ -427,43 +428,130 @@ impl Volume {
         }
 
         // Parse Root Tree for subvolumes, snapshots, and ROOT_REF names.
-        let mut raw_roots: BTreeMap<u64, (u64, RawRootItem)> = BTreeMap::new();
-        let mut root_refs: BTreeMap<u64, (u64, String)> = BTreeMap::new();
-        btree::walk_tree(
+        let (mut raw_roots, mut root_refs, root_issues, root_fatal) = load_root_tree(
             media,
             &chunks,
             &sb,
             sb.root,
             &mut live_logical_nodes,
             &mut live_physical_nodes,
-            |_hdr, items| {
-                for item in items {
-                    match item.key.key_type {
-                        L::KEY_ROOT_ITEM => {
-                            let id = item.key.objectid;
-                            if (id == L::FS_TREE_OBJECTID
-                                || (L::FIRST_FREE_OBJECTID..=L::LAST_FREE_OBJECTID).contains(&id))
-                                && let Some(ri) = RawRootItem::parse(&item.data)
-                            {
-                                let replace = raw_roots
-                                    .get(&id)
-                                    .is_none_or(|(prev_off, _)| item.key.offset >= *prev_off);
-                                if replace {
-                                    raw_roots.insert(id, (item.key.offset, ri));
-                                }
-                            }
-                        }
-                        L::KEY_ROOT_REF => {
-                            if let Some(name) = parse_root_ref_name(&item.data) {
-                                root_refs.insert(item.key.offset, (item.key.objectid, name));
-                            }
-                        }
-                        _ => {}
+        );
+
+        let mut primary_fs_unreadable = false;
+        if !root_fatal && !raw_roots.is_empty() {
+            let probe_target = raw_roots
+                .get(&L::FS_TREE_OBJECTID)
+                .map(|(_, ri)| ri.bytenr)
+                .or_else(|| raw_roots.values().next().map(|(_, ri)| ri.bytenr));
+            if let Some(bytenr) = probe_target {
+                let (inodes, fatal) = probe_fs_tree_readable(media, &chunks, &sb, bytenr);
+                primary_fs_unreadable = fatal && inodes == 0;
+            }
+        }
+
+        let mut backup_root_rollback_gen: Option<u64> = None;
+        if (root_fatal || raw_roots.is_empty() || primary_fs_unreadable)
+            && !sb.backup_roots.is_empty()
+        {
+            let mut candidates = sb.backup_roots.clone();
+            candidates.sort_by(|a, b| {
+                b.tree_root_gen
+                    .cmp(&a.tree_root_gen)
+                    .then_with(|| b.chunk_root_gen.cmp(&a.chunk_root_gen))
+            });
+            for br in candidates {
+                if br.tree_root == sb.root
+                    && (br.chunk_root == 0 || br.chunk_root == sb.chunk_root)
+                    && (br.fs_root == 0 || !primary_fs_unreadable)
+                {
+                    continue;
+                }
+                let mut cand_sb = sb.clone();
+                cand_sb.root = br.tree_root;
+                cand_sb.root_level = br.tree_root_level;
+                cand_sb.generation = br.tree_root_gen;
+                let mut cand_logical = BTreeSet::new();
+                let mut cand_physical = BTreeSet::new();
+                let cand_chunks = if br.chunk_root != 0 && br.chunk_root != sb.chunk_root {
+                    cand_sb.chunk_root = br.chunk_root;
+                    cand_sb.chunk_root_level = br.chunk_root_level;
+                    let (mut cm, _) = ChunkMap::from_sys_chunk_array(&cand_sb.sys_chunk_array);
+                    let cw = cm.load_chunk_tree(media, &cand_sb, &mut cand_logical);
+                    if cw.is_empty() && !cm.all_chunks().is_empty() {
+                        cm
+                    } else {
+                        cand_logical = live_logical_nodes.clone();
+                        cand_physical = live_physical_nodes.clone();
+                        chunks.clone()
+                    }
+                } else {
+                    cand_logical = live_logical_nodes.clone();
+                    cand_physical = live_physical_nodes.clone();
+                    chunks.clone()
+                };
+                for &logical in &cand_logical {
+                    for phys in cand_chunks.physical_copies(logical, cand_sb.dev_id, media_len) {
+                        cand_physical.insert(phys);
                     }
                 }
-            },
-            |issue| push_walk_issue(&mut warnings, "root tree", issue),
-        );
+                let (mut cand_roots, cand_refs, _cand_issues, cand_fatal) = load_root_tree(
+                    media,
+                    &cand_chunks,
+                    &cand_sb,
+                    cand_sb.root,
+                    &mut cand_logical,
+                    &mut cand_physical,
+                );
+                if cand_fatal || cand_roots.is_empty() {
+                    continue;
+                }
+                // Check that the FS tree is readable (falling back to `br.fs_root` if recorded).
+                let mut fs_ok = false;
+                if let Some((_off, ri)) = cand_roots.get_mut(&L::FS_TREE_OBJECTID) {
+                    let (inodes, fatal) =
+                        probe_fs_tree_readable(media, &cand_chunks, &cand_sb, ri.bytenr);
+                    if !fatal && inodes > 0 {
+                        fs_ok = true;
+                    } else if br.fs_root != 0 && br.fs_root != ri.bytenr {
+                        let (fb_inodes, fb_fatal) =
+                            probe_fs_tree_readable(media, &cand_chunks, &cand_sb, br.fs_root);
+                        if !fb_fatal && fb_inodes > 0 {
+                            ri.bytenr = br.fs_root;
+                            ri.level = br.fs_root_level;
+                            ri.generation = br.fs_root_gen;
+                            fs_ok = true;
+                        }
+                    }
+                } else if let Some((_, ri)) = cand_roots.values().next() {
+                    let (inodes, fatal) =
+                        probe_fs_tree_readable(media, &cand_chunks, &cand_sb, ri.bytenr);
+                    fs_ok = !fatal && inodes > 0;
+                }
+                if !fs_ok {
+                    continue;
+                }
+                let orig_root = sb.root;
+                let orig_gen = sb.generation;
+                warnings.push(format!(
+                    "BTRFS_BACKUP_ROOT_ROLLBACK root tree at logical {orig_root} (generation {orig_gen}) is corrupted or unreadable; rolled back to backup root at logical {} (generation {}).",
+                    br.tree_root, br.tree_root_gen
+                ));
+                sb = cand_sb;
+                chunks = cand_chunks;
+                live_logical_nodes = cand_logical;
+                live_physical_nodes = cand_physical;
+                raw_roots = cand_roots;
+                root_refs = cand_refs;
+                backup_root_rollback_gen = Some(br.tree_root_gen);
+                break;
+            }
+        }
+        if backup_root_rollback_gen.is_none() {
+            warnings.extend(chunk_warnings);
+            for issue in root_issues {
+                push_walk_issue(&mut warnings, "root tree", issue);
+            }
+        }
 
         let mut phase = progress.phase(
             "btrfs_trees",
@@ -803,6 +891,7 @@ impl Volume {
             subvolumes,
             warnings,
             orphan_scan_limited,
+            backup_root_rollback_gen,
             plans,
         })
     }
@@ -1287,8 +1376,111 @@ impl Volume {
             "journal": false,
             "deleted_candidates": self.plans.iter().filter(|p| p.engine != Engine::Live).count(),
             "orphan_scan_limited": self.orphan_scan_limited,
+            "backup_root_rollback_generation": self.backup_root_rollback_gen,
         })
     }
+}
+
+type RootTreeScan = (
+    BTreeMap<u64, (u64, RawRootItem)>,
+    BTreeMap<u64, (u64, String)>,
+    Vec<WalkIssue>,
+    bool,
+);
+
+fn is_fatal_walk_issue(issue: &WalkIssue) -> bool {
+    matches!(
+        issue,
+        WalkIssue::Unreadable { .. } | WalkIssue::BadChecksum { .. } | WalkIssue::Corrupt { .. }
+    )
+}
+
+fn load_root_tree(
+    media: &mut impl Media,
+    chunks: &ChunkMap,
+    sb: &Superblock,
+    root_bytenr: u64,
+    live_logical: &mut BTreeSet<u64>,
+    live_physical: &mut BTreeSet<u64>,
+) -> RootTreeScan {
+    let mut raw_roots: BTreeMap<u64, (u64, RawRootItem)> = BTreeMap::new();
+    let mut root_refs: BTreeMap<u64, (u64, String)> = BTreeMap::new();
+    let mut issues = Vec::new();
+    let mut fatal = false;
+    btree::walk_tree(
+        media,
+        chunks,
+        sb,
+        root_bytenr,
+        live_logical,
+        live_physical,
+        |_hdr, items| {
+            for item in items {
+                match item.key.key_type {
+                    L::KEY_ROOT_ITEM => {
+                        let id = item.key.objectid;
+                        if (id == L::FS_TREE_OBJECTID
+                            || (L::FIRST_FREE_OBJECTID..=L::LAST_FREE_OBJECTID).contains(&id))
+                            && let Some(ri) = RawRootItem::parse(&item.data)
+                        {
+                            let replace = raw_roots
+                                .get(&id)
+                                .is_none_or(|(prev_off, _)| item.key.offset >= *prev_off);
+                            if replace {
+                                raw_roots.insert(id, (item.key.offset, ri));
+                            }
+                        }
+                    }
+                    L::KEY_ROOT_REF => {
+                        if let Some(name) = parse_root_ref_name(&item.data) {
+                            root_refs.insert(item.key.offset, (item.key.objectid, name));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        },
+        |issue| {
+            if is_fatal_walk_issue(&issue) {
+                fatal = true;
+            }
+            issues.push(issue);
+        },
+    );
+    (raw_roots, root_refs, issues, fatal)
+}
+
+fn probe_fs_tree_readable(
+    media: &mut impl Media,
+    chunks: &ChunkMap,
+    sb: &Superblock,
+    fs_bytenr: u64,
+) -> (usize, bool) {
+    let mut dummy_logical = BTreeSet::new();
+    let mut dummy_physical = BTreeSet::new();
+    let mut inodes = 0usize;
+    let mut fatal = false;
+    btree::walk_tree(
+        media,
+        chunks,
+        sb,
+        fs_bytenr,
+        &mut dummy_logical,
+        &mut dummy_physical,
+        |_hdr, items| {
+            for item in items {
+                if item.key.key_type == L::KEY_INODE_ITEM {
+                    inodes += 1;
+                }
+            }
+        },
+        |issue| {
+            if is_fatal_walk_issue(&issue) {
+                fatal = true;
+            }
+        },
+    );
+    (inodes, fatal)
 }
 
 struct RawRootItem {

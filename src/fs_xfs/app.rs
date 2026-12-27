@@ -28,14 +28,22 @@ const WATCHED: u64 = 64 << 10;
 /// Notice emitted honestly describing XFS read-only recovery semantics.
 pub(crate) const XFS_NOTICE: &str = "XFS_EVIDENCE XFS recovery reads v4/v5 superblocks, AG headers, B+trees, the circular journal log, and unlinked inode chunks read-only without mounting. Committed journal records passing CRC32C are marked VERIFIED; unlinked inodes without journal records are marked UNVERIFIED (MAPPED_ORPHAN).";
 
-/// True when the selected range starts with a valid XFS superblock (`"XFSB"`).
+/// True when the selected range starts with a valid XFS superblock (`"XFSB"`) or has a
+/// valid secondary AG1 backup superblock.
 pub(crate) fn is_xfs(reader: &BlockReader) -> bool {
     let take = usize::try_from(reader.length.min(512)).unwrap_or(0);
     if take < super::layout::SB_MIN_SIZE_V4 {
         return false;
     }
     let mut head = vec![0u8; take];
-    reader.read_shared(0, &mut head).is_ok() && probe(&head).is_some()
+    if reader.read_shared(0, &mut head).is_ok() && probe(&head).is_some() {
+        return true;
+    }
+    if reader.is_remote() {
+        return false;
+    }
+    super::Superblock::find_backup_at(reader.length, |at, buf| reader.read_shared(at, buf).ok())
+        .is_some()
 }
 
 fn watch<'a>(source: &'a Source, reader: &mut BlockReader) -> Result<Sentinel<'a>> {

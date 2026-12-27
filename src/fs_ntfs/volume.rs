@@ -132,6 +132,10 @@ fn open_boot(media: &mut impl Media, warnings: &mut Vec<String>) -> Result<BootG
             "NTFS_BACKUP_BOOT_SECTOR the primary boot sector is unreadable or damaged; the backup boot sector at the end of the volume was used."
                 .into(),
         );
+        warnings.push(
+            "FALLBACK_BACKUP_BOOT_SECTOR the primary NTFS VBR is unusable; recovered using the backup VBR at the end of the volume."
+                .into(),
+        );
         return Ok(backup);
     }
     Err(invalid("not a valid NTFS volume"))

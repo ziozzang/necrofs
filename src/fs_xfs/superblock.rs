@@ -454,6 +454,132 @@ impl Superblock {
         Ok(sb)
     }
 
+    /// Read the primary superblock at byte 0, automatically falling back to a validated
+    /// secondary `XFSB` AG1 superblock when sector 0 is zeroed, corrupt, or fails v5 CRC32C.
+    pub(crate) fn read_primary_or_backup(
+        media: &mut impl Media,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self> {
+        let mut primary_warnings = Vec::new();
+        match Self::read_primary(media, &mut primary_warnings) {
+            Ok(sb) => {
+                if sb.crc_ok == Some(false)
+                    && sb.agcount >= 2
+                    && let Ok(mut backup) = sb.read_backup(media, 1)
+                    && backup.crc_ok == Some(true)
+                    && backup.rootino != 0
+                    && backup.rootino != u64::MAX
+                {
+                    backup.superblock_source = "backup_fallback";
+                    warnings.extend(primary_warnings);
+                    warnings.push(
+                        "FALLBACK_BACKUP_SUPERBLOCK primary v5 XFS superblock failed CRC32C; recovered using backup AG1 superblock."
+                            .into(),
+                    );
+                    if backup.needs_repair() {
+                        warnings
+                            .push("NEEDS_RECOVERY v5 superblock has NEEDSREPAIR flag set.".into());
+                    }
+                    return Ok(backup);
+                }
+                warnings.extend(primary_warnings);
+                Ok(sb)
+            }
+            Err(primary_err) => {
+                let Some(backup) =
+                    Self::find_backup_at(media.len(), |at, buf| media.read(at, buf).ok())
+                else {
+                    return Err(primary_err);
+                };
+                warnings.push(
+                    "FALLBACK_BACKUP_SUPERBLOCK primary XFS superblock at sector 0 is missing or corrupted; recovered using backup AG1 superblock."
+                        .into(),
+                );
+                if backup.needs_repair() {
+                    warnings.push("NEEDS_RECOVERY v5 superblock has NEEDSREPAIR flag set.".into());
+                }
+                if backup.versionnum & L::SB_VERSION_DIRV2BIT == 0 {
+                    warnings.push(
+                        "XFS_DIRV1_UNSUPPORTED legacy directory v1 format is not supported.".into(),
+                    );
+                }
+                Ok(backup)
+            }
+        }
+    }
+
+    /// Scan bounded candidate AG1 offsets for a valid secondary `XFSB` superblock.
+    ///
+    /// Verifies `agblocks * blocksize == candidate_offset`, `agcount >= 2`, a populated
+    /// `sb_rootino`, and v5 CRC32C when `version == 5`. Marks `superblock_source` as
+    /// `"backup_fallback"`.
+    pub(crate) fn find_backup_at<F>(volume_len: u64, mut read_at: F) -> Option<Self>
+    where
+        F: FnMut(u64, &mut [u8]) -> Option<()>,
+    {
+        if volume_len < 4096 {
+            return None;
+        }
+        const MAX_BACKUP_PROBES: usize = 1024;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut exhausted = false;
+        let mut try_off = |off: u64, exhausted: &mut bool| -> Option<Self> {
+            if off < 512 || off.checked_add(512).is_none_or(|e| e > volume_len) {
+                return None;
+            }
+            if seen.len() >= MAX_BACKUP_PROBES {
+                *exhausted = true;
+                return None;
+            }
+            if !seen.insert(off) {
+                return None;
+            }
+            parse_backup_candidate(volume_len, off, &mut read_at)
+        };
+
+        // Tier 1: powers of two (16 KiB .. 1 TiB).
+        for shift in 14..=40u32 {
+            let off = 1u64 << shift;
+            if off >= volume_len {
+                break;
+            }
+            if let Some(sb) = try_off(off, &mut exhausted) {
+                return Some(sb);
+            }
+        }
+        // Tier 2: common AG counts dividing the volume length.
+        for agcount in [2u64, 3, 4, 5, 6, 8, 12, 16, 32] {
+            let floor_off = (volume_len / agcount) & !511u64;
+            if let Some(sb) = try_off(floor_off, &mut exhausted) {
+                return Some(sb);
+            }
+            for bs in [4096u64, 512] {
+                let ceil_off = (volume_len / bs).div_ceil(agcount).saturating_mul(bs);
+                if let Some(sb) = try_off(ceil_off, &mut exhausted) {
+                    return Some(sb);
+                }
+            }
+        }
+        // Tier 3: bounded 64 KiB aligned scan (first 16 MiB), then 1 MiB scan (up to 512 MiB).
+        let fine_end = volume_len.min(16u64 << 20);
+        let mut off = 64u64 << 10;
+        while off < fine_end && !exhausted {
+            if let Some(sb) = try_off(off, &mut exhausted) {
+                return Some(sb);
+            }
+            off = off.saturating_add(64u64 << 10);
+        }
+        let coarse_end = volume_len.min(512u64 << 20);
+        let mut off = 16u64 << 20;
+        while off < coarse_end && !exhausted {
+            if let Some(sb) = try_off(off, &mut exhausted) {
+                return Some(sb);
+            }
+            off = off.saturating_add(1u64 << 20);
+        }
+        None
+    }
+
     /// Read the backup superblock from sector 0 of allocation group `agno`.
     pub(crate) fn read_backup(&self, media: &mut impl Media, agno: u32) -> Result<Self> {
         let off = self
@@ -484,4 +610,47 @@ impl Superblock {
             && self.logblocks == other.logblocks
             && self.uuid == other.uuid
     }
+}
+
+/// Read and strictly validate one candidate AG1 backup XFS superblock at `off`.
+fn parse_backup_candidate<F>(volume_len: u64, off: u64, read_at: &mut F) -> Option<Superblock>
+where
+    F: FnMut(u64, &mut [u8]) -> Option<()>,
+{
+    let mut peek = [0u8; 512];
+    read_at(off, &mut peek)?;
+    if be32(&peek, L::SB_MAGICNUM) != Some(L::SB_MAGIC) {
+        return None;
+    }
+    let sectsize = be16(&peek, L::SB_SECTSIZE)?;
+    if !(L::MIN_SECTOR_SIZE..=L::MAX_SECTOR_SIZE).contains(&sectsize) || !sectsize.is_power_of_two()
+    {
+        return None;
+    }
+    let mut sb = if sectsize > 512 {
+        let sector_bytes = u64::from(sectsize);
+        if off.checked_add(sector_bytes)? > volume_len {
+            return None;
+        }
+        let mut full = vec![0u8; usize::from(sectsize)];
+        read_at(off, &mut full)?;
+        Superblock::parse(&full, volume_len).ok()?
+    } else {
+        Superblock::parse(&peek, volume_len).ok()?
+    };
+    if sb.agcount < 2 {
+        return None;
+    }
+    let ag_bytes = u64::from(sb.agblocks).checked_mul(u64::from(sb.blocksize))?;
+    if ag_bytes != off {
+        return None;
+    }
+    if sb.is_v5() && sb.crc_ok != Some(true) {
+        return None;
+    }
+    if sb.rootino == 0 || sb.rootino == u64::MAX {
+        return None;
+    }
+    sb.superblock_source = "backup_fallback";
+    Some(sb)
 }

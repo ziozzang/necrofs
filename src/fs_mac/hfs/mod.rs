@@ -186,6 +186,21 @@ fn wrapper_bounds(mdb: &[u8], region_len: u64) -> Option<(u64, u64)> {
     Some((offset, len))
 }
 
+/// Probe the HFS+/HFSX Alternate Volume Header 1024 bytes before the end of a region.
+pub(crate) fn probe_alternate_at<F>(region_len: u64, mut read_at: F) -> Option<MacKind>
+where
+    F: FnMut(u64, &mut [u8]) -> Option<()>,
+{
+    if region_len < L::ALT_VH_FROM_END + L::VH_SIZE as u64 {
+        return None;
+    }
+    let at = region_len.checked_sub(L::ALT_VH_FROM_END)?;
+    let mut alt = [0u8; L::VH_SIZE];
+    read_at(at, &mut alt)?;
+    let vh = VolumeHeader::parse(&alt, 0, region_len, "alternate")?;
+    Some(vh.kind)
+}
+
 /// Recognize an HFS+ or HFSX volume (or HFS-wrapped HFS+) in the first bytes of a region.
 pub(crate) fn probe_head(head: &[u8]) -> Option<(MacKind, u64)> {
     let at = L::VH_OFFSET as usize;
@@ -241,6 +256,10 @@ pub(crate) fn open_volume_header(
                     "BACKUP_SUPERBLOCK the primary HFS+ volume header inside the HFS wrapper is damaged; the alternate volume header was used."
                         .into(),
                 );
+                warnings.push(
+                    "FALLBACK_ALTERNATE_VOLUME_HEADER the primary HFS+ volume header inside the HFS wrapper is unusable; recovered using the alternate volume header."
+                        .into(),
+                );
                 return Ok(vh);
             }
         }
@@ -252,6 +271,10 @@ pub(crate) fn open_volume_header(
         if let Some(vh) = VolumeHeader::parse(&alt, 0, region_len, "alternate") {
             warnings.push(
                 "BACKUP_SUPERBLOCK the primary HFS+ volume header is damaged; the alternate volume header was used."
+                    .into(),
+            );
+            warnings.push(
+                "FALLBACK_ALTERNATE_VOLUME_HEADER the primary HFS+ volume header is unusable; recovered using the alternate volume header."
                     .into(),
             );
             return Ok(vh);
