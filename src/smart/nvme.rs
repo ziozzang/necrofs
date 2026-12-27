@@ -135,6 +135,7 @@ fn u32_le(buf: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 fn u64_le(buf: &[u8], off: usize) -> u64 {
     let mut b = [0u8; 8];
     b.copy_from_slice(&buf[off..off + 8]);
@@ -167,6 +168,7 @@ fn clean_ascii(bytes: &[u8]) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 fn hex_if_nonzero(bytes: &[u8]) -> Option<String> {
     if bytes.iter().all(|&b| b == 0) {
         return None;
@@ -205,6 +207,7 @@ pub(crate) fn parse_identify_controller(buf: &[u8]) -> Result<NvmeIdentifyContro
 }
 
 /// Parse a 4096-byte NVMe Identify Namespace (`CNS = 0x00`) buffer.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn parse_identify_namespace(buf: &[u8]) -> Result<NvmeIdentifyNamespace> {
     if buf.len() < IDENTIFY_LEN {
         return Err(Error::Invalid(format!(
