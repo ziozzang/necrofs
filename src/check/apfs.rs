@@ -224,9 +224,14 @@ pub(crate) fn check(reader: &BlockReader) -> FsCheckOutcome {
 
     // Check checkpoint descriptor ring.
     let mut best_nx = base_nx.clone();
-    let desc_blocks = usize::try_from(base_nx.xp_desc_blocks)
-        .unwrap_or(0)
-        .min(L::MAX_CHECKPOINTS);
+    let desc_is_physical = (base_nx.xp_desc_blocks & 0x8000_0000) == 0;
+    let desc_blocks = if desc_is_physical {
+        usize::try_from(base_nx.xp_desc_blocks)
+            .unwrap_or(0)
+            .min(L::MAX_CHECKPOINTS)
+    } else {
+        0
+    };
     let mut seen_xids: Vec<(u64, u64)> = vec![(base_nx.paddr, base_nx.xid)];
     if desc_blocks > 0 && base_nx.xp_desc_base < base_nx.block_count {
         for i in 0..desc_blocks {

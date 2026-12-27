@@ -97,14 +97,14 @@ All values are big endian except the HFS+ journal when its `endian` marker at of
 
 ## APFS (Apple File System Reference)
 
-All values are little endian. Offsets are taken exclusively from Apple's public "Apple File System Reference" specification and Apple's open-source BSD-3-Clause LZFSE reference (`docs/licenses/lzfse.txt`). No GPL source was read. Every row was checked only against synthetic images built in tests, not against a container written by macOS.
+All values are little endian. Offsets are taken exclusively from Apple's public "Apple File System Reference" specification and Apple's open-source BSD-3-Clause LZFSE reference (`docs/licenses/lzfse.txt`). No GPL source was read. Synthetic tests live in `src/fs_mac/tests.rs` (including `OMAP_VAL_DELETED` tombstone handling, `apfs_num_snapshots` at `0xD8`, and virtual `xp_desc_blocks` MSB guarding); real macOS `hdiutil create -fs APFS` (`UDRW` and `UDZO`) verification lives in `tests/os_interop.rs::real_macos_apfs_hdiutil_interop` and runs in `.github/workflows/portable.yml` (`interop (macos-latest)`).
 
 | Structure | Fields (byte offset, width) | Evidence |
 |---|---|---|
 | `obj_phys_t` (32 B) | Fletcher-64 checksum 0x00/u64 (computed over bytes 8..end mod `0xFFFFFFFF`), oid 0x08/u64, xid 0x10/u64, type 0x18/u32 (low 16 bits), subtype 0x1C/u32 | Apple File System Reference |
 | `nx_superblock_t` | magic `"NXSB"` 0x20/u32, block_size 0x24/u32, block_count 0x28/u64, UUID 0x48/16 B, xp_desc_blocks 0x68/u32, xp_desc_base 0x70/u64, xp_desc_index 0x88/u32, xp_desc_len 0x8C/u32, spaceman_oid 0x98/u64, omap_oid 0xA0/u64, max_file_systems 0xB4/u32, fs_oid[] 0xB8 | Apple File System Reference |
 | `omap_phys_t` (88 B) | flags 0x20/u32, tree_oid 0x30/u64. Keys: `(oid u64, xid u64)`; values: `(flags u32, size u32, paddr u64)` | Apple File System Reference |
-| `apfs_superblock_t` | magic `"APSB"` 0x20/u32, fs_index 0x24/u32, meta_crypto 0x60 (20 B), omap_oid 0x80/u64, root_tree_oid 0x88/u64, extentref_tree_oid 0x90/u64, snap_meta_tree_oid 0x98/u64, num_snapshots 0xE0/u64, vol_uuid 0xF0/16 B, fs_flags 0x108/u64 (`0x01` unencrypted, `0x08` one-key, `0x10` keybag), volname 0x2C0/256 B | Apple File System Reference |
+| `apfs_superblock_t` | magic `"APSB"` 0x20/u32, fs_index 0x24/u32, meta_crypto 0x60 (20 B), omap_oid 0x80/u64, root_tree_oid 0x88/u64, extentref_tree_oid 0x90/u64, snap_meta_tree_oid 0x98/u64, num_snapshots 0xD8/u64, vol_uuid 0xF0/16 B, fs_flags 0x108/u64 (`0x01` unencrypted, `0x08` one-key, `0x10` keybag), volname 0x2C0/256 B | Apple File System Reference |
 | `btree_node_phys_t` (56 B) | flags 0x20/u16 (1 root, 2 leaf, 4 fixed KV), level 0x22/u16, nkeys 0x24/u32, table_space 0x28 (off/len u16), free_space 0x2C; TOC at 0x38 (4 B `kvoff_t` or 8 B `kvloc_t`); `btree_info_t` (40 B) at end of root node | Apple File System Reference |
 | FS-tree records | key header u64: upper 4 bits type (1 snap meta, 3 inode, 4 xattr, 8 file extent, 9 drec), lower 60 bits object id. Inode (92 B + `xf_blob_t`), hashed drec (len/hash u32 + UTF-8 name), file extent (logical u64 -> len/flags u64 + phys_block u64), xattr (embedded or stream dstream_id), snapshot metadata (sblock_oid, name) | Apple File System Reference |
 | `com.apple.decmpfs` | magic `"fpmc"` 0x00/u32, compression_type 0x04/u32 (3/4 zlib, 7/8 LZVN, 11/12 LZFSE), uncompressed_size 0x08/u64. Type 4 uses BE resource fork header + LE `(off, len)` chunk table; types 8/12 use LE u32 chunk offset table. LZFSE supports `bvx-`, `bvxn`, `bvx1`, `bvx2`, `bvx$` | Apple BSD-3-Clause LZFSE reference (`docs/licenses/lzfse.txt`) |
@@ -213,7 +213,7 @@ Read-only volume assembly and user-supplied-key decryption layers live in `src/d
 
 ## ZFS, ISO 9660, UDF, and SquashFS v4 (`src/fs_zfs/`, `src/fs_iso/`, `src/fs_squashfs/`)
 
-All four read-only filesystems are implemented in pure Rust strictly from public specifications (zero CDDL/GPL source, zero new external crates; reusing `flate2`, `zstd`, `sha2`, and pure-Rust LZ4 from `src/disk/container/forensic_codecs.rs`). Every entry was verified against synthetic images in `tests/zfs_iso_squashfs.rs` (not yet compared with images produced by `zpool`, `genisoimage`, `mkudffs`, or `mksquashfs`).
+All four read-only filesystems are implemented in pure Rust strictly from public specifications (zero CDDL/GPL source, zero new external crates; reusing `flate2`, `zstd`, `sha2`, and pure-Rust LZ4 from `src/disk/container/forensic_codecs.rs`). Synthetic tests live in `tests/zfs_iso_squashfs.rs`. Real OS tool interoperability in `tests/os_interop.rs` covers ISO 9660 + Joliet + Rock Ridge (verified locally against `xorriso 1.5.6` including pure Joliet and shared-LBA empty files), SquashFS v4 (`mksquashfs -comp gzip|lz4|zstd`), and UDF (`mkudffs --utf8 --media-type=hd`, or `genisoimage -udf`), and runs on `ubuntu-latest` CI via `.github/workflows/portable.yml` (`squashfs-tools xorriso udftools`). OpenZFS remains verified against spec-synthetic images unless `zpool` and `/dev/zfs` are available on the host.
 
 | Filesystem | Key structures & fields (offset, width) | Public specification |
 |---|---|---|

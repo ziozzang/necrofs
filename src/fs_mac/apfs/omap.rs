@@ -213,6 +213,7 @@ where
 pub(crate) struct OmapEntry {
     pub oid: u64,
     pub xid: u64,
+    pub flags: u32,
     pub paddr: u64,
 }
 
@@ -251,14 +252,20 @@ impl ObjectMap {
             if kv.key.len() < L::OMAP_KEY_SIZE || kv.val.len() < L::OMAP_VAL_SIZE {
                 continue;
             }
-            let (Some(oid), Some(xid), Some(paddr)) = (
+            let (Some(oid), Some(xid), Some(flags), Some(paddr)) = (
                 le64(&kv.key, L::OMAP_KEY_OID),
                 le64(&kv.key, L::OMAP_KEY_XID),
+                le32(&kv.val, L::OMAP_VAL_FLAGS),
                 le64(&kv.val, L::OMAP_VAL_PADDR),
             ) else {
                 continue;
             };
-            entries.push(OmapEntry { oid, xid, paddr });
+            entries.push(OmapEntry {
+                oid,
+                xid,
+                flags,
+                paddr,
+            });
         }
         entries.sort_by(|a, b| a.oid.cmp(&b.oid).then_with(|| a.xid.cmp(&b.xid)));
         Ok(Self { entries })
@@ -267,22 +274,58 @@ impl ObjectMap {
     /// Resolve virtual `oid` at transaction `max_xid` (returning the entry with the highest
     /// `xid <= max_xid`).
     pub(crate) fn resolve(&self, oid: u64, max_xid: u64) -> Option<u64> {
-        let mut best: Option<(u64, u64)> = None;
+        let mut best: Option<(u64, u32, u64)> = None;
         let idx = self.entries.partition_point(|e| e.oid < oid);
         for e in &self.entries[idx..] {
             if e.oid != oid {
                 break;
             }
-            if e.xid <= max_xid && best.is_none_or(|(bx, _)| e.xid >= bx) {
-                best = Some((e.xid, e.paddr));
+            if e.xid <= max_xid && best.is_none_or(|(bx, _, _)| e.xid >= bx) {
+                best = Some((e.xid, e.flags, e.paddr));
             }
         }
-        best.map(|(_, p)| p)
+        best.and_then(|(_, flags, p)| ((flags & L::OMAP_VAL_DELETED) == 0 && p != 0).then_some(p))
     }
 
     /// Resolve virtual `oid` to its latest known physical address regardless of `xid`.
     #[allow(dead_code)]
     pub(crate) fn resolve_latest(&self, oid: u64) -> Option<u64> {
         self.resolve(oid, u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_honors_deleted_flag_and_zero_paddr() {
+        let omap = ObjectMap {
+            entries: vec![
+                OmapEntry {
+                    oid: 10,
+                    xid: 1,
+                    flags: 0,
+                    paddr: 42,
+                },
+                OmapEntry {
+                    oid: 10,
+                    xid: 3,
+                    flags: L::OMAP_VAL_DELETED,
+                    paddr: 0,
+                },
+                OmapEntry {
+                    oid: 11,
+                    xid: 2,
+                    flags: 0,
+                    paddr: 0,
+                },
+            ],
+        };
+        assert_eq!(omap.resolve(10, 2), Some(42));
+        assert_eq!(omap.resolve(10, 3), None);
+        assert_eq!(omap.resolve_latest(10), None);
+        assert_eq!(omap.resolve(11, 5), None);
+        assert_eq!(L::APSB_NUM_SNAPSHOTS, 0xD8);
     }
 }
