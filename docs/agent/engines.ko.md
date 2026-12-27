@@ -23,3 +23,7 @@ FAT와 exFAT에는 이런 흔적이 없다. 유일한 엔진 `directory`는 삭�
 HFS+와 HFSX는 `engine:journal`로 원형 저널 전체를 훑는다. TN1150 검사합이 맞는 삭제 전 목록·조각 기록은 전체 조각이 남았을 때 `EXACT_EXTENT`가 되며, 덮였거나 손상된 저널은 `JOURNAL_WRAPPED`·`JOURNAL_DAMAGED`로 알린다. APFS는 세 단계를 쓴다: `snapshot`(`SNAPSHOT`, 가장 높음), `checkpoint`(`CHECKPOINT`, 높음), `orphan`(`MAPPED_ORPHAN`, 중간, 절대 VERIFIED 아님). 암호화된 APFS는 `ENCRYPTED_APFS`로 멈춘다.
 
 NTFS는 `mft` 엔진으로 지워진 MFT 기록(`IN_USE` 해제, USA 픽스업 검증), `$Bitmap`, `$Extend\$UsnJrnl:$J`(V2/V3, 앞쪽 sparse 생략), `$LogFile` 머리글을 읽는다. 내용이 온전한 MFT 기록 안에 바로 있으면 `MFT_RESIDENT`, non-resident 구간이 `$UsnJrnl:$J`나 `$LogFile` 기록으로 뒷받침되면 `RECORDED_RUN`, 미보강이면 `HEURISTIC`(`UNCORROBORATED_RUN`·`LOW_CONFIDENCE`)이다. 재사용 클러스터는 0으로 채우고 `PARTIAL`·`reused_by`로 알린다. Microsoft가 공개하지 않은 `$LogFile` 전체 재실행은 시도하지 않으며 Ext 방식 `VERIFIED`는 붙이지 않는다. BitLocker와 EFS 암호화 데이터는 짐작하지 않고 정직하게 알린다.
+
+OpenZFS(`src/fs_zfs/`)는 단일 장치 및 단일 미러 구성원 풀을 읽기 전용으로 열어 vdev 레이블 L0~L3, XDR `nvlist`, uberblock 링(`0x00BAB10C`), MOS, DSL 루트 디렉터리, 스냅샷, ZPL(`dnode_phys_t`, MicroZAP/FatZAP, SA/znode MACB 시각, LZ4·gzip·zstd 압축 해제)을 읽는다. 삭제·이전 파일은 스냅샷(`engine:snapshot`, `SNAPSHOT`)과 이전 유효 uberblock TXG(`engine:checkpoint`, `CHECKPOINT`)에서 복구하며, 암호화 데이터셋(`ZFS_ENCRYPTED`), 불완전 다중 vdev·RAID-Z(`ZFS_MISSING_VDEV`), 오프라인 복구(`ZFS_REPAIR_UNSUPPORTED`)는 정직하게 알린다.
+
+ISO 9660 + Joliet + Rock Ridge(`src/fs_iso/iso9660.rs`), ECMA-167 / OSTA UDF 2.60(`src/fs_iso/udf.rs`), SquashFS v4.0(`src/fs_squashfs/`)은 살아 있는 파일만 담은 읽기 전용 파일시스템이다(`engine:live`, `NO_JOURNAL`, 오프라인 복구는 `READONLY_FS_REPAIR_UNSUPPORTED`로 거부).

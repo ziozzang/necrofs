@@ -70,6 +70,15 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::inspect(&opts, output, (src, reader));
     }
+    if crate::disk::probe::is_ext_primary(&reader) {
+        // Skip optical and ZFS deep-offset probes on Ext2/3/4 volumes.
+    } else if crate::fs_squashfs::app::is_squashfs(&reader) {
+        return crate::fs_squashfs::app::inspect(&opts, output, (src, reader));
+    } else if let Some(k) = crate::fs_iso::app::kind(&reader) {
+        return crate::fs_iso::app::inspect(k, &opts, output, (src, reader));
+    } else if crate::fs_zfs::app::is_zfs(&reader) {
+        return crate::fs_zfs::app::inspect(&opts, output, (src, reader));
+    }
     let access = src.access()?;
     let fs = Superblock::read(&mut reader)?;
     let live_tree = opts
@@ -252,6 +261,33 @@ fn f2fs_source(
     src.access()?;
     Ok(crate::fs_f2fs::app::is_f2fs(&reader).then_some((src, reader)))
 }
+fn squashfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok((!crate::disk::probe::is_ext_primary(&reader)
+        && crate::fs_squashfs::app::is_squashfs(&reader))
+    .then_some((src, reader)))
+}
+fn optical_kind(input: &cli::JournalArgs) -> Result<Option<crate::fs_iso::app::OpticalKind>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    if crate::disk::probe::is_ext_primary(&reader) {
+        return Ok(None);
+    }
+    Ok(crate::fs_iso::app::kind(&reader))
+}
+fn zfs_source(
+    input: &cli::JournalArgs,
+) -> Result<Option<(safety::guard::Source, safety::reader::BlockReader)>> {
+    let (src, reader) = input.region.open(&input.source)?;
+    src.access()?;
+    Ok(
+        (!crate::disk::probe::is_ext_primary(&reader) && crate::fs_zfs::app::is_zfs(&reader))
+            .then_some((src, reader)),
+    )
+}
 fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     if let Some(kind) = fat_kind(&opts)? {
         return crate::fs_fat::app::no_journal(output, kind, false);
@@ -270,6 +306,15 @@ fn journal(opts: cli::JournalArgs, output: Output) -> Result<()> {
     }
     if let Some(opened) = f2fs_source(&opts)? {
         return crate::fs_f2fs::app::journal(output, opts.json, opened);
+    }
+    if squashfs_source(&opts)?.is_some() {
+        return crate::fs_squashfs::app::no_journal(output, false);
+    }
+    if let Some(k) = optical_kind(&opts)? {
+        return crate::fs_iso::app::no_journal(k, output, false);
+    }
+    if let Some(opened) = zfs_source(&opts)? {
+        return crate::fs_zfs::app::journal(output, opts.json, opened);
     }
     let h = history(&opts, false, &crate::progress::Progress::new(output.agent))?;
     if opts.json || output.agent {
@@ -333,6 +378,37 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     }
     if let Some(opened) = f2fs_source(&opts.input)? {
         return crate::fs_f2fs::app::timeline(output, fmt, opened);
+    }
+    if squashfs_source(&opts.input)?.is_some() {
+        if !output.agent && fmt != cli::TimelineFormat::Json {
+            let mut out = io::stdout().lock();
+            let _ = match fmt {
+                cli::TimelineFormat::Csv => crate::forensics::bodyfile::write_csv(&mut out, &[]),
+                cli::TimelineFormat::Bodyfile => {
+                    crate::forensics::bodyfile::write_bodyfile(&mut out, &[])
+                }
+                cli::TimelineFormat::Text => Ok(()),
+                cli::TimelineFormat::Json => unreachable!(),
+            };
+        }
+        return crate::fs_squashfs::app::no_journal(output, true);
+    }
+    if let Some(k) = optical_kind(&opts.input)? {
+        if !output.agent && fmt != cli::TimelineFormat::Json {
+            let mut out = io::stdout().lock();
+            let _ = match fmt {
+                cli::TimelineFormat::Csv => crate::forensics::bodyfile::write_csv(&mut out, &[]),
+                cli::TimelineFormat::Bodyfile => {
+                    crate::forensics::bodyfile::write_bodyfile(&mut out, &[])
+                }
+                cli::TimelineFormat::Text => Ok(()),
+                cli::TimelineFormat::Json => unreachable!(),
+            };
+        }
+        return crate::fs_iso::app::no_journal(k, output, true);
+    }
+    if let Some(opened) = zfs_source(&opts.input)? {
+        return crate::fs_zfs::app::timeline(output, fmt, opened);
     }
     let (h, md5s) = history_with_md5(
         &opts.input,

@@ -216,6 +216,10 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Read Btrfs subvolumes", "Btrfs 서브볼륨 읽기"),
     ("Scan orphan Btrfs leaves", "남은 Btrfs 리프 살피기"),
     ("Check Btrfs candidates", "Btrfs 후보 확인"),
+    ("Check ZFS candidates", "ZFS 후보 확인"),
+    ("Read ISO 9660 files", "ISO 9660 파일 읽기"),
+    ("Read UDF files", "UDF 파일 읽기"),
+    ("Read SquashFS files", "SquashFS 파일 읽기"),
     (
         "Recovered from a Btrfs snapshot (highest confidence).",
         "Btrfs 스냅샷에서 꺼낸 파일입니다(가장 높은 등급).",

@@ -71,6 +71,7 @@ pub(crate) fn regions(
             super::QUICK_SEARCH_BYTES
         },
         always_search: deep,
+        only_partition: None,
     };
     let found = layout(&reader, &options, &mut |_, _| Ok(()))?;
     let first = found

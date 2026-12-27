@@ -71,6 +71,14 @@ pub(crate) enum FsKind {
     Btrfs,
     /// F2FS with a valid superblock (read by crate::fs_f2fs).
     F2fs,
+    /// OpenZFS pool with valid vdev label / uberblock ring (read by crate::fs_zfs).
+    Zfs,
+    /// ISO 9660 (+ Joliet / Rock Ridge) optical volume (read by crate::fs_iso).
+    Iso9660,
+    /// ECMA-167 / OSTA UDF volume (read by crate::fs_iso).
+    Udf,
+    /// SquashFS v4.0 compressed filesystem (read by crate::fs_squashfs).
+    Squashfs,
     /// Recognized, but not readable here (for example "swap" or "ext-journal").
     Other(&'static str),
     Unknown,
@@ -92,6 +100,10 @@ impl FsKind {
             Self::Xfs => "xfs",
             Self::Btrfs => "btrfs",
             Self::F2fs => "f2fs",
+            Self::Zfs => "zfs",
+            Self::Iso9660 => "iso9660",
+            Self::Udf => "udf",
+            Self::Squashfs => "squashfs",
             Self::Other(name) => name,
             Self::Unknown => "unknown",
         }
@@ -110,6 +122,10 @@ impl FsKind {
                 | Self::Xfs
                 | Self::Btrfs
                 | Self::F2fs
+                | Self::Zfs
+                | Self::Iso9660
+                | Self::Udf
+                | Self::Squashfs
         )
     }
 }
@@ -192,6 +208,8 @@ pub(crate) struct Options {
     pub search_bytes: u64,
     /// Search even when the partition table is intact, to find filesystems it does not list.
     pub always_search: bool,
+    /// When set, skip probing unrelated partition slots (used by `--partition N`).
+    pub only_partition: Option<u32>,
 }
 
 impl Default for Options {
@@ -200,6 +218,7 @@ impl Default for Options {
             sector_size: None,
             search_bytes: QUICK_SEARCH_BYTES,
             always_search: false,
+            only_partition: None,
         }
     }
 }
@@ -293,7 +312,14 @@ pub(crate) fn layout<R: ReadAt + ?Sized>(
         };
         let what = format!("{} partition {}", found.kind.name(), slot.number);
         if let Some((start, len)) = ctx.admit(&what, slot.start, slot.len) {
-            let seen = probe::region(&mut ctx, start, len, &what);
+            let seen = if options.only_partition.is_some_and(|n| n != slot.number) {
+                probe::Seen {
+                    fs: FsKind::Unknown,
+                    label: None,
+                }
+            } else {
+                probe::region(&mut ctx, start, len, &what)
+            };
             regions.push(Region {
                 start,
                 len,
@@ -320,8 +346,17 @@ pub(crate) fn layout<R: ReadAt + ?Sized>(
 
     // The disk as a whole: the only region when there is no table, and worth showing
     // beside a table when an Ext superblock still sits at its usual place.
-    let whole = probe::region(&mut ctx, 0, size, "the whole disk");
+    // Skip expensive whole-disk signature probing when a caller asked for table entries only
+    // (such as `--partition N` over remote HTTP Range).
     let tabled = found.kind != TableKind::None;
+    let whole = if tabled && options.search_bytes == 0 && !options.always_search {
+        probe::Seen {
+            fs: FsKind::Unknown,
+            label: None,
+        }
+    } else {
+        probe::region_opts(&mut ctx, 0, size, "the whole disk", !tabled)
+    };
     if tabled && matches!(whole.fs, FsKind::Fat(_)) {
         ctx.note(
             "WHOLE_DISK_SIGNATURE a FAT or exFAT boot sector, or its backup copy, sits at the start of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
@@ -337,6 +372,18 @@ pub(crate) fn layout<R: ReadAt + ?Sized>(
     } else if tabled && whole.fs == FsKind::F2fs {
         ctx.note(
             "WHOLE_DISK_SIGNATURE an F2FS superblock sits at byte 1024 or 5120 of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
+        );
+    } else if tabled && whole.fs == FsKind::Zfs {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE a ZFS vdev label sits on the disk although a partition table exists. Both readings are listed.".into(),
+        );
+    } else if tabled && matches!(whole.fs, FsKind::Iso9660 | FsKind::Udf) {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE an ISO 9660 or UDF volume descriptor sits at byte 32768 of the disk although a partition table exists (hybrid optical image). Both readings are listed.".into(),
+        );
+    } else if tabled && whole.fs == FsKind::Squashfs {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE a SquashFS v4 superblock sits at byte 0 of the disk although a partition table exists. Both readings are listed.".into(),
         );
     } else if tabled && matches!(whole.fs, FsKind::Mac(_)) {
         ctx.note(

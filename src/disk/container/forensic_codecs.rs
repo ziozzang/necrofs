@@ -430,30 +430,47 @@ fn emit_snappy_literal(out: &mut Vec<u8>, lit: &[u8]) {
     out.extend_from_slice(lit);
 }
 
-/// Decompress a raw LZ4 block expecting at most `expected_len` bytes (bounded by `max_out`).
+/// Decompress a raw LZ4 block expecting exactly `expected_len` bytes (bounded by `max_out`).
 pub(crate) fn lz4_decompress(
     src: &[u8],
     expected_len: usize,
     max_out: usize,
 ) -> io::Result<Vec<u8>> {
+    lz4_decompress_inner(src, Some(expected_len), max_out)
+}
+
+/// Decompress a raw LZ4 block whose uncompressed length is unknown up front, bounded by `max_out`.
+pub(crate) fn lz4_decompress_bounded(src: &[u8], max_out: usize) -> io::Result<Vec<u8>> {
+    lz4_decompress_inner(src, None, max_out)
+}
+
+fn lz4_decompress_inner(
+    src: &[u8],
+    expected_len: Option<usize>,
+    max_out: usize,
+) -> io::Result<Vec<u8>> {
     let invalid = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_owned());
-    if expected_len > max_out {
-        return Err(invalid("LZ4 expected length exceeds safety bound"));
-    }
-    let mut out = Vec::with_capacity(expected_len.min(1024 * 1024));
+    let limit = match expected_len {
+        Some(n) if n > max_out => {
+            return Err(invalid("LZ4 expected length exceeds safety bound"));
+        }
+        Some(n) => n,
+        None => max_out,
+    };
+    let mut out = Vec::with_capacity(limit.min(1024 * 1024));
     let mut pos = 0usize;
     while pos < src.len() {
         let token = src[pos];
         pos += 1;
         let mut lit_len = (token >> 4) as usize;
         if lit_len == 15 {
-            lit_len = read_lz4_ext(src, &mut pos, lit_len, expected_len)?;
+            lit_len = read_lz4_ext(src, &mut pos, lit_len, limit)?;
         }
         let lit_end = pos
             .checked_add(lit_len)
             .filter(|&e| e <= src.len())
             .ok_or_else(|| invalid("truncated LZ4 literal"))?;
-        if out.len().saturating_add(lit_len) > expected_len {
+        if out.len().saturating_add(lit_len) > limit {
             return Err(invalid("LZ4 literal exceeds expected chunk size"));
         }
         out.extend_from_slice(&src[pos..lit_end]);
@@ -468,11 +485,13 @@ pub(crate) fn lz4_decompress(
         let offset = usize::from(u16::from_le_bytes(*off_bytes));
         let mut match_len = (token & 0x0F) as usize + 4;
         if (token & 0x0F) == 15 {
-            match_len = read_lz4_ext(src, &mut pos, match_len, expected_len)?;
+            match_len = read_lz4_ext(src, &mut pos, match_len, limit)?;
         }
-        copy_backref(&mut out, offset, match_len, expected_len, "LZ4")?;
+        copy_backref(&mut out, offset, match_len, limit, "LZ4")?;
     }
-    if out.len() != expected_len {
+    if let Some(expected) = expected_len
+        && out.len() != expected
+    {
         return Err(invalid("LZ4 block decompressed to unexpected length"));
     }
     Ok(out)

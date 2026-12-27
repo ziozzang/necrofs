@@ -76,7 +76,7 @@ fn describe(region: &Region) -> String {
 
 fn not_readable(what: &str, fs: FsKind) -> Error {
     Error::Region(format!(
-        "{what} holds {} content, which necrofs cannot read yet. Only Ext2, Ext3, Ext4, FAT/exFAT, HFS+/APFS, NTFS and Btrfs filesystems can be recovered.",
+        "{what} holds {} content, which necrofs cannot read yet. Only Ext2, Ext3, Ext4, FAT/exFAT, HFS+/APFS, NTFS, XFS, Btrfs, F2FS, ZFS, ISO 9660, UDF and SquashFS v4 filesystems can be recovered.",
         fs.name()
     ))
 }
@@ -117,7 +117,11 @@ impl Selection {
             ..Options::default()
         };
         if let Some(number) = self.partition {
-            let found = layout(reader, &tables_only, quiet)?;
+            let target_only = Options {
+                only_partition: Some(number),
+                ..tables_only
+            };
+            let found = layout(reader, &target_only, quiet)?;
             let Some(region) = found.partition(number) else {
                 // Say what is there instead, including filesystems found without a table.
                 let all = layout(reader, &Options::default(), quiet)?;
