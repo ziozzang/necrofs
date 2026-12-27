@@ -1,7 +1,7 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 0.3.0
+   File    Mark    View    Help                                   necrofs 0.4.0
  Target none yet. Choose a disk or an image file.
 ╔═════════ Deleted: all files ═════════╗╔═══════ Recover to: /recovery ════════╗
 ║ Name▼                     Size State ║║ ..                                 up║
