@@ -677,3 +677,21 @@ cargo clippy --locked --all-targets -- -D warnings    exit 0 for all three targe
 cargo test --locked --no-fail-fast                    exit 0: 20 programs, 241 passed, 0 failed, 0 ignored
 on a physical Mac: unit tests 153 passed (4 need Linux tools), portable 7 passed, screen 7 passed
 ```
+
+## FAT and exFAT
+
+exFAT, FAT32, FAT16 and FAT12 are read by the new `src/fs_fat` (SPEC 6.13, D97 to D106). Every image is built by the tests; no tool, mount or device was used. Deleted files are never VERIFIED. Checked on the Linux development machine:
+
+```text
+cargo fmt --check                                     exit 0
+cargo clippy --all-targets -- -D warnings             exit 0
+cargo test                                            exit 0: 21 programs, 263 passed, 0 failed, 0 ignored
+  of them new: fs_fat:: 19 (490 randomly damaged images, a whole-volume FAT cycle), tui 1, tests/fat.rs 2
+cargo check --locked --all-targets --target x86_64-pc-windows-gnu        exit 0
+cargo check/clippy --all-targets --target x86_64-apple-darwin, aarch64-apple-darwin, x86_64-pc-windows-msvc
+                                                      exit 0 (SQLite's bundled C file replaced by an empty object: no C headers for those systems here)
+cargo check --target x86_64-unknown-linux-musl --bin necrofs --test fat  exit 0
+cargo check --all-targets --target x86_64-unknown-linux-musl            fails in tests/tui.rs (ioctl argument type), unchanged by this work
+```
+
+Not done: a volume written by Windows, macOS, a camera, mkfs.fat or mkexfatfs; anything on macOS or Windows beyond compiling.

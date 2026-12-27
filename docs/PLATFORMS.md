@@ -56,6 +56,8 @@ The system is chosen at compile time, so the read path has no dynamic dispatch.
 | Owner, permission bits | not applied to folder output (as before) | not applied; listed in the manifest | not applied; listed in the manifest |
 | Dump to a new Ext image or block device | checked (needs mke2fs, debugfs) | refused with the reason | refused with the reason |
 | LVM, software RAID, encrypted volumes | recognized, not readable | recognized, not readable | recognized, not readable |
+| exFAT, FAT32, FAT16, FAT12 images built in the tests: regions, inspect, scan, filter, dump, plan, the screen | checked here (unit tests and the real binary) | compiled only: `cargo check` and `cargo clippy` for x86_64 and aarch64 macOS on the Linux machine, with SQLite's C file left out; not run | compiled only: the same for x86_64 msvc, and `cargo check` for x86_64 gnu; not run |
+| exFAT or FAT written by Windows, macOS or a camera, on a real stick | not tried | not tried | not tried |
 | The screen | checked here through a pseudo-terminal; GitHub | GitHub; Mac: through a pseudo-terminal | GitHub: drawing, keys and mouse without a console. No test drives a real Windows console |
 
 Speed was not measured on a real USB disk on any system. See "Reading speed" below for what was measured.

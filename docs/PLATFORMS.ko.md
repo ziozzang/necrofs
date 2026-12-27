@@ -56,6 +56,8 @@ necrofs는 디스크의 바이트를 직접 읽어 지워진 Ext2/3/4 파일을 
 | 소유자, 권한 비트 | 폴더 출력에 적용하지 않음(전과 같음) | 적용하지 않음. 매니페스트에 적음 | 적용하지 않음. 매니페스트에 적음 |
 | 새 Ext 이미지·블록 장치로 내보내기 | 확인(mke2fs, debugfs 필요) | 이유를 밝히고 거부 | 이유를 밝히고 거부 |
 | LVM, 소프트웨어 RAID, 암호화 볼륨 | 알아봄, 못 읽음 | 알아봄, 못 읽음 | 알아봄, 못 읽음 |
+| 시험이 만든 exFAT, FAT32, FAT16, FAT12 그림 파일: 구간, inspect, scan, filter, dump, plan, 화면 | 여기서 확인(단위 시험과 실제 프로그램) | 컴파일만: Linux 기계에서 x86_64·aarch64 macOS용 `cargo check`와 `cargo clippy`, SQLite C 파일은 빼고. 실행 안 함 | 컴파일만: x86_64 msvc용 같은 확인, x86_64 gnu용 `cargo check`. 실행 안 함 |
+| Windows, macOS, 카메라가 실제 메모리에 쓴 exFAT·FAT | 안 해 봄 | 안 해 봄 | 안 해 봄 |
 | 화면 | 가상 터미널로 여기서 확인. GitHub | GitHub, Mac: 가상 터미널로 확인 | GitHub: 콘솔 없이 그리기·키·마우스. 진짜 Windows 콘솔을 움직이는 시험은 없음 |
 
 속도는 어느 운영체제에서도 실제 USB 디스크로 재지 않았다. 잰 것은 아래 「읽는 속도」에 있다.
