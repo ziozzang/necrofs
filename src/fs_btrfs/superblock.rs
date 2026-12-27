@@ -167,6 +167,69 @@ pub(crate) fn verify_checksum(csum_type: u16, stored: &[u8], body: &[u8]) -> Csu
     }
 }
 
+/// One parsed `btrfs_root_backup` slot from `super_roots[4]`.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct BackupRoot {
+    pub tree_root: u64,
+    pub tree_root_gen: u64,
+    pub chunk_root: u64,
+    pub chunk_root_gen: u64,
+    pub extent_root: u64,
+    pub extent_root_gen: u64,
+    pub fs_root: u64,
+    pub fs_root_gen: u64,
+    pub dev_root: u64,
+    pub dev_root_gen: u64,
+    pub csum_root: u64,
+    pub csum_root_gen: u64,
+    pub total_bytes: u64,
+    pub bytes_used: u64,
+    pub num_devices: u64,
+    pub tree_root_level: u8,
+    pub chunk_root_level: u8,
+    pub extent_root_level: u8,
+    pub fs_root_level: u8,
+    pub dev_root_level: u8,
+    pub csum_root_level: u8,
+}
+
+impl BackupRoot {
+    /// Parse a 168-byte `btrfs_root_backup` slot; returns `None` when empty or truncated.
+    pub(crate) fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < L::ROOT_BACKUP_SIZE {
+            return None;
+        }
+        let tree_root = L::le64(raw, L::RB_TREE_ROOT)?;
+        let tree_root_gen = L::le64(raw, L::RB_TREE_ROOT_GEN)?;
+        if tree_root == 0 || tree_root_gen == 0 {
+            return None;
+        }
+        Some(Self {
+            tree_root,
+            tree_root_gen,
+            chunk_root: L::le64(raw, L::RB_CHUNK_ROOT)?,
+            chunk_root_gen: L::le64(raw, L::RB_CHUNK_ROOT_GEN)?,
+            extent_root: L::le64(raw, L::RB_EXTENT_ROOT)?,
+            extent_root_gen: L::le64(raw, L::RB_EXTENT_ROOT_GEN)?,
+            fs_root: L::le64(raw, L::RB_FS_ROOT)?,
+            fs_root_gen: L::le64(raw, L::RB_FS_ROOT_GEN)?,
+            dev_root: L::le64(raw, L::RB_DEV_ROOT)?,
+            dev_root_gen: L::le64(raw, L::RB_DEV_ROOT_GEN)?,
+            csum_root: L::le64(raw, L::RB_CSUM_ROOT)?,
+            csum_root_gen: L::le64(raw, L::RB_CSUM_ROOT_GEN)?,
+            total_bytes: L::le64(raw, L::RB_TOTAL_BYTES)?,
+            bytes_used: L::le64(raw, L::RB_BYTES_USED)?,
+            num_devices: L::le64(raw, L::RB_NUM_DEVICES)?,
+            tree_root_level: *raw.get(L::RB_TREE_ROOT_LEVEL)?,
+            chunk_root_level: *raw.get(L::RB_CHUNK_ROOT_LEVEL)?,
+            extent_root_level: *raw.get(L::RB_EXTENT_ROOT_LEVEL)?,
+            fs_root_level: *raw.get(L::RB_FS_ROOT_LEVEL)?,
+            dev_root_level: *raw.get(L::RB_DEV_ROOT_LEVEL)?,
+            csum_root_level: *raw.get(L::RB_CSUM_ROOT_LEVEL)?,
+        })
+    }
+}
+
 /// Parsed Btrfs superblock copy (`primary`, `mirror1`, or `mirror2`).
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Superblock {
@@ -199,6 +262,8 @@ pub(crate) struct Superblock {
     pub label: Option<String>,
     #[serde(skip)]
     pub sys_chunk_array: Vec<u8>,
+    #[serde(skip)]
+    pub backup_roots: Vec<BackupRoot>,
     #[serde(skip)]
     pub csum_ok: CsumResult,
     #[serde(skip)]
@@ -251,6 +316,15 @@ impl Superblock {
         let sys_chunk_array = raw
             .get(L::SB_SYS_CHUNK_ARRAY..L::SB_SYS_CHUNK_ARRAY + sys_size)?
             .to_vec();
+        let mut backup_roots = Vec::with_capacity(L::NUM_BACKUP_ROOTS);
+        for slot in 0..L::NUM_BACKUP_ROOTS {
+            let start = L::SB_SUPER_ROOTS + slot * L::ROOT_BACKUP_SIZE;
+            if let Some(slice) = raw.get(start..start + L::ROOT_BACKUP_SIZE)
+                && let Some(br) = BackupRoot::parse(slice)
+            {
+                backup_roots.push(br);
+            }
+        }
         let dev_id = L::le64(raw, L::SB_DEV_ITEM_DEVID).unwrap_or(1);
         Some(Self {
             source_name,
@@ -280,6 +354,7 @@ impl Superblock {
             dev_id: if dev_id == 0 { 1 } else { dev_id },
             label,
             sys_chunk_array,
+            backup_roots,
             csum_ok,
             csum_trailing_nonzero,
         })

@@ -40,16 +40,20 @@ pub(crate) fn kind(reader: &BlockReader) -> Option<Kind> {
     {
         return Some(kind);
     }
-    // FAT32 keeps a backup boot sector at sector 6, exFAT a backup region at sector 12.
+    // Prefer checksum-verified exFAT backup boot regions and valid FAT32 backup boot sectors.
+    if let Some((kind, _)) =
+        super::probe_backup_at(reader.length, |at, buf| reader.read_shared(at, buf).ok())
+    {
+        return Some(kind);
+    }
+    // Fall back to a syntactically valid exFAT backup boot sector so boot::open can report
+    // EXFAT_BOOT_CHECKSUM_BAD honestly when both regions fail their checksum.
     for shift in 9..=12u32 {
-        for sector in [6u64, 12] {
-            let at = sector << shift;
-            if reader.read_shared(at, &mut first).is_ok()
-                && let Some((kind, _)) = probe(&first)
-                && (kind == Kind::Exfat) == (sector == 12)
-            {
-                return Some(kind);
-            }
+        let at = 12u64 << shift;
+        if reader.read_shared(at, &mut first).is_ok()
+            && let Some((Kind::Exfat, _)) = probe(&first)
+        {
+            return Some(Kind::Exfat);
         }
     }
     None

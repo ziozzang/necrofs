@@ -44,6 +44,31 @@ pub(crate) const SB_LABEL: usize = 0x12B; // 256 B
 pub(crate) const SB_LABEL_LEN: usize = 256;
 pub(crate) const SB_SYS_CHUNK_ARRAY: usize = 0x32B; // 2048 B
 pub(crate) const SB_SYS_CHUNK_ARRAY_MAX: usize = 2048;
+// `super_roots[4]` (`struct btrfs_root_backup`, 168 B = 0xA8 each) follows `sys_chunk_array`.
+pub(crate) const SB_SUPER_ROOTS: usize = 0xB2B; // 4 * 0xA8 = 0x2A0 B (ends at 0xDCB)
+pub(crate) const NUM_BACKUP_ROOTS: usize = 4;
+pub(crate) const ROOT_BACKUP_SIZE: usize = 0xA8; // 168 B
+pub(crate) const RB_TREE_ROOT: usize = 0x00; // u64
+pub(crate) const RB_TREE_ROOT_GEN: usize = 0x08; // u64
+pub(crate) const RB_CHUNK_ROOT: usize = 0x10; // u64
+pub(crate) const RB_CHUNK_ROOT_GEN: usize = 0x18; // u64
+pub(crate) const RB_EXTENT_ROOT: usize = 0x20; // u64
+pub(crate) const RB_EXTENT_ROOT_GEN: usize = 0x28; // u64
+pub(crate) const RB_FS_ROOT: usize = 0x30; // u64
+pub(crate) const RB_FS_ROOT_GEN: usize = 0x38; // u64
+pub(crate) const RB_DEV_ROOT: usize = 0x40; // u64
+pub(crate) const RB_DEV_ROOT_GEN: usize = 0x48; // u64
+pub(crate) const RB_CSUM_ROOT: usize = 0x50; // u64
+pub(crate) const RB_CSUM_ROOT_GEN: usize = 0x58; // u64
+pub(crate) const RB_TOTAL_BYTES: usize = 0x60; // u64
+pub(crate) const RB_BYTES_USED: usize = 0x68; // u64
+pub(crate) const RB_NUM_DEVICES: usize = 0x70; // u64
+pub(crate) const RB_TREE_ROOT_LEVEL: usize = 0x98; // u8
+pub(crate) const RB_CHUNK_ROOT_LEVEL: usize = 0x99; // u8
+pub(crate) const RB_EXTENT_ROOT_LEVEL: usize = 0x9A; // u8
+pub(crate) const RB_FS_ROOT_LEVEL: usize = 0x9B; // u8
+pub(crate) const RB_DEV_ROOT_LEVEL: usize = 0x9C; // u8
+pub(crate) const RB_CSUM_ROOT_LEVEL: usize = 0x9D; // u8
 
 // Checksum algorithm identifiers (`csum_type`).
 pub(crate) const CSUM_CRC32C: u16 = 0;

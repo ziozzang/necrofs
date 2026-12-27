@@ -137,6 +137,10 @@ pub(crate) struct DualCheckpoints {
     pub previous: Option<CheckpointPack>,
     pub pack1_status: PackStatus,
     pub pack2_status: PackStatus,
+    /// Pack number (1 or 2) that failed validation or root-inode lookup when fallback occurred.
+    pub fallback_from_pack: Option<u8>,
+    /// Human-readable reason for automatic checkpoint fallback, if any.
+    pub fallback_reason: Option<String>,
 }
 
 fn validate_cp_crc(block: &[u8; F2FS_BLKSIZE]) -> std::result::Result<u32, PackStatus> {
@@ -407,18 +411,34 @@ pub(crate) fn read_dual(media: &mut impl Media, sb: &Superblock) -> Result<DualC
     let (p1, s1) = read_pack(media, sb, 1, p1_blk);
     let (p2, s2) = read_pack(media, sb, 2, p2_blk);
 
-    let (current, previous) = match (p1, p2) {
+    let (current, previous, fallback_from_pack, fallback_reason) = match (p1, p2) {
         (Some(a), Some(b)) => {
             if b.checkpoint_ver > a.checkpoint_ver {
-                (b, Some(a))
+                (b, Some(a), None, None)
             } else if a.checkpoint_ver > b.checkpoint_ver {
-                (a, Some(b))
+                (a, Some(b), None, None)
             } else {
-                (a, None)
+                (a, None, None, None)
             }
         }
-        (Some(a), None) => (a, None),
-        (None, Some(b)) => (b, None),
+        (Some(a), None) => (
+            a.clone(),
+            None,
+            Some(2),
+            Some(format!(
+                "checkpoint pack 2 failed validation ({s2:?}); recovered using intact checkpoint pack 1 (version {}).",
+                a.checkpoint_ver
+            )),
+        ),
+        (None, Some(b)) => (
+            b.clone(),
+            None,
+            Some(1),
+            Some(format!(
+                "checkpoint pack 1 failed validation ({s1:?}); recovered using intact checkpoint pack 2 (version {}).",
+                b.checkpoint_ver
+            )),
+        ),
         (None, None) => {
             return Err(invalid(format!(
                 "no valid F2FS checkpoint pack found (CP1: {s1:?}, CP2: {s2:?})"
@@ -431,5 +451,7 @@ pub(crate) fn read_dual(media: &mut impl Media, sb: &Superblock) -> Result<DualC
         previous,
         pack1_status: s1,
         pack2_status: s2,
+        fallback_from_pack,
+        fallback_reason,
     })
 }

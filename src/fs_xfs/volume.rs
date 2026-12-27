@@ -83,7 +83,7 @@ impl Volume {
     /// and discover unlinked inodes with intact extents.
     pub(crate) fn open(media: &mut impl Media) -> Result<Self> {
         let mut warnings = Vec::new();
-        let sb = Superblock::read_primary(media, &mut warnings)?;
+        let sb = Superblock::read_primary_or_backup(media, &mut warnings)?;
         let mut agfs = Vec::with_capacity(sb.agcount.min(64) as usize);
         let mut agis = Vec::with_capacity(sb.agcount.min(64) as usize);
         for agno in 0..sb.agcount {
