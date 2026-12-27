@@ -15,13 +15,15 @@ EXACT_EXTENT	The inode journal records logical to physical block mappings.
 MAPPED_ORPHAN	A surviving extent leaf or indirect block supplies a map. Its file identity remains inferred.
 HIGH_STRUCTURAL	A parsed format supplies boundaries with consistent block availability. Compare the inferred file with independent evidence.
 HEURISTIC	Content or adjacency suggests a file. Review boundaries and estimated length.
-RECORDED_RUN	FAT and exFAT: the deleted directory entry records where all of the file's clusters were (one cluster, or an exFAT file stored in one piece). Nothing records whether they still hold its bytes, so the file is UNVERIFIED at best.
+RECORDED_RUN	FAT/exFAT or NTFS: the surviving entry or MFT record lists every cluster (one cluster or exFAT NoFatChain; or an NTFS runlist corroborated by $UsnJrnl:$J or $LogFile). Still not Ext-style VERIFIED.
+MFT_RESIDENT	NTFS: payload bytes live directly inside an intact deleted MFT record (USA fixups passed), so external cluster reuse cannot overwrite them. Still not Ext-style VERIFIED.
+mft|NTFS	A deleted NTFS MFT record (IN_USE cleared), optionally corroborated by $UsnJrnl:$J or $LogFile. Supports sparse runs, LZNT1 decompression, and named Alternate Data Streams.
 journal|A|B	The journal engines combine historical inode maps and directory names. Overwritten history can leave gaps.
 orphan|C	An orphan mapping block supplies part or all of a historical file layout.
 carve|D	Free blocks and recognizable file formats supply candidates when inode maps are missing.
 auxiliary|E	A Git object or editor artifact supplies a copy or fragment with separate provenance.
 directory|FAT|exFAT	A surviving FAT or exFAT directory entry names a deleted file, its size, time and first cluster. No journal exists, so no such file is VERIFIED. Read confidence and flags for what was recorded and what was assumed.
-engine	Select the recovery method: journal, orphan, carve, auxiliary or directory.
+engine	Select the recovery method: journal, orphan, carve, auxiliary, directory or mft.
 status	Select VERIFIED, PARTIAL, UNVERIFIED or TRIMMED_SUSPECT.
 uid	Original numeric file owner from inode evidence. Unknown values do not match a uid filter.
 path-prefix	Case-sensitive prefix of the displayed candidate path.
@@ -72,4 +74,4 @@ VALID_DATA_LENGTH_SHORT	exFAT: bytes past ValidDataLength were never written. Wh
 RUN_PAST_VOLUME_END	The recorded or assumed clusters run past the end of the volume. That part is damaged.
 LOW_CONFIDENCE	The file mapping or boundaries were inferred. Treat the recovered bytes as a lead, not as evidence.
 details	Plain sentences on how a FAT or exFAT file was found: the entry, its checksums and where it was on disk.
-filesystem	filesystem names the format read (ext2/3/4, fat12, fat16, fat32 or exfat). journal is false for FAT and exFAT, which keep none.
+filesystem	filesystem names the format read (ext2/3/4, fat12, fat16, fat32, exfat or ntfs). journal is false for FAT and exFAT, which keep none; NTFS exposes $LogFile and $UsnJrnl:$J.

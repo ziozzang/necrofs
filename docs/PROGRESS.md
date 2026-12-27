@@ -695,3 +695,25 @@ cargo check --all-targets --target x86_64-unknown-linux-musl            fails in
 ```
 
 Not done: a volume written by Windows, macOS, a camera, mkfs.fat or mkexfatfs; anything on macOS or Windows beyond compiling.
+
+## NTFS
+
+NTFS volumes are read by the new `src/fs_ntfs` (SPEC 6.14, D108 to D112) with zero new dependencies and zero GPL source code. Every image is built in Rust code (`tests/common/ntfs.rs`); no `mkntfs`, mount, loop device, sudo, or real device was used. No NTFS candidate is marked Ext-style `VERIFIED`. Checked on the Linux development machine:
+
+```text
+cargo fmt --check                                                   exit 0
+cargo clippy --locked --all-targets -- -D warnings                  exit 0
+cargo test --locked --no-fail-fast                                  exit 0: 22 programs, 281 passed, 0 failed, 0 ignored
+  new: fs_ntfs:: 10 (incl. 300 randomly damaged images & sector wipes under 60s), tui::tests::an_ntfs 1, tests/ntfs.rs 3
+python3 scripts/third_party_licenses.py (all 5 release targets)     exit 0
+  linux-musl x86_64/aarch64: 94 components, 88 texts
+  apple-darwin x86_64/aarch64: 96 components, 91 texts
+  windows-msvc x86_64: 88 components, 80 texts
+cargo check --locked --target x86_64-pc-windows-gnu                 exit 0 (12.54s)
+cargo check --locked --target x86_64-unknown-linux-musl --bin necrofs --test ntfs  exit 0 (9.42s)
+cargo check --locked --target aarch64-apple-darwin / x86_64-apple-darwin
+                                                                    failed in ring C build (host cc lacks macOS -arch/-mmacosx-version-min SDK)
+cargo check --locked --target x86_64-pc-windows-msvc                failed in cc-rs (lib.exe absent on Linux)
+```
+
+Not done: volumes formatted by Windows or `mkntfs`; macOS and Windows runtime execution (and macOS/MSVC C compilation on CI runners).

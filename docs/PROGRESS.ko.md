@@ -642,3 +642,25 @@ cargo check --all-targets --target x86_64-unknown-linux-musl            tests/tu
 ```
 
 하지 않은 것: Windows, macOS, 카메라, mkfs.fat, mkexfatfs가 만든 볼륨. macOS와 Windows에서는 컴파일 말고는 아무것도 돌리지 않았다.
+
+## NTFS
+
+NTFS 볼륨은 새 `src/fs_ntfs`가 읽는다(SPEC 6.14, D108~D112). 새 의존성과 GPL 소스는 쓰지 않았다. 모든 그림 파일은 Rust 코드(`tests/common/ntfs.rs`)로 만들었고 `mkntfs`, 마운트, 루프 장치, sudo, 실제 장치는 쓰지 않았다. NTFS 후보는 Ext 방식 `VERIFIED`로 표시하지 않는다. Linux 개발 기계에서 확인한 것:
+
+```text
+cargo fmt --check                                                   exit 0
+cargo clippy --locked --all-targets -- -D warnings                  exit 0
+cargo test --locked --no-fail-fast                                  exit 0: 22개 프로그램, 281개 통과, 실패 0, 건너뜀 0
+  새로 생긴 것: fs_ntfs:: 10개(무작위 손상·섹터 삭제 300개 60초 상한 포함), tui::tests::an_ntfs 1개, tests/ntfs.rs 3개
+python3 scripts/third_party_licenses.py (배포 대상 5종)             exit 0
+  linux-musl x86_64/aarch64: 94 components, 88 texts
+  apple-darwin x86_64/aarch64: 96 components, 91 texts
+  windows-msvc x86_64: 88 components, 80 texts
+cargo check --locked --target x86_64-pc-windows-gnu                 exit 0 (12.54초)
+cargo check --locked --target x86_64-unknown-linux-musl --bin necrofs --test ntfs  exit 0 (9.42초)
+cargo check --locked --target aarch64-apple-darwin / x86_64-apple-darwin
+                                                                    ring C 빌드에서 실패(Linux 호스트 cc에 macOS SDK/옵션 없음)
+cargo check --locked --target x86_64-pc-windows-msvc                cc-rs에서 실패(Linux에 lib.exe 없음)
+```
+
+하지 않은 것: Windows나 `mkntfs`가 실제로 포맷한 볼륨 시험, macOS·Windows 실행 시험 및 CI에서의 macOS·MSVC C 컴파일.

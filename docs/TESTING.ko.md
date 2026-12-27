@@ -184,3 +184,13 @@ FAT·exFAT 그림 파일은 모두 코드가 fatgen103과 exFAT 규격대로 한
 `cargo test --test fat`은 PATH를 비운 채 실제 프로그램을 돌린다. exFAT 파티션이 있는 MBR 디스크를 `devices`로 나열하고, 살아 있는 파일 목록과 함께 살피고, 빠른 검사와 전체 검사를 하고, `engine:directory`로 거르고, 꺼내서 바이트 단위로 비교하고, `journal`이 NO_JOURNAL로 답하는지와 `plan`에 timeline 단계가 없는지 본다. 그림 파일은 바뀌지 않는다. FAT32와 FAT16 그림 파일도 같은 식으로 검사하고 꺼낸다. `cargo test --bin necrofs tui::tests::an_exfat`은 화면이 쓰는 문으로 exFAT 볼륨을 열고, 검사하고, 미리 보고, 영어와 한국어로 설명한다.
 
 하지 않은 것: Windows, macOS, 카메라, mkfs.fat, mkexfatfs가 만든 볼륨. 그 도구를 돌리려면 root나 컨테이너가 필요해서 사람에게 남긴다(Ext의 방법은 TESTING 7.2에 있다).
+
+## NTFS
+
+모든 NTFS 그림 파일은 공개 온디스크 문서를 바탕으로 코드로 한 바이트씩 만든다(`tests/common/ntfs.rs`). `mkntfs`, `mount`, `losetup`, `sudo`, 실제 장치는 쓰지 않는다.
+
+`cargo test --locked --bin necrofs fs_ntfs::`(10개)는 부트 섹터·BitLocker·가짜 시그니처 구분, 볼륨 끝 예비 부트 섹터 대체, `$MFTMirr` 대체, 부호 있는 runlist·sparse 구간, LZNT1 왕복 압축 해제(반복·비압축·겹침·오류 거부·용량 상한), FILETIME과 USA 픽스업 검증(`FIXUP_MISMATCH`), 조각난 `$MFT`·Win32/DOS 별칭·조각 파일·sparse·LZNT1·ADS·`$ATTRIBUTE_LIST`·`INDX` B+트리·EFS 살아 있는 트리, 지워진 파일(`MFT_RESIDENT`, `$UsnJrnl` V2/V3 보강 `RECORDED_RUN`, 미보강 `HEURISTIC`·`JOURNAL_WRAPPED`, 재사용 `PARTIAL`·`reused_by`, `TRIMMED_SUSPECT`), 그리고 `random_corruption_fuzz_never_panics_or_hangs`(무작위 손상 및 섹터 삭제 300개, 60초 상한)를 확인한다.
+
+`cargo test --locked --test ntfs`(3개)는 PATH를 비운 채 실제 실행 파일로 MBR NTFS(`devices`, `inspect --live-tree`, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, `dump` 해시 대조 및 원본 불변), 예비 부트 섹터 대체·BitLocker 거부, GPT NTFS 파티션 인식을 확인한다. `cargo test --locked --bin necrofs tui::tests::an_ntfs`는 영어·한국어 화면 경로를 확인한다.
+
+하지 않은 것: Windows나 `mkntfs`가 실제로 포맷한 볼륨 시험.

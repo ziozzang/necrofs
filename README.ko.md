@@ -1,6 +1,6 @@
 # necrofs
 
-Ext3·Ext4 디스크, 그리고 USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
+Ext3·Ext4 디스크, USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16, 그리고 Windows NTFS 볼륨(현재 브랜치 미배포)에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
 
 ![왼쪽은 지워진 파일, 오른쪽은 복구할 폴더](docs/images/files.ko.png)
 

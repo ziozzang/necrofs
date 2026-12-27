@@ -7,7 +7,7 @@ Scan, filter and dump accept the same selectors. Repeat `--filter EXPR` to requi
 | `deleted>=TIME`, `deleted<TIME` | Inclusive lower and exclusive upper bounds. Use a UTC date, RFC 3339 instant, or signed Unix seconds. The deletion time falls back to the journal commit time. An unknown time fails a time predicate. |
 | `uid:NUMBER` | Exact unsigned numeric UID. Unknown owners fail. |
 | `path-prefix:TEXT` | Case-sensitive prefix of the displayed path, including %HH escapes. |
-| `engine:NAME` | journal, orphan, carve, auxiliary, directory (FAT and exFAT). |
+| `engine:NAME` | journal, orphan, carve, auxiliary, directory (FAT and exFAT), mft (NTFS). |
 | `status:NAME` | verified, partial, unverified, trimmed_suspect. |
 
 Engine and status values are case-insensitive. Quote time expressions in a shell to preserve comparison characters. Unknown keys and invalid values exit 2 before opening the image.

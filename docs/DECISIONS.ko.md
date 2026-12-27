@@ -208,3 +208,15 @@ D106. 명령마다 문은 하나다. `scan`, `filter`, `dump`, `inspect`, `plan`
 ## 자동 업데이트
 
 D107. `necrofs update`(별칭 `self-update`)는 `ureq`(`rustls`와 `webpki-roots` 내장 루트 인증서 사용)로 HTTPS를 통해 GitHub 릴리스를 조회한다. 시스템 OpenSSL에 기대지 않으므로 리눅스 정적 musl·macOS·Windows 실행 파일이 모두 같은 방식으로 동작한다. 내려받은 `.tar.gz`나 `.zip` 묶음은 풀기 전에 반드시 릴리스의 `SHA256SUMS`와 SHA-256을 대조하며, Unix에서는 기존 `tar` 크레이트로, Windows에서는 기존 `flate2` 크레이트 위에 올린 작은 경계 검사 ZIP 판독기로 실행 파일만 꺼낸 뒤 현재 실행 파일을 원자적으로 교체한다(Windows에서는 실행 중인 파일을 `.old`로 먼저 옮기고 실패 시 되돌림). 일반 대화형 CLI 명령에서는 하루에 한 번 백그라운드 스레드가 새 판 여부를 사용자 캐시에 기록하고 다음 출력에 한 줄로 알린다(`--agent` 모드, 파이프, TUI, `NECROFS_NO_UPDATE_CHECK` 설정 시 비활성, 오프라인에서 차단 없음). `scripts/third_party_licenses.py`에 `ISC`(`ring`·`rustls-webpki`)와 `CDLA-Permissive-2.0`(`webpki-roots`) 허가를 더해 `THIRD-PARTY-LICENSES.txt`에 함께 싣는다.
+
+## NTFS
+
+D108. NTFS 지워진 파일 복구는 새 엔진 `mft`(`filter engine:mft`)를 쓰며, Ext JBD2 수준 검증을 뜻하는 `VERIFIED`(`Engine::Journal` 근거 필요)를 거짓으로 붙이지 않고 정직한 확실도 단계를 쓴다. `MFT_RESIDENT`(신규)는 USA 픽스업을 통과한 온전한 지워진 MFT 기록 안에 `$DATA` 내용이 바로 들어 있는 경우다(덮어씌울 외부 클러스터 없음). `RECORDED_RUN`은 온전한 non-resident `$DATA` 구간 목록이 `$UsnJrnl:$J`(`USN_CORROBORATED`)나 `$LogFile` 삭제 기록(`LOGFILE_CORROBORATED`)으로 뒷받침된 경우다. `HEURISTIC`(`UNCORROBORATED_RUN`·`LOW_CONFIDENCE`)은 변경 기록 뒷받침 없이 구간 목록만 남은 경우다. 다시 쓰인 클러스터는 0으로 채워 `damaged_ranges`에 적고 `PARTIAL`로 두며 살아 있는 주인 파일을 `reused_by`(`REUSED_BY_LIVE_FILE`)에 적는다. 주인 없는 사용 중 클러스터는 `CLUSTERS_IN_USE`, 비어 있지 않은 비-sparse 파일이 전부 0이면 `TRIMMED_SUSPECT`다.
+
+D109. 지워진 NTFS 파일의 기본(이름 없는) `$DATA` 스트림은 `ino = Some(mft_rec)`, `generation = Some(seq_num)`을 둔다(u32 범위 안일 때). 이름 있는 대체 데이터 스트림(ADS, `file:stream`)은 카탈로그 15판의 `PRIMARY KEY(ino, generation)` 충돌을 막기 위해 `ino = None`, `generation = None`을 둔다. 카탈로그 형식은 15판 그대로 유지하고 Ext JBD2 표는 비워 두며, `$LogFile`과 `$UsnJrnl:$J` 요약은 `journal`·`timeline` 명령이 직접 낸다.
+
+D110. `$UsnJrnl:$J`는 앞쪽 sparse 빈 구간을 읽지 않고 건너뛰며 `USN_RECORD_V2`/`V3` 항목을 읽어(할당 영역 64 MiB·262,144개 상한) `timeline`과 `scan`의 삭제 시각(`deleted_at`)·부모 참조·파일 이름을 보강한다. Microsoft가 `$LogFile` redo/undo 전체 재실행 규격을 공개하지 않으므로 `$LogFile`은 `RSTR` 재시작 영역, USA 픽스업을 거친 `RCRD` 페이지, `oldest_lsn` 기준 기록 덮어쓰기 감지(`JOURNAL_WRAPPED`), 제한된 삭제 opcode 표본만 정직하게 해석하고 메타데이터를 재실행한다고 주장하지 않는다.
+
+D111. NTFS 압축 해제(LZNT1, MS-XCA §2.5.1)는 새 외부 크레이트 없이 안전한 순수 Rust(`src/fs_ntfs/lznt1.rs`)로 구현하며 청크 4 KiB·압축 단위 32 MiB 상한을 강제한다. BitLocker(`-FVE-FS-`) 볼륨은 정직하게 거부한다(`devices`에서 `FsKind::Encrypted`, 직접 열면 `BITLOCKER_ENCRYPTED`). EFS 암호화 속성(`FILE_ATTRIBUTE_ENCRYPTED`, `ATTR_FLAG_ENCRYPTED`, `$LOGGED_UTILITY_STREAM "$EFS"`)은 암호문을 평문인 것처럼 내놓지 않고 `NTFS_EFS_ENCRYPTED`·`ENCRYPT`·`EFS_ENCRYPTED`(그리고 `inspect --live-tree`의 `problem: "EFS_ENCRYPTED"`)로 알린다.
+
+D112. 모든 NTFS 해석 코드는 `src/fs_ntfs/`(위치 값은 `src/fs_ntfs/layout.rs`)에 두고 상한을 건다: MFT 기록 1,048,576개, 속성당 run 131,072개, 기록당 속성 256개, `$ATTRIBUTE_LIST` 확장 기록 1,024개(스트림 16 MiB), `$Bitmap` 64 MiB, 폴더 깊이 128단, 항목 1,000,000개, `INDX` 블록 65,536개, `$LogFile` 64 MiB, `$UsnJrnl:$J` 64 MiB·262,144개. 공개 NTFS 문서만 사용했고 GPL 소스(`ntfs`, `ntfs3`, `ntfs-3g`, `sleuthkit`)와 새 의존성은 쓰지 않았다. 기존 파일에는 연결 줄만 두고 `recover::stage`·`recover::publish`를 그대로 재사용한다.

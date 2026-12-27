@@ -1,6 +1,6 @@
 # necrofs
 
-Recover deleted files, with their names, from Ext3 and Ext4 disks, and from the exFAT, FAT32 and FAT16 of USB sticks and memory cards. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
+Recover deleted files, with their names, from Ext3 and Ext4 disks, from the exFAT, FAT32 and FAT16 of USB sticks and memory cards, and from Windows NTFS volumes (unreleased on main). necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 

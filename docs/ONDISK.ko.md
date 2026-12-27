@@ -75,3 +75,22 @@ ext는 리틀엔디언이며 슈퍼블록 기준점은 이미지의 1024바이�
 [fatgen103](https://download.microsoft.com/download/1/6/1/161ba512-40e2-4cc9-843a-923143f3456c/fatgen103.doc) · [exFAT 파일 시스템 규격](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification)
 
 만든 그림 파일로 시험한 값: 512바이트 클러스터 2,847개의 FAT12, 4,200개의 FAT16, 65,600개의 FAT32, 4 KiB 클러스터 1,024개와 60바이트로 압축한 대문자 표를 가진 exFAT. exFAT에는 NoFatChain 파일과 FAT로 연결된 조각난 파일을 넣었다.
+
+## NTFS
+
+모든 정수 값은 리틀엔디언이다. 아래 오프셋은 각 구조체의 시작 기준이며 상수는 `src/fs_ntfs/layout.rs`에 있다. 모든 항목은 공개 온디스크 문서를 바탕으로 `tests/common/ntfs.rs`가 만든 합성 디스크 이미지로만 확인했다. GPL 소스는 읽지 않았으며, Windows나 `mkntfs`가 만든 실제 볼륨은 아직 시험하지 않았다.
+
+| 구조 | 오프셋과 너비 | 근거 |
+|---|---|---|
+| 부트 섹터(BPB) | 점프 0(3바이트), OEM ID 3/8바이트(`"NTFS    "`, BitLocker는 `"-FVE-FS-"`), 섹터당 바이트 0x0B/u16(512~4096), 클러스터당 섹터 0x0D/u8(2의 거듭제곱 또는 음수 `i8`의 `2^\|n\|`), 예약 섹터 0x0E/u16(0), 전체 섹터 0x28/u64, `$MFT` LCN 0x30/u64, `$MFTMirr` LCN 0x38/u64, MFT 기록 크기 0x40/i8, 인덱스 블록 크기 0x44/i8(음수 `n`은 `2^\|n\|`바이트), 볼륨 일련번호 0x48/u64, 서명 `55 AA` 0x1FE | Microsoft NTFS 기술 참고 자료. 예비 부트 섹터는 볼륨 마지막 섹터 |
+| MFT `FILE` 기록 | 매직 `"FILE"` 0, USA 위치 0x04/u16, USA 개수 0x06/u16, `$LogFile` 순서 번호(LSN) 0x08/u64, 순서 번호 0x10/u16, 링크 수 0x12/u16, 첫 속성 위치 0x14/u16, 플래그 0x16/u16(`0x0001` 사용 중, `0x0002` 폴더), 사용 바이트 0x18/u32, 할당 바이트 0x1C/u32, 기본 기록 참조 0x20/u64(아래 48비트 기록 번호, 위 16비트 순서 번호) | 공개 NTFS 문서. USA 픽스업 보폭은 4K 섹터에서도 항상 512바이트 |
+| 속성 머리글 | 종류 0x00/u32(`0xFFFFFFFF` 끝), 길이 0x04/u32, non-resident 0x08/u8, 이름 길이 0x09/u8(UTF-16 단위), 이름 위치 0x0A/u16, 플래그 0x0C/u16(`0x0001` 압축, `0x4000` 암호화, `0x8000` sparse), 속성 ID 0x0E/u16. resident 값 길이 0x10/u32·값 위치 0x14/u16. non-resident 최저 VCN 0x10/u64·최고 VCN 0x18/u64·run 위치 0x20/u16·압축 단위 0x22/u16·데이터 크기 0x30/u64 | 공개 NTFS 속성 형식 문서 |
+| `$STANDARD_INFORMATION`(`0x10`) | 생성 0x00, 수정 0x08, MFT 변경 0x10, 접근 0x18(u64 Windows FILETIME, 1601-01-01 UTC부터 100ns 단위), 파일 속성 0x20/u32(`0x4000` 암호화) | Microsoft FILETIME·파일 속성 상수 |
+| `$ATTRIBUTE_LIST`(`0x20`) | 종류 0x00/u32, 항목 길이 0x04/u16, 이름 길이 0x06/u8, 이름 위치 0x07/u8, 최저 VCN 0x08/u64, MFT 참조 0x10/u64, 속성 ID 0x18/u16 | 공개 NTFS 속성 목록 배치 |
+| `$FILE_NAME`(`0x30`) | 부모 참조 0x00/u64, 시각 0x08~0x28, 실제 크기 0x30/u64, 파일 속성 0x38/u32, 이름 길이 0x40/u8(UTF-16 단위), 이름 공간 0x41/u8(0 POSIX, 1 Win32, 2 DOS, 3 Win32+DOS), UTF-16LE 이름 0x42 | 공개 NTFS 파일 이름 배치 |
+| Data runlist | 머리글 바이트: 아래 4비트 길이 너비(1~8), 위 4비트 오프셋 너비(0~8, 0이면 sparse 빈 구간이며 기준 LCN을 바꾸지 않음). 부호 없는 클러스터 수 뒤 부호 있는 LCN 차이, `0x00`으로 끝 | 공개 NTFS runlist 부호화 |
+| LZNT1 압축 | 16비트 청크 머리글(`0x0000` 끝, 비트 14~12 서명 `0b011`, 비트 15 압축 여부, 비트 11~0 `길이-1`). 기본 16클러스터 압축 단위(앞부분 할당 + 뒤 sparse = 압축, 전체 할당 = 비압축). 압축 청크는 LSB 기준 8비트 플래그와 동적 변위·길이 분할 | [MS-XCA §2.5.1](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-xca/f3c9f72e-6059-4d4d-9682-151f5b3a0548) |
+| 디렉터리 인덱스(`$INDEX_ROOT` `0x90`, `$INDEX_ALLOCATION` `0xA0`) | `$INDEX_ROOT`: 색인 속성 종류 0x00/u32, 인덱스 블록 크기 0x08/u32, 노드 머리글 0x10. `INDX` 블록: 매직 `"INDX"`, USA 0x04/0x06, VCN 0x10/u64, 노드 머리글 0x18. 항목: MFT 참조 0x00/u64, 길이 0x08/u16, 키 길이 0x0A/u16, 플래그 0x0C/u16(`0x01` 하위 VCN, `0x02` 끝), `$FILE_NAME` 키 0x10 | 공개 NTFS B+트리 인덱스 형식 |
+| `$LOGGED_UTILITY_STREAM`(`0x100`) | EFS 암호화 파일의 `"$EFS"` 스트림(`FILE_ATTRIBUTE_ENCRYPTED` / `ATTR_FLAG_ENCRYPTED`와 함께 표시) | 공개 NTFS·EFS 메타데이터 문서 |
+| `$UsnJrnl:$J`(`USN_RECORD_V2`/`V3`) | 길이 0x00/u32, 주 판 0x04/u16(2 또는 3). V2: 파일 참조 0x08/u64, 부모 참조 0x10/u64, USN 0x18/u64, 시각 0x20/u64, 이유 0x28/u32(`0x200` `FILE_DELETE`), 속성 0x34/u32, 이름 길이 0x38/u16, 이름 위치 0x3A/u16. V3는 128비트 참조(0x08, 0x18)라 이후 필드가 +0x10 밀림 | [Microsoft USN_RECORD_V2 / V3 문서](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v2) |
+| `$LogFile`(`RSTR`, `RCRD`) | `RSTR`: 매직 `"RSTR"`, USA 0x04/0x06, 페이지 크기 0x14/0x18, 재시작 영역 위치 0x1C/u16, 판 0x1E/0x20, `current_lsn` 0x00/u64, 클라이언트 수 0x08/u16, 배열 위치 0x1A/u16, 파일 크기 0x20/u64, `oldest_lsn` 0x00/u64. `RCRD`: 매직 `"RCRD"`, USA 0x04/0x06, `last_lsn` 0x08/u64, `next_record_offset` 0x18/u16, `last_end_lsn` 0x20/u64. 로그 기록은 `this_lsn` 0x00/u64, 데이터 길이 0x18/u32, 종류 0x20/u32 | 공개 NTFS `$LogFile` 참고 자료. Microsoft가 redo/undo 전체 재실행 규격을 공개하지 않으므로 재실행은 시도하지 않음 |

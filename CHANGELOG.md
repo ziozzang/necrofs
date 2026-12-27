@@ -1,5 +1,22 @@
 # Changes
 
+## Unreleased
+
+Adds read-only NTFS support (without mounting) alongside Ext and FAT/exFAT.
+
+### New
+
+- NTFS volumes are recognized from their boot sector or the backup copy at the end of the volume (MBR, GPT, and raw images) and work across `devices`, `inspect --live-tree`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `--agent`, and the two-panel screen (English and Korean).
+- Parses `$MFT` (including fragmented `$MFT` and `$MFTMirr` fallback), Update Sequence Array fixups (`FIXUP_MISMATCH`), `$Bitmap`, `$STANDARD_INFORMATION`, `$ATTRIBUTE_LIST` extension records, `$FILE_NAME` (UTF-16LE, preferring Win32/POSIX over DOS 8.3), `$INDEX_ROOT`/`$INDEX_ALLOCATION` B+trees, sparse runs, pure-Rust LZNT1 decompression (zero new crates), and named Alternate Data Streams (`file:stream`).
+- Reads `$Extend\$UsnJrnl:$J` (`USN_RECORD_V2`/`V3`, skipping sparse leading zeros) for deletion timestamps and corroboration, and inspects `$LogFile` (`RSTR`/`RCRD` headers, wrap-around detection, delete-opcode sample) without claiming full undocumented replay.
+- New engine `mft` (`--filter engine:mft`) and new confidence level `MFT_RESIDENT` for inline deleted MFT payloads; corroborated non-resident runs report `RECORDED_RUN`, uncorroborated runs report `HEURISTIC`, reused clusters report `PARTIAL` with `reused_by`, and non-sparse all-zero streams report `TRIMMED_SUSPECT`.
+- BitLocker (`-FVE-FS-`) and EFS-encrypted streams (`$EFS` / `FILE_ATTRIBUTE_ENCRYPTED`) are reported honestly instead of guessing plaintext.
+
+### Known limits
+
+- Full `$LogFile` redo/undo replay is not publicly documented by Microsoft and is not attempted; no NTFS candidate is marked Ext-style `VERIFIED`.
+- Only synthetic NTFS images built in the tests have been run, not volumes formatted by Windows or `mkntfs`.
+
 ## 0.4.0
 
 Reads USB sticks, memory cards and camera cards (exFAT, FAT32, FAT16, FAT12) as well as Ext.
