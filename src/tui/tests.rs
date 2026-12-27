@@ -2696,3 +2696,27 @@ fn a_artifacts_dialog_shows_sqlite_deleted_row_and_zone_identifier() {
     assert!(dialog.contains("Zone.Identifier"), "{dialog}");
     assert!(dialog.contains("dl.example.invalid"), "{dialog}");
 }
+
+#[test]
+fn language_key_cycles_all_languages_and_reports_active_name() {
+    let mut a = picking(Lang::EN);
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        press(&mut a, KeyCode::Char('L'));
+        seen.push(a.lang.name());
+        assert_eq!(a.message.as_deref(), Some(a.lang.name()));
+    }
+    assert_eq!(
+        seen,
+        [
+            "한국어",
+            "简体中文",
+            "日本語",
+            "Français",
+            "Deutsch",
+            "Português",
+            "Español",
+            "English"
+        ]
+    );
+}

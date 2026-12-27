@@ -16,7 +16,7 @@ Options:
           Language of the screen. auto follows the system language and falls back to English. Reports and files do not change
 
           [default: auto]
-          [possible values: auto, en, ko, zh, ja]
+          [possible values: auto, en, ko, zh, ja, fr, de, pt, es]
 
   -h, --help
           Print help (see a summary with '-h')

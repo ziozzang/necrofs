@@ -1,6 +1,8 @@
 # necrofs
 
-단일 정적 실행 파일, 임베딩 가능한 Rust 라이브러리 크레이트, **그리고** C·Python 바인딩으로 교차 OS 디스크 복구, 포렌식 분석, S.M.A.R.T. 상태 점검, 스마트 이미징·복제, 두 이미지 비교, OS 아티팩트 추출, 사용자 키 기반 암호화 볼륨 잠금 해제, 무결성 검사, 파티션 관리를 수행하는 도구다. 물리 디스크, 원시 `.img`, 가상 디스크 컨테이너(`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), 포렌식 이미지(`.E01`, `.aff4`), 원격 HTTP/HTTPS 바이트 범위 URL을 마운트 없이 **기본 읽기 전용**으로 직접 읽으므로 Linux, macOS, Windows 어디서나 운영체제가 파일시스템을 몰라도 쓸 수 있다. [English](README.md)
+[English](README.md) · **한국어** · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · [Español](README.es.md)
+
+단일 정적 실행 파일, 임베딩 가능한 Rust 라이브러리 크레이트, **그리고** C·Python 바인딩으로 교차 OS 디스크 복구, 포렌식 분석, S.M.A.R.T. 상태 점검, 스마트 이미징·복제, 두 이미지 비교, OS 아티팩트 추출, 사용자 키 기반 암호화 볼륨 잠금 해제, 무결성 검사, 파티션 관리를 수행하는 도구다. 물리 디스크, 원시 `.img`, 가상 디스크 컨테이너(`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), 포렌식 이미지(`.E01`, `.aff4`), 원격 HTTP/HTTPS 바이트 범위 URL을 마운트 없이 **기본 읽기 전용**으로 직접 읽으므로 Linux, macOS, Windows 어디서나 운영체제가 파일시스템을 몰라도 쓸 수 있다.
 
 ![왼쪽은 지워진 파일, 오른쪽은 복구할 폴더](docs/images/files.ko.png)
 

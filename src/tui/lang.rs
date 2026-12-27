@@ -1,8 +1,12 @@
 //! Languages of the screen. The code holds English, and every other language is a table of
 //! translations. To add one, write its table and list it in `LANGUAGES`. Only what a person reads
 //! on the screen is translated: reports, catalogs, manifests and exit codes never are.
+mod de;
+mod es;
+mod fr;
 mod ja;
 mod ko;
+mod pt;
 mod zh;
 
 use crate::{fs_ext::history::Engine, safety::platform::console::Unicode};
@@ -31,11 +35,16 @@ const fn language(
 }
 
 /// English comes first and is the answer whenever nothing else fits.
-static LANGUAGES: [Language; 4] = [
+static LANGUAGES: [Language; 8] = [
     language("en", "English", &[]),
     language("ko", "한국어", ko::TABLE),
     language("zh", "简体中文", zh::TABLE),
     language("ja", "日本語", ja::TABLE),
+    language("fr", "Français", fr::TABLE),
+    language("de", "Deutsch", de::TABLE),
+    language("pt", "Português", pt::TABLE),
+    language("es", "Español", es::TABLE),
+];
 ];
 
 /// Values of --lang: follow the system, or one of the languages.
@@ -112,15 +121,32 @@ impl Lang {
     pub(super) const ZH: Self = Self(2);
     #[cfg(test)]
     pub(super) const JA: Self = Self(3);
+    #[cfg(test)]
+    pub(super) const FR: Self = Self(4);
+    #[cfg(test)]
+    pub(super) const DE: Self = Self(5);
+    #[cfg(test)]
+    pub(super) const PT: Self = Self(6);
+    #[cfg(test)]
+    pub(super) const ES: Self = Self(7);
 
     #[cfg(test)]
     pub(super) fn all() -> impl Iterator<Item = Self> {
         (0..LANGUAGES.len()).map(Self)
     }
 
+    /// Look up a registered language by code or locale tag (such as `fr`, `ES`, or `pt_BR.UTF-8`).
+    /// Returns `None` for `"auto"` or any language without a registered table.
+    pub(super) fn from_code(code: &str) -> Option<Self> {
+        if code.eq_ignore_ascii_case("auto") {
+            return None;
+        }
+        tagged(code)
+    }
+
     /// A language named with --lang. None for auto.
     pub(super) fn chosen(code: &str) -> Option<Self> {
-        LANGUAGES.iter().position(|l| l.code == code).map(Self)
+        Self::from_code(code)
     }
 
     pub(super) fn next(self) -> Self {
@@ -162,12 +188,15 @@ impl Lang {
         index.get(key).copied().unwrap_or(english)
     }
 
-    /// Column heading for file lifecycle kind (4 cols: EN `Kind`, KO `구분`, ZH `类型`, JA `種別`).
+    /// Column heading for file lifecycle kind (up to 4 cols: EN `Kind`, KO `구분`, ZH `类型`, JA `種別`, FR `Type`, DE `Art`, PT/ES `Tipo`).
     pub(super) fn file_kind_header(self) -> &'static str {
         match self.code() {
             "ko" => "구분",
             "zh" => "类型",
             "ja" => "種別",
+            "fr" => "Type",
+            "de" => "Art",
+            "pt" | "es" => "Tipo",
             _ => "Kind",
         }
     }
@@ -273,6 +302,13 @@ mod tests {
             (&[("LANG", "zh_CN.UTF-8")], ("zh", true)),
             (&[("LANG", "zh_SG.utf8")], ("zh", true)),
             (&[("LANG", "ja_JP.UTF-8")], ("ja", true)),
+            (&[("LANG", "fr_FR.UTF-8")], ("fr", true)),
+            (&[("LANG", "de_DE.UTF-8")], ("de", true)),
+            (&[("LANG", "de_AT.utf8")], ("de", true)),
+            (&[("LANG", "pt_BR.UTF-8")], ("pt", true)),
+            (&[("LANG", "pt_PT.UTF-8")], ("pt", true)),
+            (&[("LANG", "es_ES.UTF-8")], ("es", true)),
+            (&[("LANG", "es_MX.UTF-8")], ("es", true)),
             (&[("LANG", "en_US.UTF-8")], ("en", true)),
             // Konkani shares the first two letters only.
             (&[("LANG", "kok_IN.UTF-8")], ("en", true)),
@@ -300,9 +336,14 @@ mod tests {
             ),
             (
                 &[("LANG", "ko_KR.UTF-8"), ("LANGUAGE", "fr:ko")],
+                ("fr", true),
+            ),
+            (&[("LANG", "ko_KR.UTF-8"), ("LANGUAGE", "fr")], ("fr", true)),
+            (
+                &[("LANG", "ko_KR.UTF-8"), ("LANGUAGE", "it:ko")],
                 ("ko", true),
             ),
-            (&[("LANG", "ko_KR.UTF-8"), ("LANGUAGE", "fr")], ("en", true)),
+            (&[("LANG", "ko_KR.UTF-8"), ("LANGUAGE", "it")], ("en", true)),
             // LANGUAGE has no say in the neutral locale.
             (&[("LANG", "C.UTF-8"), ("LANGUAGE", "ko")], ("en", true)),
             // Hangul cannot be printed here.
@@ -340,15 +381,28 @@ mod tests {
         assert_eq!(windows(&["ja-JP"]), ("ja", true));
         assert_eq!(windows(&["kok-IN"]), ("en", true));
         assert_eq!(windows(&["en-US", "ko-KR"]), ("en", true));
+        assert_eq!(windows(&["fr-FR"]), ("fr", true));
+        assert_eq!(windows(&["de-DE"]), ("de", true));
+        assert_eq!(windows(&["pt-BR"]), ("pt", true));
+        assert_eq!(windows(&["es-ES"]), ("es", true));
         assert_eq!(windows(&[]), ("en", true));
     }
 
     #[test]
     fn a_language_can_be_named_and_an_absent_translation_is_english() {
-        assert_eq!(choices(), ["auto", "en", "ko", "zh", "ja"]);
+        assert_eq!(
+            choices(),
+            ["auto", "en", "ko", "zh", "ja", "fr", "de", "pt", "es"]
+        );
         assert_eq!(Lang::chosen("ko"), Some(Lang::KO));
         assert_eq!(Lang::chosen("zh"), Some(Lang::ZH));
         assert_eq!(Lang::chosen("ja"), Some(Lang::JA));
+        assert_eq!(Lang::from_code("fr"), Some(Lang::FR));
+        assert_eq!(Lang::from_code("DE"), Some(Lang::DE));
+        assert_eq!(Lang::from_code("pt_BR.UTF-8"), Some(Lang::PT));
+        assert_eq!(Lang::from_code("es-ES"), Some(Lang::ES));
+        assert_eq!(Lang::from_code("en"), Some(Lang::EN));
+        assert_eq!(Lang::from_code("zz"), None);
         assert_eq!(Lang::chosen("auto"), None);
         assert_eq!(
             Lang::KO.t("a text nobody translated"),
@@ -357,6 +411,10 @@ mod tests {
         assert_eq!(Lang::KO.t("Find"), "찾기");
         assert_eq!(Lang::ZH.t("Find"), "查找");
         assert_eq!(Lang::JA.t("Find"), "検索");
+        assert_eq!(Lang::FR.t("Help"), "Aide");
+        assert_eq!(Lang::DE.t("Help"), "Hilfe");
+        assert_eq!(Lang::PT.t("Help"), "Ajuda");
+        assert_eq!(Lang::ES.t("Help"), "Ayuda");
         assert_eq!(Lang::EN.t("Find"), "Find");
     }
 
@@ -432,6 +490,7 @@ mod tests {
                 language.code
             );
         }
+        // Check column width budgets across every language, including English.
         use crate::tui::text;
         for l in Lang::all() {
             assert!(

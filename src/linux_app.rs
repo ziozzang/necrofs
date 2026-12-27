@@ -464,7 +464,7 @@ fn timeline(opts: cli::Timeline, output: Output) -> Result<()> {
     Ok(())
 }
 
-fn execute(cmd: Cmd, output: Output) -> Result<()> {
+fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Result<()> {
     match cmd {
         #[cfg(feature = "tui")]
         Cmd::Tui { .. } if output.agent => Err(Error::Usage(
@@ -472,7 +472,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
                 .into(),
         )),
         #[cfg(feature = "tui")]
-        Cmd::Tui { source, lang } => crate::tui::run(source, &lang),
+        Cmd::Tui { source, .. } => crate::tui::run(source, lang),
         Cmd::Devices {
             source: Some(source),
             deep_search,
@@ -552,6 +552,25 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
     }
 }
 
+/// Language chosen when invoked as `necrofs` or `necrofs --lang <CODE>` without a subcommand.
+#[cfg(feature = "tui")]
+fn standalone_tui_lang(args: &[std::ffi::OsString]) -> Option<String> {
+    let valid = |code: &str| {
+        crate::tui::languages()
+            .contains(&code)
+            .then(|| code.to_owned())
+    };
+    match args {
+        [_] => Some("auto".to_owned()),
+        [_, flag] => flag
+            .to_str()
+            .and_then(|s| s.strip_prefix("--lang="))
+            .and_then(valid),
+        [_, flag, value] if flag == "--lang" => value.to_str().and_then(valid),
+        _ => None,
+    }
+}
+
 pub(crate) fn run() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     ExitCode::from(run_args(&args, true))
@@ -610,11 +629,33 @@ pub(crate) fn run_args(args: &[std::ffi::OsString], check_updates: bool) -> u8 {
             Ok(matches) => {
                 let cli =
                     Cli::from_arg_matches(&matches).map_err(|e| Error::Usage(e.to_string()))?;
-                execute(cli.command, output)
+                #[cfg(feature = "tui")]
+                let lang = {
+                    let sub = matches.subcommand_matches("tui");
+                    let from_sub = sub.is_some_and(|m| {
+                        m.value_source("lang") == Some(clap::parser::ValueSource::CommandLine)
+                    });
+                    if from_sub && let Cmd::Tui { lang, .. } = &cli.command {
+                        lang.clone()
+                    } else {
+                        cli.lang.clone()
+                    }
+                };
+                execute(
+                    cli.command,
+                    #[cfg(feature = "tui")]
+                    &lang,
+                    output,
+                )
             }
             Err(e) if e.exit_code() == 0 => output.text(&e.to_string()),
             #[cfg(feature = "tui")]
-            Err(_) if args.len() == 1 && crate::tui::available() => crate::tui::run(None, "auto"),
+            Err(_)
+                if crate::tui::available()
+                    && let Some(lang) = standalone_tui_lang(args) =>
+            {
+                crate::tui::run(None, &lang)
+            }
             Err(e) if args.len() == 1 => Err(Error::Usage(format!(
                 "{e}\nStart with necrofs agent-guide."
             ))),
