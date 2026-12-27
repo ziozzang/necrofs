@@ -13,9 +13,13 @@
 //! - Grows `$MFT` in place (consuming allocated tail slots first, then appending contiguous or
 //!   free clusters and extending `$MFT:$BITMAP` as needed), refusing with `NTFS_MFT_FULL` when no
 //!   space remains or record 0 cannot fit the updated runlist/bitmap without an `$ATTRIBUTE_LIST`.
-//!   Never splits or merges `$I30` index nodes (`NTFS_INDEX_SPLIT_UNSUPPORTED`). A small (resident)
-//!   directory index that outgrows its MFT record is promoted to a single `INDX` leaf block, which
-//!   is a well-defined NTFS layout.
+//! - Supports full `$I30` B-tree growth and shrinkage: promotes resident `$INDEX_ROOT` into
+//!   `$INDEX_ALLOCATION` + `$BITMAP:$I30`, splits full leaf and internal `INDX` blocks (including
+//!   splitting `$INDEX_ROOT` to add tree levels), reuses cleared `$BITMAP:$I30` slots or extends
+//!   `$INDEX_ALLOCATION` (and promotes resident `$BITMAP:$I30` if needed), and rebalances/merges
+//!   emptied `INDX` blocks on removal. Refuses with `NTFS_INDEX_SPLIT_UNSUPPORTED` only when the
+//!   record cannot hold `$INDEX_ALLOCATION`/`$BITMAP` or the root split without an
+//!   `$ATTRIBUTE_LIST`.
 //! - Records 0..`$MFTMirr` size that change are mirrored to `$MFTMirr`.
 
 use super::{FsOp, FsWritePlan, format_fs_path};
@@ -531,6 +535,21 @@ impl Entry {
         p16(&mut raw, 0x0C, f)?;
         Ok(Self { raw })
     }
+    /// Return a copy of this entry with its trailing child subnode VCN removed.
+    fn without_subnode(&self) -> Result<Self> {
+        if self.flags() & IE_SUBNODE == 0 {
+            return Ok(self.clone());
+        }
+        let base_len = self.raw.len().checked_sub(8).ok_or_else(trunc)?;
+        if base_len < 0x10 || !base_len.is_multiple_of(8) {
+            return Err(inv("NTFS index entry has an invalid base length"));
+        }
+        let mut raw = sub(&self.raw, 0, base_len)?.to_vec();
+        p16(&mut raw, 0x08, base_len as u16)?;
+        let f = g16(&raw, 0x0C)? & !IE_SUBNODE;
+        p16(&mut raw, 0x0C, f)?;
+        Ok(Self { raw })
+    }
 }
 
 fn parse_entries(area: &[u8]) -> Result<Vec<Entry>> {
@@ -579,15 +598,28 @@ struct IndxBlock {
 /// In-memory editable view of one directory's `$I30` index.
 struct DirIndex {
     dir: u64,
+    ir_id: u16,
     root_hdr: Vec<u8>,
     root_entries: Vec<Entry>,
     root_large: bool,
     root_dirty: bool,
     block_size: usize,
     vcn_unit: u64,
+    vcn_step: u64,
     ia_runs: Vec<DataRun>,
+    ia_alloc_bytes: u64,
+    ia_data_size: u64,
+    ia_id: Option<u16>,
+    ia_dirty: bool,
+    bm: Vec<u8>,
+    bm_runs: Option<Vec<DataRun>>,
+    bm_alloc_bytes: u64,
+    bm_id: Option<u16>,
+    bm_dirty: bool,
     blocks: BTreeMap<u64, IndxBlock>,
-    promoted: Option<Vec<(u64, u64)>>,
+    freed_vcns: BTreeSet<u64>,
+    zero_writes: Vec<(u64, Vec<u8>)>,
+    expanded: bool,
 }
 
 type BuiltData = (Vec<u8>, u64, Vec<(u64, u64)>);
@@ -598,14 +630,91 @@ enum Loc {
 }
 
 fn runs_to_extents(runs_list: &[DataRun]) -> Result<Vec<(u64, u64)>> {
+    runs_to_nonsparse_extents(
+        runs_list,
+        "NTFS_MFT_FULL: sparse $MFT stream cannot be grown safely",
+    )
+}
+
+fn runs_to_nonsparse_extents(runs_list: &[DataRun], err_msg: &str) -> Result<Vec<(u64, u64)>> {
     let mut out = Vec::with_capacity(runs_list.len());
     for r in runs_list {
-        let lcn = r
-            .lcn
-            .ok_or_else(|| inv("NTFS_MFT_FULL: sparse $MFT stream cannot be grown safely"))?;
+        let lcn = r.lcn.ok_or_else(|| inv(err_msg))?;
         out.push((lcn, r.length));
     }
     Ok(out)
+}
+
+fn end_entry(sub_vcn: Option<u64>) -> Result<Entry> {
+    let mut end = Entry { raw: vec![0u8; 16] };
+    p16(&mut end.raw, 0x08, 16)?;
+    p16(&mut end.raw, 0x0C, IE_LAST)?;
+    match sub_vcn {
+        Some(v) => end.with_subnode(v),
+        None => Ok(end),
+    }
+}
+
+fn make_indx_prefix(block_size: usize, vcn: u64, is_internal: bool) -> Result<(Vec<u8>, usize)> {
+    let usa_count = block_size / 512 + 1;
+    let first = (0x28 + usa_count * 2).next_multiple_of(8);
+    if first >= block_size {
+        return Err(inv("INDX block size is too small for its header"));
+    }
+    let eoff = first - 0x18;
+    let mut prefix = vec![0u8; first];
+    put(&mut prefix, 0, b"INDX")?;
+    p16(&mut prefix, 4, 0x28)?;
+    p16(&mut prefix, 6, usa_count as u16)?;
+    p64(&mut prefix, 0x10, vcn)?;
+    p32(&mut prefix, 0x18, eoff as u32)?;
+    p32(&mut prefix, 0x20, (block_size - 0x18) as u32)?;
+    prefix[0x24] = u8::from(is_internal);
+    let capacity = block_size - 0x18 - eoff;
+    Ok((prefix, capacity))
+}
+
+/// Choose a split index `s` in `1..real_count - 1` so both halves have at least one real entry
+/// and fit within `capacity`. When `prefer_short` is true, picks the smallest promoted entry to
+/// keep `$INDEX_ROOT` as compact as possible; otherwise minimizes size imbalance.
+fn pick_split_index(
+    entries: &[Entry],
+    is_internal: bool,
+    capacity: usize,
+    prefer_short: bool,
+) -> Result<usize> {
+    let real_count = entries.len().checked_sub(1).ok_or_else(trunc)?;
+    if real_count < 3 {
+        return Err(inv(
+            "NTFS_INDEX_SPLIT_UNSUPPORTED: index node has too few entries to split cleanly (0 bytes written)",
+        ));
+    }
+    let end_size = if is_internal { 24usize } else { 16usize };
+    let total: usize = entries.iter().map(|e| e.raw.len()).sum();
+    let mut prefix_sum = entries[0].raw.len();
+    let mut best: Option<((usize, usize), usize)> = None;
+    for (s, mid) in entries.iter().enumerate().take(real_count - 1).skip(1) {
+        let left_bytes = prefix_sum + end_size;
+        let right_bytes = total - prefix_sum - mid.raw.len();
+        prefix_sum += mid.raw.len();
+        if left_bytes > capacity || right_bytes > capacity {
+            continue;
+        }
+        let diff = left_bytes.abs_diff(right_bytes);
+        let key = if prefer_short {
+            (mid.raw.len(), diff)
+        } else {
+            (diff, mid.raw.len())
+        };
+        if best.is_none_or(|(bk, _)| key < bk) {
+            best = Some((key, s));
+        }
+    }
+    best.map(|(_, s)| s).ok_or_else(|| {
+        inv(
+            "NTFS_INDEX_SPLIT_UNSUPPORTED: index node entries cannot be split to fit block capacity (0 bytes written)",
+        )
+    })
 }
 
 fn append_runs(runs_list: &mut Vec<DataRun>, extents: &[(u64, u64)]) -> Result<()> {
@@ -1540,6 +1649,7 @@ impl Ntfs {
         let name = i30();
         let ir = find(&attrs, AT_INDEX_ROOT, &name)
             .ok_or_else(|| inv(format!("directory MFT record {dir} lacks $INDEX_ROOT:$I30")))?;
+        let ir_id = g16(&rec, ir.off + 0x0E)?;
         let v = res_value(&rec, ir)?;
         if g32(v, 0)? != AT_FILE_NAME || g32(v, 4)? != 1 {
             return Err(inv(
@@ -1559,28 +1669,81 @@ impl Ntfs {
         let root_entries = parse_entries(area)?;
         let root_large = g8(v, 0x1C)? & 1 != 0;
         let mut ia_runs = Vec::new();
+        let mut ia_alloc_bytes = 0u64;
+        let mut ia_data_size = 0u64;
+        let mut ia_id = None;
         if let Some(ia) = find(&attrs, AT_INDEX_ALLOC, &name) {
             let info = nr_info(&rec, ia)?;
+            ia_alloc_bytes = info
+                .runs
+                .iter()
+                .try_fold(0u64, |acc, r| acc.checked_add(r.length))
+                .and_then(|c| c.checked_mul(self.cluster))
+                .ok_or_else(trunc)?;
+            ia_data_size = info.data_size;
             ia_runs = info.runs;
+            ia_id = Some(g16(&rec, ia.off + 0x0E)?);
         } else if root_large {
             return Err(inv("large $I30 index lacks $INDEX_ALLOCATION"));
+        }
+        let mut bm = Vec::new();
+        let mut bm_runs = None;
+        let mut bm_alloc_bytes = 0u64;
+        let mut bm_id = None;
+        if let Some(bm_attr) = find(&attrs, AT_BITMAP, &name) {
+            bm_id = Some(g16(&rec, bm_attr.off + 0x0E)?);
+            if bm_attr.nonres {
+                let info = nr_info(&rec, bm_attr)?;
+                if info.data_size > MAX_BITMAP_BYTES {
+                    return Err(inv("directory $BITMAP:$I30 is too large"));
+                }
+                bm_alloc_bytes = info
+                    .runs
+                    .iter()
+                    .try_fold(0u64, |acc, r| acc.checked_add(r.length))
+                    .and_then(|c| c.checked_mul(self.cluster))
+                    .ok_or_else(trunc)?;
+                bm = read_stream(io, &info.runs, self.cluster, 0, info.data_size)?;
+                bm_runs = Some(info.runs);
+            } else {
+                bm = res_value(&rec, bm_attr)?.to_vec();
+            }
+        } else if root_large {
+            return Err(inv("large $I30 index lacks $BITMAP:$I30"));
         }
         let vcn_unit = if block_size as u64 >= self.cluster {
             self.cluster
         } else {
             512
         };
+        let vcn_step = (block_size as u64) / vcn_unit;
+        if vcn_step == 0 {
+            return Err(inv("directory $I30 VCN step is invalid"));
+        }
         Ok(DirIndex {
             dir,
+            ir_id,
             root_hdr: sub(v, 0, 0x10)?.to_vec(),
             root_entries,
             root_large,
             root_dirty: false,
             block_size,
             vcn_unit,
+            vcn_step,
             ia_runs,
+            ia_alloc_bytes,
+            ia_data_size,
+            ia_id,
+            ia_dirty: false,
+            bm,
+            bm_runs,
+            bm_alloc_bytes,
+            bm_id,
+            bm_dirty: false,
             blocks: BTreeMap::new(),
-            promoted: None,
+            freed_vcns: BTreeSet::new(),
+            zero_writes: Vec::new(),
+            expanded: false,
         })
     }
 
@@ -1647,9 +1810,15 @@ impl Ntfs {
         }
     }
 
-    /// Descend the B-tree looking for `name` (case-insensitive equality via `$UpCase`).
-    fn locate(&self, io: &mut SliceIo, ix: &mut DirIndex, name: &[u16]) -> Result<Loc> {
+    /// Descend the B-tree looking for `name`, also returning the `(parent, child_entry_idx)` path.
+    fn locate_path(
+        &self,
+        io: &mut SliceIo,
+        ix: &mut DirIndex,
+        name: &[u16],
+    ) -> Result<(Loc, Vec<(NodeId, usize)>)> {
         let mut node = NodeId::Root;
+        let mut path = Vec::new();
         for _ in 0..MAX_INDEX_DEPTH {
             let entries = Self::node_entries(ix, node)?;
             let mut descend = None;
@@ -1657,7 +1826,7 @@ impl Ntfs {
             for (i, e) in entries.iter().enumerate() {
                 if e.is_last() {
                     match e.sub_vcn() {
-                        Some(v) => descend = Some(v),
+                        Some(v) => descend = Some((i, v)),
                         None => result = Some(Loc::Insert(node, i)),
                     }
                     break;
@@ -1669,20 +1838,26 @@ impl Ntfs {
                 }
                 if self.collate(name, &en) == Ordering::Less {
                     match e.sub_vcn() {
-                        Some(v) => descend = Some(v),
+                        Some(v) => descend = Some((i, v)),
                         None => result = Some(Loc::Insert(node, i)),
                     }
                     break;
                 }
             }
             if let Some(r) = result {
-                return Ok(r);
+                return Ok((r, path));
             }
-            let v = descend.ok_or_else(|| inv("NTFS index node lacks a terminating entry"))?;
+            let (idx, v) =
+                descend.ok_or_else(|| inv("NTFS index node lacks a terminating entry"))?;
             self.load_block(io, ix, v)?;
+            path.push((node, idx));
             node = NodeId::Block(v);
         }
         Err(inv("NTFS $I30 index is deeper than the safety bound"))
+    }
+
+    fn locate(&self, io: &mut SliceIo, ix: &mut DirIndex, name: &[u16]) -> Result<Loc> {
+        Ok(self.locate_path(io, ix, name)?.0)
     }
 
     fn lookup(&self, io: &mut SliceIo, ix: &mut DirIndex, name: &[u16]) -> Result<Option<Entry>> {
@@ -1692,9 +1867,688 @@ impl Ntfs {
         }
     }
 
+    fn block_used(ix: &DirIndex, vcn: u64) -> Result<(usize, usize)> {
+        let b = ix.blocks.get(&vcn).ok_or_else(trunc)?;
+        let used: usize = b.entries.iter().map(|e| e.raw.len()).sum();
+        Ok((used, b.capacity))
+    }
+
+    /// Return the current depth of the B-tree (0 = resident root, 1 = root -> leaf INDX, ...).
+    fn tree_depth(&self, io: &mut SliceIo, ix: &mut DirIndex) -> Result<usize> {
+        let mut depth = 0usize;
+        let mut cur = ix.root_entries.last().and_then(Entry::sub_vcn);
+        while let Some(v) = cur {
+            depth += 1;
+            if depth > MAX_INDEX_DEPTH {
+                return Err(inv("NTFS $I30 index is deeper than the safety bound"));
+            }
+            self.load_block(io, ix, v)?;
+            cur = ix
+                .blocks
+                .get(&v)
+                .ok_or_else(trunc)?
+                .entries
+                .last()
+                .and_then(Entry::sub_vcn);
+        }
+        Ok(depth)
+    }
+
+    /// Rebuild the directory MFT record from `dir_rec` and the in-memory `ix` state.
+    /// Returns `Ok(None)` when the resulting record exceeds `self.rec_size`.
+    fn build_dir_rec(&self, dir_rec: &[u8], ix: &DirIndex) -> Result<Option<Vec<u8>>> {
+        let attrs = parse_attrs(dir_rec)?;
+        let name = i30();
+        let mut blobs = Vec::with_capacity(attrs.len() + 2);
+        let mut raw_ia = None;
+        let mut raw_bm = None;
+        for a in &attrs {
+            if a.name == name && a.ty == AT_INDEX_ROOT {
+                continue;
+            }
+            if a.name == name && a.ty == AT_INDEX_ALLOC {
+                raw_ia = Some(attr_bytes(dir_rec, a)?.to_vec());
+                continue;
+            }
+            if a.name == name && a.ty == AT_BITMAP {
+                raw_bm = Some(attr_bytes(dir_rec, a)?.to_vec());
+                continue;
+            }
+            blobs.push(attr_bytes(dir_rec, a)?.to_vec());
+        }
+        blobs.push(attr_resident(
+            AT_INDEX_ROOT,
+            &name,
+            ix.ir_id,
+            false,
+            &root_value(&ix.root_hdr, &ix.root_entries, ix.root_large)?,
+        ));
+        if ix.root_large || !ix.ia_runs.is_empty() {
+            if ix.ia_dirty || raw_ia.is_none() {
+                let ia_id = ix
+                    .ia_id
+                    .ok_or_else(|| inv("large $I30 index lacks $INDEX_ALLOCATION attribute id"))?;
+                let ext = runs_to_nonsparse_extents(
+                    &ix.ia_runs,
+                    "NTFS_INDEX_SPLIT_UNSUPPORTED: sparse $INDEX_ALLOCATION stream cannot be grown safely (0 bytes written)",
+                )?;
+                blobs.push(attr_nonresident(
+                    AT_INDEX_ALLOC,
+                    &name,
+                    ia_id,
+                    &ext,
+                    self.cluster,
+                    ix.ia_data_size,
+                )?);
+            } else if let Some(b) = raw_ia {
+                blobs.push(b);
+            }
+            if ix.bm_dirty || raw_bm.is_none() {
+                let bm_id = ix
+                    .bm_id
+                    .ok_or_else(|| inv("large $I30 index lacks $BITMAP:$I30 attribute id"))?;
+                match &ix.bm_runs {
+                    Some(bm_runs) => {
+                        let bm_ext = runs_to_nonsparse_extents(
+                            bm_runs,
+                            "NTFS_INDEX_SPLIT_UNSUPPORTED: sparse $BITMAP:$I30 stream cannot be grown safely (0 bytes written)",
+                        )?;
+                        blobs.push(attr_nonresident(
+                            AT_BITMAP,
+                            &name,
+                            bm_id,
+                            &bm_ext,
+                            self.cluster,
+                            ix.bm.len() as u64,
+                        )?);
+                    }
+                    None => blobs.push(attr_resident(AT_BITMAP, &name, bm_id, false, &ix.bm)),
+                }
+            } else if let Some(b) = raw_bm {
+                blobs.push(b);
+            }
+        }
+        self.rebuild(dir_rec, blobs)
+    }
+
+    fn root_fits(&mut self, io: &mut SliceIo, ix: &DirIndex) -> Result<bool> {
+        let dir_rec = self.load_rec(io, ix.dir)?;
+        Ok(self.build_dir_rec(&dir_rec, ix)?.is_some())
+    }
+
+    /// Promote a resident `$BITMAP:$I30` to non-resident when the directory record is tight.
+    fn promote_bm_nonres(&mut self, ix: &mut DirIndex) -> Result<()> {
+        if ix.bm_runs.is_some() {
+            return Ok(());
+        }
+        let len = (ix.bm.len() as u64).max(8);
+        let clusters = len.div_ceil(self.cluster);
+        let ext = self.alloc_clusters(clusters)?;
+        let mut runs = Vec::new();
+        append_runs(&mut runs, &ext)?;
+        ix.bm_alloc_bytes = clusters.checked_mul(self.cluster).ok_or_else(trunc)?;
+        let zeros = vec![0u8; usize::try_from(ix.bm_alloc_bytes).map_err(|_| trunc())?];
+        stream_writes(&runs, self.cluster, 0, &zeros, &mut ix.zero_writes)?;
+        ix.bm_runs = Some(runs);
+        ix.bm_dirty = true;
+        Ok(())
+    }
+
+    /// Allocate a free `INDX` block VCN, reusing cleared `$BITMAP:$I30` bits before extending
+    /// `$INDEX_ALLOCATION` and growing `$BITMAP:$I30`.
+    fn alloc_indx_vcn(&mut self, ix: &mut DirIndex) -> Result<u64> {
+        let bs = ix.block_size as u64;
+        let max_slots = ix.ia_alloc_bytes / bs;
+        for slot in 0..max_slots {
+            let used = ix
+                .bm
+                .get((slot / 8) as usize)
+                .is_some_and(|b| b & (1 << (slot % 8)) != 0);
+            if used {
+                continue;
+            }
+            let byte_off = slot.checked_mul(bs).ok_or_else(trunc)?;
+            let mapped = map_stream(&ix.ia_runs, self.cluster, byte_off, bs)?;
+            if mapped.iter().all(|&(abs, _, _)| abs.is_some()) {
+                let needed_bm = (slot + 1).div_ceil(64).saturating_mul(8) as usize;
+                if needed_bm > ix.bm.len() {
+                    ix.bm.resize(needed_bm, 0);
+                }
+                ix.bm[(slot / 8) as usize] |= 1 << (slot % 8);
+                ix.bm_dirty = true;
+                self.grow_bm_runs_if_needed(ix)?;
+                let vcn = slot.checked_mul(ix.vcn_step).ok_or_else(trunc)?;
+                ix.freed_vcns.remove(&vcn);
+                return Ok(vcn);
+            }
+        }
+        // Extend $INDEX_ALLOCATION by enough clusters to hold at least one INDX block.
+        runs_to_nonsparse_extents(
+            &ix.ia_runs,
+            "NTFS_INDEX_SPLIT_UNSUPPORTED: sparse $INDEX_ALLOCATION stream cannot be grown safely (0 bytes written)",
+        )?;
+        let clusters = bs.div_ceil(self.cluster);
+        let old_alloc = ix.ia_alloc_bytes;
+        let new_slot = old_alloc / bs;
+        let ext = self.alloc_preferred_after(&ix.ia_runs, clusters)?;
+        append_runs(&mut ix.ia_runs, &ext)?;
+        let added_bytes = clusters.checked_mul(self.cluster).ok_or_else(trunc)?;
+        ix.ia_alloc_bytes = old_alloc.checked_add(added_bytes).ok_or_else(trunc)?;
+        ix.ia_data_size = ix.ia_alloc_bytes;
+        ix.ia_dirty = true;
+        // Zero-fill newly appended clusters so unused sub-cluster slots remain clean.
+        let zero_len = usize::try_from(added_bytes).map_err(|_| trunc())?;
+        let zeros = vec![0u8; zero_len];
+        stream_writes(
+            &ix.ia_runs,
+            self.cluster,
+            old_alloc,
+            &zeros,
+            &mut ix.zero_writes,
+        )?;
+        let needed_bm = (new_slot + 1).div_ceil(64).saturating_mul(8) as usize;
+        if needed_bm > MAX_BITMAP_BYTES as usize {
+            return Err(inv(
+                "NTFS_INDEX_SPLIT_UNSUPPORTED: directory $BITMAP:$I30 exceeds maximum size (0 bytes written)",
+            ));
+        }
+        if needed_bm > ix.bm.len() {
+            ix.bm.resize(needed_bm, 0);
+        }
+        ix.bm[(new_slot / 8) as usize] |= 1 << (new_slot % 8);
+        ix.bm_dirty = true;
+        self.grow_bm_runs_if_needed(ix)?;
+        let vcn = new_slot.checked_mul(ix.vcn_step).ok_or_else(trunc)?;
+        ix.freed_vcns.remove(&vcn);
+        ix.expanded = true;
+        Ok(vcn)
+    }
+
+    fn grow_bm_runs_if_needed(&mut self, ix: &mut DirIndex) -> Result<()> {
+        if let Some(mut bm_runs) = ix.bm_runs.clone()
+            && ix.bm.len() as u64 > ix.bm_alloc_bytes
+        {
+            runs_to_nonsparse_extents(
+                &bm_runs,
+                "NTFS_INDEX_SPLIT_UNSUPPORTED: sparse $BITMAP:$I30 stream cannot be grown safely (0 bytes written)",
+            )?;
+            let extra = (ix.bm.len() as u64 - ix.bm_alloc_bytes).div_ceil(self.cluster);
+            let ext = self.alloc_preferred_after(&bm_runs, extra)?;
+            append_runs(&mut bm_runs, &ext)?;
+            ix.bm_alloc_bytes = bm_runs
+                .iter()
+                .try_fold(0u64, |acc, r| acc.checked_add(r.length))
+                .and_then(|c| c.checked_mul(self.cluster))
+                .ok_or_else(trunc)?;
+            ix.bm_runs = Some(bm_runs);
+            ix.bm_dirty = true;
+        }
+        Ok(())
+    }
+
+    fn free_indx_vcn(&self, ix: &mut DirIndex, vcn: u64) {
+        let slot = vcn / ix.vcn_step;
+        if let Some(b) = ix.bm.get_mut((slot / 8) as usize) {
+            *b &= !(1 << (slot % 8));
+            ix.bm_dirty = true;
+        }
+        ix.blocks.remove(&vcn);
+        ix.freed_vcns.insert(vcn);
+    }
+
+    /// Split a full `INDX` block (`vcn`) into left (kept at `vcn`) and right (newly allocated).
+    /// Returns `(promoted_entry_pointing_at_left, right_vcn)`.
+    fn split_indx_block(
+        &mut self,
+        ix: &mut DirIndex,
+        vcn: u64,
+        is_internal: bool,
+    ) -> Result<(Entry, u64)> {
+        let (entries, capacity) = {
+            let b = ix.blocks.get(&vcn).ok_or_else(trunc)?;
+            (b.entries.clone(), b.capacity)
+        };
+        let split_idx = pick_split_index(&entries, is_internal, capacity, false)?;
+        let right_vcn = self.alloc_indx_vcn(ix)?;
+        let (right_prefix, right_cap) = make_indx_prefix(ix.block_size, right_vcn, is_internal)?;
+        let mut left_entries = entries[..split_idx].to_vec();
+        let mid = entries[split_idx].clone();
+        let left_end_sub = if is_internal {
+            Some(
+                mid.sub_vcn()
+                    .ok_or_else(|| inv("internal NTFS index entry lacks subnode VCN"))?,
+            )
+        } else {
+            None
+        };
+        left_entries.push(end_entry(left_end_sub)?);
+        let right_entries = entries[split_idx + 1..].to_vec();
+        let right_used: usize = right_entries.iter().map(|e| e.raw.len()).sum();
+        if right_used > right_cap {
+            return Err(inv(
+                "NTFS_INDEX_SPLIT_UNSUPPORTED: split right INDX block exceeds capacity (0 bytes written)",
+            ));
+        }
+        let promoted = mid.with_subnode(vcn)?;
+        let left_blk = ix.blocks.get_mut(&vcn).ok_or_else(trunc)?;
+        left_blk.entries = left_entries;
+        left_blk.dirty = true;
+        ix.blocks.insert(
+            right_vcn,
+            IndxBlock {
+                prefix: right_prefix,
+                entries: right_entries,
+                capacity: right_cap,
+                dirty: true,
+            },
+        );
+        ix.expanded = true;
+        Ok((promoted, right_vcn))
+    }
+
+    /// Split a full large `$INDEX_ROOT` into two new internal `INDX` blocks, increasing height by 1.
+    fn split_root_node(&mut self, io: &mut SliceIo, ix: &mut DirIndex) -> Result<()> {
+        let real_count = ix.root_entries.len().checked_sub(1).ok_or_else(trunc)?;
+        if real_count < 3 {
+            if ix.bm_runs.is_none() {
+                self.promote_bm_nonres(ix)?;
+                if self.root_fits(io, ix)? {
+                    return Ok(());
+                }
+            }
+            return Err(inv(
+                "NTFS_INDEX_SPLIT_UNSUPPORTED: directory $INDEX_ROOT is full with too few entries to split (0 bytes written)",
+            ));
+        }
+        if self.tree_depth(io, ix)? >= MAX_INDEX_DEPTH {
+            return Err(inv(
+                "NTFS_INDEX_SPLIT_UNSUPPORTED: directory $I30 index reached maximum depth (0 bytes written)",
+            ));
+        }
+        let (_, cap_probe) = make_indx_prefix(ix.block_size, 0, true)?;
+        let split_idx = pick_split_index(&ix.root_entries, true, cap_probe, true)?;
+        let left_vcn = self.alloc_indx_vcn(ix)?;
+        let right_vcn = self.alloc_indx_vcn(ix)?;
+        let (left_prefix, left_cap) = make_indx_prefix(ix.block_size, left_vcn, true)?;
+        let (right_prefix, right_cap) = make_indx_prefix(ix.block_size, right_vcn, true)?;
+        let old_entries = ix.root_entries.clone();
+        let mut left_entries = old_entries[..split_idx].to_vec();
+        let mid = old_entries[split_idx].clone();
+        let mid_sub = mid
+            .sub_vcn()
+            .ok_or_else(|| inv("large $INDEX_ROOT entry lacks subnode VCN"))?;
+        left_entries.push(end_entry(Some(mid_sub))?);
+        let right_entries = old_entries[split_idx + 1..].to_vec();
+        let left_used: usize = left_entries.iter().map(|e| e.raw.len()).sum();
+        let right_used: usize = right_entries.iter().map(|e| e.raw.len()).sum();
+        if left_used > left_cap || right_used > right_cap {
+            return Err(inv(
+                "NTFS_INDEX_SPLIT_UNSUPPORTED: split internal INDX block exceeds capacity (0 bytes written)",
+            ));
+        }
+        ix.blocks.insert(
+            left_vcn,
+            IndxBlock {
+                prefix: left_prefix,
+                entries: left_entries,
+                capacity: left_cap,
+                dirty: true,
+            },
+        );
+        ix.blocks.insert(
+            right_vcn,
+            IndxBlock {
+                prefix: right_prefix,
+                entries: right_entries,
+                capacity: right_cap,
+                dirty: true,
+            },
+        );
+        ix.root_entries = vec![mid.with_subnode(left_vcn)?, end_entry(Some(right_vcn))?];
+        ix.root_dirty = true;
+        ix.expanded = true;
+        if !self.root_fits(io, ix)? {
+            if ix.bm_runs.is_none() {
+                self.promote_bm_nonres(ix)?;
+            }
+            if !self.root_fits(io, ix)? {
+                return Err(inv(
+                    "NTFS_INDEX_SPLIT_UNSUPPORTED: directory $INDEX_ROOT cannot fit the split root entry without an $ATTRIBUTE_LIST (0 bytes written)",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Split an overflowing `INDX` block `start_vcn` and propagate promoted keys upward along `path`.
+    fn split_up(
+        &mut self,
+        io: &mut SliceIo,
+        ix: &mut DirIndex,
+        mut cur_vcn: u64,
+        mut cur_internal: bool,
+        mut path: Vec<(NodeId, usize)>,
+    ) -> Result<()> {
+        loop {
+            let (promoted, right_vcn) = self.split_indx_block(ix, cur_vcn, cur_internal)?;
+            let (parent, parent_idx) = path
+                .pop()
+                .ok_or_else(|| inv("NTFS index split is missing its parent path"))?;
+            {
+                let entries = Self::node_entries_mut(ix, parent)?;
+                let old_ptr = entries.get(parent_idx).cloned().ok_or_else(trunc)?;
+                *entries.get_mut(parent_idx).ok_or_else(trunc)? =
+                    old_ptr.with_subnode(right_vcn)?;
+                entries.insert(parent_idx, promoted);
+            }
+            match parent {
+                NodeId::Root => {
+                    if !self.root_fits(io, ix)? {
+                        self.split_root_node(io, ix)?;
+                    }
+                    return Ok(());
+                }
+                NodeId::Block(pvcn) => {
+                    let (used, cap) = Self::block_used(ix, pvcn)?;
+                    if used <= cap {
+                        return Ok(());
+                    }
+                    cur_vcn = pvcn;
+                    cur_internal = true;
+                }
+            }
+        }
+    }
+
+    fn handle_overflow_at(
+        &mut self,
+        io: &mut SliceIo,
+        ix: &mut DirIndex,
+        node: NodeId,
+        path: Vec<(NodeId, usize)>,
+    ) -> Result<()> {
+        match node {
+            NodeId::Root => {
+                if ix.root_large && !self.root_fits(io, ix)? {
+                    self.split_root_node(io, ix)?;
+                }
+                Ok(())
+            }
+            NodeId::Block(vcn) => {
+                let (used, cap) = Self::block_used(ix, vcn)?;
+                if used > cap {
+                    let is_internal = ix
+                        .blocks
+                        .get(&vcn)
+                        .ok_or_else(trunc)?
+                        .entries
+                        .iter()
+                        .any(|e| e.sub_vcn().is_some());
+                    self.split_up(io, ix, vcn, is_internal, path)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Rebalance a non-root `INDX` block that just lost its last real entry (`entries.len() == 1`).
+    fn rebalance_empty_node(
+        &mut self,
+        io: &mut SliceIo,
+        ix: &mut DirIndex,
+        mut cur_vcn: u64,
+        mut path: Vec<(NodeId, usize)>,
+    ) -> Result<()> {
+        loop {
+            let (parent, child_idx) = match path.pop() {
+                Some(p) => p,
+                None => return Ok(()),
+            };
+            let (cur_only_child, cur_cap) = {
+                let b = ix.blocks.get(&cur_vcn).ok_or_else(trunc)?;
+                if b.entries.len() != 1 {
+                    return Ok(());
+                }
+                (b.entries[0].sub_vcn(), b.capacity)
+            };
+            let is_internal = cur_only_child.is_some();
+            let parent_len = Self::node_entries(ix, parent)?.len();
+            if parent_len == 1 {
+                if parent == NodeId::Root {
+                    if let Some(grandchild) = cur_only_child {
+                        // Collapse degenerate single-child internal root wrapper.
+                        let entries = Self::node_entries_mut(ix, NodeId::Root)?;
+                        *entries.get_mut(0).ok_or_else(trunc)? = end_entry(Some(grandchild))?;
+                        self.free_indx_vcn(ix, cur_vcn);
+                        self.try_collapse_root_child(io, ix, grandchild)?;
+                    }
+                    return Ok(());
+                }
+                if let NodeId::Block(pvcn) = parent {
+                    cur_vcn = pvcn;
+                    continue;
+                }
+                return Ok(());
+            }
+
+            // Try merging with right sibling, then left sibling.
+            if child_idx + 1 < parent_len {
+                let (sep_entry, sib_vcn) = {
+                    let pe = Self::node_entries(ix, parent)?;
+                    (
+                        pe[child_idx].clone(),
+                        pe[child_idx + 1]
+                            .sub_vcn()
+                            .ok_or_else(|| inv("internal NTFS index node lacks subnode VCN"))?,
+                    )
+                };
+                self.load_block(io, ix, sib_vcn)?;
+                let demoted = match cur_only_child {
+                    Some(c) => sep_entry.with_subnode(c)?,
+                    None => sep_entry.without_subnode()?,
+                };
+                let (sib_used, sib_cap) = Self::block_used(ix, sib_vcn)?;
+                if sib_used + demoted.raw.len() <= sib_cap {
+                    let sib = ix.blocks.get_mut(&sib_vcn).ok_or_else(trunc)?;
+                    sib.entries.insert(0, demoted);
+                    sib.dirty = true;
+                    Self::node_entries_mut(ix, parent)?.remove(child_idx);
+                    self.free_indx_vcn(ix, cur_vcn);
+                    if let NodeId::Block(pvcn) = parent {
+                        if ix.blocks.get(&pvcn).ok_or_else(trunc)?.entries.len() == 1 {
+                            cur_vcn = pvcn;
+                            continue;
+                        }
+                    } else if ix.root_entries.len() == 1 {
+                        self.try_collapse_root_child(io, ix, sib_vcn)?;
+                    }
+                    return Ok(());
+                }
+            }
+
+            if child_idx > 0 {
+                let (sep_entry, sib_vcn) = {
+                    let pe = Self::node_entries(ix, parent)?;
+                    (
+                        pe[child_idx - 1].clone(),
+                        pe[child_idx - 1]
+                            .sub_vcn()
+                            .ok_or_else(|| inv("internal NTFS index node lacks subnode VCN"))?,
+                    )
+                };
+                self.load_block(io, ix, sib_vcn)?;
+                let (sib_used, sib_cap) = Self::block_used(ix, sib_vcn)?;
+                let demoted = match cur_only_child {
+                    Some(_) => {
+                        let old_end_sub = ix
+                            .blocks
+                            .get(&sib_vcn)
+                            .ok_or_else(trunc)?
+                            .entries
+                            .last()
+                            .and_then(Entry::sub_vcn)
+                            .ok_or_else(|| inv("internal NTFS index block lacks end subnode"))?;
+                        sep_entry.with_subnode(old_end_sub)?
+                    }
+                    None => sep_entry.without_subnode()?,
+                };
+                if sib_used + demoted.raw.len() <= sib_cap {
+                    let sib = ix.blocks.get_mut(&sib_vcn).ok_or_else(trunc)?;
+                    let end_idx = sib.entries.len() - 1;
+                    sib.entries.insert(end_idx, demoted);
+                    if let Some(c) = cur_only_child {
+                        *sib.entries.last_mut().ok_or_else(trunc)? = end_entry(Some(c))?;
+                    }
+                    sib.dirty = true;
+                    {
+                        let pe = Self::node_entries_mut(ix, parent)?;
+                        let cur_ptr = pe[child_idx].clone();
+                        pe[child_idx] = cur_ptr.with_subnode(sib_vcn)?;
+                        pe.remove(child_idx - 1);
+                    }
+                    self.free_indx_vcn(ix, cur_vcn);
+                    if let NodeId::Block(pvcn) = parent {
+                        if ix.blocks.get(&pvcn).ok_or_else(trunc)?.entries.len() == 1 {
+                            cur_vcn = pvcn;
+                            continue;
+                        }
+                    } else if ix.root_entries.len() == 1 {
+                        self.try_collapse_root_child(io, ix, sib_vcn)?;
+                    }
+                    return Ok(());
+                }
+            }
+
+            // Neither sibling could absorb the separator: borrow one entry from a sibling.
+            if child_idx + 1 < parent_len {
+                let (sep_entry, sib_vcn) = {
+                    let pe = Self::node_entries(ix, parent)?;
+                    (
+                        pe[child_idx].clone(),
+                        pe[child_idx + 1]
+                            .sub_vcn()
+                            .ok_or_else(|| inv("internal NTFS index node lacks subnode VCN"))?,
+                    )
+                };
+                self.load_block(io, ix, sib_vcn)?;
+                let sib_len = ix.blocks.get(&sib_vcn).ok_or_else(trunc)?.entries.len();
+                if sib_len >= 3 {
+                    let demoted = match cur_only_child {
+                        Some(c) => sep_entry.with_subnode(c)?,
+                        None => sep_entry.without_subnode()?,
+                    };
+                    let end_len = if is_internal { 24 } else { 16 };
+                    if demoted.raw.len() + end_len <= cur_cap {
+                        let borrowed = {
+                            let sib = ix.blocks.get_mut(&sib_vcn).ok_or_else(trunc)?;
+                            sib.dirty = true;
+                            sib.entries.remove(0)
+                        };
+                        let cur_blk = ix.blocks.get_mut(&cur_vcn).ok_or_else(trunc)?;
+                        cur_blk.dirty = true;
+                        if is_internal {
+                            let borrowed_sub = borrowed
+                                .sub_vcn()
+                                .ok_or_else(|| inv("internal NTFS index entry lacks subnode"))?;
+                            cur_blk.entries = vec![demoted, end_entry(Some(borrowed_sub))?];
+                        } else {
+                            cur_blk.entries.insert(0, demoted);
+                        }
+                        Self::node_entries_mut(ix, parent)?[child_idx] =
+                            borrowed.with_subnode(cur_vcn)?;
+                        return self.handle_overflow_at(io, ix, parent, path);
+                    }
+                }
+            }
+
+            if child_idx > 0 {
+                let (sep_entry, sib_vcn) = {
+                    let pe = Self::node_entries(ix, parent)?;
+                    (
+                        pe[child_idx - 1].clone(),
+                        pe[child_idx - 1]
+                            .sub_vcn()
+                            .ok_or_else(|| inv("internal NTFS index node lacks subnode VCN"))?,
+                    )
+                };
+                self.load_block(io, ix, sib_vcn)?;
+                let sib_len = ix.blocks.get(&sib_vcn).ok_or_else(trunc)?.entries.len();
+                if sib_len >= 3 {
+                    let (old_sib_end_sub, borrowed) = {
+                        let sib = ix.blocks.get_mut(&sib_vcn).ok_or_else(trunc)?;
+                        let end_sub = sib.entries.last().and_then(Entry::sub_vcn);
+                        let b = sib.entries.remove(sib.entries.len() - 2);
+                        if is_internal {
+                            let bsub = b
+                                .sub_vcn()
+                                .ok_or_else(|| inv("internal NTFS index entry lacks subnode"))?;
+                            *sib.entries.last_mut().ok_or_else(trunc)? = end_entry(Some(bsub))?;
+                        }
+                        sib.dirty = true;
+                        (end_sub, b)
+                    };
+                    let demoted = match cur_only_child {
+                        Some(_) => {
+                            sep_entry.with_subnode(old_sib_end_sub.ok_or_else(|| {
+                                inv("internal NTFS index block lacks end subnode")
+                            })?)?
+                        }
+                        None => sep_entry.without_subnode()?,
+                    };
+                    let end_len = if is_internal { 24 } else { 16 };
+                    if demoted.raw.len() + end_len <= cur_cap {
+                        let cur_blk = ix.blocks.get_mut(&cur_vcn).ok_or_else(trunc)?;
+                        cur_blk.dirty = true;
+                        if let Some(c) = cur_only_child {
+                            cur_blk.entries = vec![demoted, end_entry(Some(c))?];
+                        } else {
+                            cur_blk.entries.insert(0, demoted);
+                        }
+                        Self::node_entries_mut(ix, parent)?[child_idx - 1] =
+                            borrowed.with_subnode(sib_vcn)?;
+                        return self.handle_overflow_at(io, ix, parent, path);
+                    }
+                }
+            }
+
+            return Err(inv(
+                "NTFS_INDEX_SPLIT_UNSUPPORTED: removing this entry could not rebalance the INDX node (0 bytes written)",
+            ));
+        }
+    }
+
+    /// When `$INDEX_ROOT` has only one child `child_vcn` and it is an internal node, move its
+    /// entries into `$INDEX_ROOT` if they fit, decreasing the tree height by 1.
+    fn try_collapse_root_child(
+        &mut self,
+        io: &mut SliceIo,
+        ix: &mut DirIndex,
+        child_vcn: u64,
+    ) -> Result<()> {
+        self.load_block(io, ix, child_vcn)?;
+        let (child_entries, child_internal) = {
+            let b = ix.blocks.get(&child_vcn).ok_or_else(trunc)?;
+            let internal = b.entries.iter().any(|e| e.sub_vcn().is_some());
+            (b.entries.clone(), internal)
+        };
+        if !child_internal {
+            return Ok(());
+        }
+        let saved = ix.root_entries.clone();
+        ix.root_entries = child_entries;
+        if self.root_fits(io, ix)? {
+            ix.root_dirty = true;
+            self.free_indx_vcn(ix, child_vcn);
+        } else {
+            ix.root_entries = saved;
+        }
+        Ok(())
+    }
+
     fn insert_entry(&mut self, io: &mut SliceIo, ix: &mut DirIndex, entry: Entry) -> Result<()> {
         let name = entry.name()?;
-        let (node, idx) = match self.locate(io, ix, &name)? {
+        let (loc, path) = self.locate_path(io, ix, &name)?;
+        let (node, idx) = match loc {
             Loc::Found(..) => {
                 return Err(inv(
                     "an entry with this name already exists in the directory",
@@ -1704,12 +2558,9 @@ impl Ntfs {
         };
         Self::node_entries_mut(ix, node)?.insert(idx, entry);
         if let NodeId::Block(v) = node {
-            let b = ix.blocks.get(&v).ok_or_else(trunc)?;
-            let used: usize = b.entries.iter().map(|e| e.raw.len()).sum();
-            if used > b.capacity {
-                return Err(inv(format!(
-                    "NTFS_INDEX_SPLIT_UNSUPPORTED: directory INDX leaf block (VCN {v}) is full; splitting NTFS index nodes is not supported (0 bytes written)"
-                )));
+            let (used, cap) = Self::block_used(ix, v)?;
+            if used > cap {
+                self.split_up(io, ix, v, false, path)?;
             }
         }
         Ok(())
@@ -1723,7 +2574,8 @@ impl Ntfs {
         name: &[u16],
         target: u64,
     ) -> Result<bool> {
-        let (node, idx) = match self.locate(io, ix, name)? {
+        let (loc, path) = self.locate_path(io, ix, name)?;
+        let (node, idx) = match loc {
             Loc::Found(n, i) => (n, i),
             Loc::Insert(..) => return Ok(false),
         };
@@ -1734,29 +2586,36 @@ impl Ntfs {
         if entry.mref() & 0x0000_FFFF_FFFF_FFFF != target {
             return Ok(false);
         }
-        let merge_err = || {
-            inv(
-                "NTFS_INDEX_SPLIT_UNSUPPORTED: removing this entry would empty an INDX node and require merging NTFS index nodes, which is not supported (0 bytes written)",
-            )
-        };
         match entry.sub_vcn() {
             None => {
-                let entries = Self::node_entries_mut(ix, node)?;
-                entries.remove(idx);
-                if matches!(node, NodeId::Block(_)) && entries.len() < 2 {
-                    return Err(merge_err());
+                let empty_vcn = {
+                    let entries = Self::node_entries_mut(ix, node)?;
+                    entries.remove(idx);
+                    match node {
+                        NodeId::Block(v) if entries.len() == 1 => Some(v),
+                        _ => None,
+                    }
+                };
+                if let Some(v) = empty_vcn {
+                    self.rebalance_empty_node(io, ix, v, path)?;
                 }
             }
-            Some(child) => {
-                // Replace with the in-order predecessor (last entry of the rightmost leaf).
-                let mut v = child;
-                let mut depth = 0;
+            Some(left_child) => {
+                // Locate both in-order predecessor (rightmost leaf of left child) and successor
+                // (leftmost leaf of right child) so we avoid emptying a leaf or bloating the parent.
+                let mut pred_path = path.clone();
+                pred_path.push((node, idx));
+                let mut pv = left_child;
+                let mut depth = 0usize;
                 loop {
-                    self.load_block(io, ix, v)?;
-                    let b = ix.blocks.get(&v).ok_or_else(trunc)?;
-                    let last = b.entries.last().ok_or_else(trunc)?;
-                    match last.sub_vcn() {
-                        Some(next) => v = next,
+                    self.load_block(io, ix, pv)?;
+                    let b = ix.blocks.get(&pv).ok_or_else(trunc)?;
+                    let last_idx = b.entries.len().checked_sub(1).ok_or_else(trunc)?;
+                    match b.entries[last_idx].sub_vcn() {
+                        Some(next) => {
+                            pred_path.push((NodeId::Block(pv), last_idx));
+                            pv = next;
+                        }
                         None => break,
                     }
                     depth += 1;
@@ -1764,22 +2623,66 @@ impl Ntfs {
                         return Err(inv("NTFS $I30 index is deeper than the safety bound"));
                     }
                 }
-                let leaf = Self::node_entries_mut(ix, NodeId::Block(v))?;
-                if leaf.len() < 3 {
-                    return Err(merge_err());
-                }
-                let pred = leaf.remove(leaf.len() - 2);
-                let replacement = pred.with_subnode(child)?;
-                let entries = Self::node_entries_mut(ix, node)?;
-                *entries.get_mut(idx).ok_or_else(trunc)? = replacement;
-                if let NodeId::Block(bv) = node {
-                    let b = ix.blocks.get(&bv).ok_or_else(trunc)?;
-                    let used: usize = b.entries.iter().map(|e| e.raw.len()).sum();
-                    if used > b.capacity {
-                        return Err(inv(
-                            "NTFS_INDEX_SPLIT_UNSUPPORTED: replacing an internal index entry overflows its INDX node (0 bytes written)",
-                        ));
+                let right_child = Self::node_entries(ix, node)?
+                    .get(idx + 1)
+                    .and_then(Entry::sub_vcn)
+                    .ok_or_else(|| inv("internal NTFS index node lacks sibling subnode VCN"))?;
+                let mut succ_path = path;
+                succ_path.push((node, idx + 1));
+                let mut sv = right_child;
+                depth = 0;
+                loop {
+                    self.load_block(io, ix, sv)?;
+                    let b = ix.blocks.get(&sv).ok_or_else(trunc)?;
+                    match b.entries.first().and_then(Entry::sub_vcn) {
+                        Some(next) => {
+                            succ_path.push((NodeId::Block(sv), 0));
+                            sv = next;
+                        }
+                        None => break,
                     }
+                    depth += 1;
+                    if depth > MAX_INDEX_DEPTH {
+                        return Err(inv("NTFS $I30 index is deeper than the safety bound"));
+                    }
+                }
+                let pred_entries = &ix.blocks.get(&pv).ok_or_else(trunc)?.entries;
+                let succ_entries = &ix.blocks.get(&sv).ok_or_else(trunc)?.entries;
+                let pred_len = pred_entries.len();
+                let succ_len = succ_entries.len();
+                if pred_len < 2 && succ_len < 2 {
+                    return Err(inv("NTFS index leaves beneath internal entry are empty"));
+                }
+                let pred_size = pred_entries
+                    .get(pred_len.saturating_sub(2))
+                    .map_or(usize::MAX, |e| e.raw.len());
+                let succ_size = succ_entries.first().map_or(usize::MAX, |e| e.raw.len());
+                let use_pred = match (pred_len >= 3, succ_len >= 3) {
+                    (true, true) | (false, false) => {
+                        pred_len >= 2 && (succ_len < 2 || pred_size <= succ_size)
+                    }
+                    (true, false) => true,
+                    (false, true) => false,
+                };
+                let (leaf_vcn, leaf_path, rep_raw, leaf_empty) = if use_pred {
+                    let leaf = Self::node_entries_mut(ix, NodeId::Block(pv))?;
+                    let r = leaf.remove(leaf.len() - 2);
+                    (pv, pred_path, r, leaf.len() == 1)
+                } else {
+                    let leaf = Self::node_entries_mut(ix, NodeId::Block(sv))?;
+                    let r = leaf.remove(0);
+                    (sv, succ_path, r, leaf.len() == 1)
+                };
+                let rep_name = rep_raw.name()?;
+                let replacement = rep_raw.with_subnode(left_child)?;
+                *Self::node_entries_mut(ix, node)?
+                    .get_mut(idx)
+                    .ok_or_else(trunc)? = replacement;
+                if leaf_empty {
+                    self.rebalance_empty_node(io, ix, leaf_vcn, leaf_path)?;
+                }
+                if let (Loc::Found(cur_node, _), cur_path) = self.locate_path(io, ix, &rep_name)? {
+                    self.handle_overflow_at(io, ix, cur_node, cur_path)?;
                 }
             }
         }
@@ -1808,44 +2711,47 @@ impl Ntfs {
         Ok(())
     }
 
-    /// Serialize dirty index nodes. The directory record is rebuilt when the root changed;
-    /// a small root that no longer fits is promoted to a single INDX leaf block.
+    /// Serialize dirty index nodes and rebuild the directory MFT record when needed.
+    /// A small root that no longer fits is promoted to `$INDEX_ALLOCATION` + `$BITMAP:$I30`.
     fn commit_index(&mut self, io: &mut SliceIo, mut ix: DirIndex) -> Result<bool> {
-        let mut promoted = false;
         let dir_rec = self.load_rec(io, ix.dir)?;
-        if ix.root_dirty {
-            let attrs = parse_attrs(&dir_rec)?;
-            let name = i30();
-            let mut blobs: Vec<Vec<u8>> = Vec::new();
-            let mut ir_id = 0u16;
-            for a in &attrs {
-                if a.ty == AT_INDEX_ROOT && a.name == name {
-                    ir_id = g16(&dir_rec, a.off + 0x0E)?;
-                } else {
-                    blobs.push(attr_bytes(&dir_rec, a)?.to_vec());
-                }
-            }
-            let ir = attr_resident(
-                AT_INDEX_ROOT,
-                &name,
-                ir_id,
-                false,
-                &root_value(&ix.root_hdr, &ix.root_entries, ix.root_large)?,
-            );
-            let mut try_blobs = blobs.clone();
-            try_blobs.push(ir);
-            match self.rebuild(&dir_rec, try_blobs)? {
+        let need_rec = ix.root_dirty || ix.ia_dirty || (ix.bm_dirty && ix.bm_runs.is_none());
+        if need_rec {
+            match self.build_dir_rec(&dir_rec, &ix)? {
                 Some(r) => self.store_rec(ix.dir, r),
                 None => {
                     if ix.root_large || !ix.ia_runs.is_empty() {
-                        return Err(inv(
-                            "NTFS_INDEX_SPLIT_UNSUPPORTED: directory $INDEX_ROOT is full; splitting NTFS index nodes is not supported (0 bytes written)",
-                        ));
+                        if ix.bm_runs.is_none() {
+                            self.promote_bm_nonres(&mut ix)?;
+                        }
+                        match self.build_dir_rec(&dir_rec, &ix)? {
+                            Some(r) => self.store_rec(ix.dir, r),
+                            None => {
+                                return Err(inv(
+                                    "NTFS_INDEX_SPLIT_UNSUPPORTED: directory $INDEX_ROOT is full; splitting NTFS index root failed without an $ATTRIBUTE_LIST (0 bytes written)",
+                                ));
+                            }
+                        }
+                    } else {
+                        self.promote_root(io, &mut ix, dir_rec)?;
                     }
-                    self.promote_root(&mut ix, dir_rec, blobs)?;
-                    promoted = true;
                 }
             }
+        }
+        self.data_writes.append(&mut ix.zero_writes);
+        if ix.bm_dirty
+            && let Some(bm_runs) = ix.bm_runs.clone()
+        {
+            let mut w = Vec::new();
+            stream_writes(&bm_runs, self.cluster, 0, &ix.bm, &mut w)?;
+            self.data_writes.extend(w);
+        }
+        let zeros = vec![0u8; ix.block_size];
+        for &vcn in &ix.freed_vcns {
+            let off = vcn.checked_mul(ix.vcn_unit).ok_or_else(trunc)?;
+            let mut w = Vec::new();
+            stream_writes(&ix.ia_runs, self.cluster, off, &zeros, &mut w)?;
+            self.data_writes.extend(w);
         }
         for (&vcn, b) in &ix.blocks {
             if !b.dirty {
@@ -1855,6 +2761,7 @@ impl Ntfs {
             put(&mut buf, 0, &b.prefix)?;
             let eoff = g32(&b.prefix, 0x18)? as usize;
             let mut pos = b.prefix.len();
+            let has_subnode = b.entries.iter().any(|e| e.sub_vcn().is_some());
             for e in &b.entries {
                 put(&mut buf, pos, &e.raw)?;
                 pos += e.raw.len();
@@ -1866,103 +2773,86 @@ impl Ntfs {
                 ));
             }
             p32(&mut buf, 0x1C, ilen as u32)?;
+            buf[0x24] = u8::from(has_subnode);
             seal(&mut buf)?;
             let off = vcn.checked_mul(ix.vcn_unit).ok_or_else(trunc)?;
             let mut w = Vec::new();
             stream_writes(&ix.ia_runs, self.cluster, off, &buf, &mut w)?;
             self.data_writes.extend(w);
         }
-        Ok(promoted)
+        Ok(ix.expanded)
     }
 
-    /// Move all root entries into a new INDX leaf block at VCN 0 and add
-    /// `$INDEX_ALLOCATION:$I30` + `$BITMAP:$I30` to the directory record.
+    /// Move all root entries into a new INDX leaf block at VCN 0 (splitting immediately if they
+    /// exceed one block) and add `$INDEX_ALLOCATION:$I30` + `$BITMAP:$I30` to the directory record.
     fn promote_root(
         &mut self,
+        io: &mut SliceIo,
         ix: &mut DirIndex,
-        dir_rec: Vec<u8>,
-        mut blobs: Vec<Vec<u8>>,
+        mut dir_rec: Vec<u8>,
     ) -> Result<()> {
         let bs = ix.block_size;
-        if (bs as u64) < self.cluster {
-            return Err(inv(
-                "NTFS_INDEX_SPLIT_UNSUPPORTED: promoting an index root with sub-cluster index blocks is not supported (0 bytes written)",
-            ));
-        }
-        let usa_count = bs / 512 + 1;
-        let first = (0x28 + usa_count * 2).next_multiple_of(8);
-        let eoff = first - 0x18;
-        let mut prefix = vec![0u8; first];
-        put(&mut prefix, 0, b"INDX")?;
-        p16(&mut prefix, 4, 0x28)?;
-        p16(&mut prefix, 6, usa_count as u16)?;
-        p64(&mut prefix, 0x10, 0)?;
-        p32(&mut prefix, 0x18, eoff as u32)?;
-        p32(&mut prefix, 0x20, (bs - 0x18) as u32)?;
+        let (prefix, capacity) = make_indx_prefix(bs, 0, false)?;
         let entries = std::mem::take(&mut ix.root_entries);
         let used: usize = entries.iter().map(|e| e.raw.len()).sum();
-        let capacity = bs - 0x18 - eoff;
-        if used > capacity {
-            return Err(inv(
-                "NTFS_INDEX_SPLIT_UNSUPPORTED: directory entries do not fit one INDX block (0 bytes written)",
-            ));
-        }
         let clusters = (bs as u64).div_ceil(self.cluster);
         let ext = self.alloc_clusters(clusters)?;
-        let mut end = Entry { raw: vec![0u8; 16] };
-        p16(&mut end.raw, 0x08, 16)?;
-        p16(&mut end.raw, 0x0C, IE_LAST)?;
-        ix.root_entries = vec![end.with_subnode(0)?];
-        ix.root_large = true;
-        let mut rec = dir_rec;
-        let name = i30();
-        let ir_id = Self::next_instance(&mut rec)?;
-        let ia_id = Self::next_instance(&mut rec)?;
-        let bm_id = Self::next_instance(&mut rec)?;
-        blobs.push(attr_resident(
-            AT_INDEX_ROOT,
-            &name,
-            ir_id,
-            false,
-            &root_value(&ix.root_hdr, &ix.root_entries, true)?,
-        ));
-        blobs.push(attr_nonresident(
-            AT_INDEX_ALLOC,
-            &name,
-            ia_id,
-            &ext,
-            self.cluster,
-            bs as u64,
-        )?);
+        let added_bytes = clusters.checked_mul(self.cluster).ok_or_else(trunc)?;
+        let ia_id = Self::next_instance(&mut dir_rec)?;
+        let bm_id = Self::next_instance(&mut dir_rec)?;
+        self.store_rec(ix.dir, dir_rec);
+        ix.ia_runs = Vec::new();
+        append_runs(&mut ix.ia_runs, &ext)?;
+        ix.ia_alloc_bytes = added_bytes;
+        ix.ia_data_size = added_bytes;
+        ix.ia_id = Some(ia_id);
+        ix.ia_dirty = true;
+        if added_bytes > bs as u64 {
+            let zeros = vec![0u8; usize::try_from(added_bytes).map_err(|_| trunc())?];
+            stream_writes(&ix.ia_runs, self.cluster, 0, &zeros, &mut ix.zero_writes)?;
+        }
         let mut bmv = vec![0u8; 8];
         bmv[0] = 1;
-        blobs.push(attr_resident(AT_BITMAP, &name, bm_id, false, &bmv));
-        let rebuilt = self.rebuild(&rec, blobs)?.ok_or_else(|| {
+        ix.bm = bmv;
+        ix.bm_runs = None;
+        ix.bm_alloc_bytes = 0;
+        ix.bm_id = Some(bm_id);
+        ix.bm_dirty = true;
+        ix.root_entries = vec![end_entry(Some(0))?];
+        ix.root_large = true;
+        ix.root_dirty = true;
+        ix.expanded = true;
+        if used <= capacity {
+            ix.blocks.insert(
+                0,
+                IndxBlock {
+                    prefix,
+                    entries,
+                    capacity,
+                    dirty: true,
+                },
+            );
+        } else {
+            ix.blocks.insert(
+                0,
+                IndxBlock {
+                    prefix,
+                    entries: vec![end_entry(None)?],
+                    capacity,
+                    dirty: true,
+                },
+            );
+            for e in entries {
+                if !e.is_last() {
+                    self.insert_entry(io, ix, e)?;
+                }
+            }
+        }
+        let latest = self.load_rec(io, ix.dir)?;
+        let rebuilt = self.build_dir_rec(&latest, ix)?.ok_or_else(|| {
             inv("NTFS_INDEX_SPLIT_UNSUPPORTED: directory record has no room for $INDEX_ALLOCATION (0 bytes written)")
         })?;
         self.store_rec(ix.dir, rebuilt);
-        ix.ia_runs = ext
-            .iter()
-            .scan(0u64, |vcn, &(lcn, len)| {
-                let r = DataRun {
-                    vcn: *vcn,
-                    length: len,
-                    lcn: Some(lcn),
-                };
-                *vcn += len;
-                Some(r)
-            })
-            .collect();
-        ix.blocks.insert(
-            0,
-            IndxBlock {
-                prefix,
-                entries,
-                capacity,
-                dirty: true,
-            },
-        );
-        ix.promoted = Some(ext);
         Ok(())
     }
 
