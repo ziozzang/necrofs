@@ -273,8 +273,45 @@ pub(crate) fn plan(
         && !xfs
         && !btrfs
         && crate::fs_f2fs::app::is_f2fs(&reader);
-    let fs = match (fat, mac, ntfs, xfs, btrfs, f2fs) {
-        (None, None, false, false, false, false) => Some(Superblock::read(&mut reader)?),
+    let ext_fast = fat.is_none()
+        && mac.is_none()
+        && !ntfs
+        && !xfs
+        && !btrfs
+        && !f2fs
+        && crate::disk::probe::is_ext_primary(&reader);
+    let squashfs = fat.is_none()
+        && mac.is_none()
+        && !ntfs
+        && !xfs
+        && !btrfs
+        && !f2fs
+        && !ext_fast
+        && crate::fs_squashfs::app::is_squashfs(&reader);
+    let optical = (fat.is_none()
+        && mac.is_none()
+        && !ntfs
+        && !xfs
+        && !btrfs
+        && !f2fs
+        && !ext_fast
+        && !squashfs)
+        .then(|| crate::fs_iso::app::kind(&reader))
+        .flatten();
+    let zfs = fat.is_none()
+        && mac.is_none()
+        && !ntfs
+        && !xfs
+        && !btrfs
+        && !f2fs
+        && !ext_fast
+        && !squashfs
+        && optical.is_none()
+        && crate::fs_zfs::app::is_zfs(&reader);
+    let fs = match (fat, mac, ntfs, xfs, btrfs, f2fs, squashfs, optical, zfs) {
+        (None, None, false, false, false, false, false, None, false) => {
+            Some(Superblock::read(&mut reader)?)
+        }
         _ => None,
     };
     let needs_recovery = fs.as_ref().is_some_and(|f| f.needs_recovery);
@@ -307,7 +344,13 @@ pub(crate) fn plan(
     };
     let attached = src.warnings();
     let mut warnings = fs.as_ref().map(|f| f.warnings()).unwrap_or_default();
-    if fat.is_some() || mac == Some(crate::fs_mac::MacKind::Apfs) || btrfs {
+    if fat.is_some()
+        || mac == Some(crate::fs_mac::MacKind::Apfs)
+        || btrfs
+        || squashfs
+        || optical.is_some()
+        || zfs
+    {
         warnings.push("NO_JOURNAL");
     } else if ntfs {
         warnings.push("NTFS_EVIDENCE");
@@ -389,8 +432,8 @@ pub(crate) fn plan(
                 &[],
             ),
         ]);
-        // FAT and exFAT record no deletion times, so their plan has no timeline step.
-        if fat.is_some() {
+        // FAT, exFAT, ISO 9660, UDF, and SquashFS record no deletion times, so their plan has no timeline step.
+        if fat.is_some() || squashfs || optical.is_some() {
             steps.pop();
         }
         steps.extend([
@@ -418,6 +461,12 @@ pub(crate) fn plan(
         "ntfs"
     } else if f2fs {
         "f2fs"
+    } else if squashfs {
+        "squashfs"
+    } else if let Some(k) = optical {
+        k.name()
+    } else if zfs {
+        "zfs"
     } else {
         "ext"
     };
@@ -738,6 +787,10 @@ mod tests {
             "BTRFS_MISSING_DEVICE",
             "BTRFS_RAID_UNSUPPORTED",
             "BTRFS_ORPHAN_SCAN_LIMIT",
+            "ZFS_REPAIR_UNSUPPORTED",
+            "ZFS_ENCRYPTED",
+            "ZFS_MISSING_VDEV",
+            "READONLY_FS_REPAIR_UNSUPPORTED",
             "fs",
             "FS_WRITE_UNSUPPORTED",
             "DIRTY_FILESYSTEM",

@@ -23,9 +23,12 @@ pub(crate) mod ext;
 pub(crate) mod f2fs;
 pub(crate) mod fat;
 pub(crate) mod hfs;
+pub(crate) mod iso;
 pub(crate) mod ntfs;
 pub(crate) mod part;
+pub(crate) mod squashfs;
 pub(crate) mod xfs;
+pub(crate) mod zfs;
 
 use crate::agent::Output;
 use crate::disk::Selection;
@@ -49,6 +52,8 @@ pub(crate) const APFS_REPAIR_UNSUPPORTED: &str = "APFS_REPAIR_UNSUPPORTED: APFS 
 pub(crate) const XFS_REPAIR_UNSUPPORTED: &str = "XFS_REPAIR_UNSUPPORTED: XFS uses allocation-group B+trees, circular journaling, and v5 CRC32C metadata checksums. Offline repair is not supported; run `necrofs dump` read-only first, then use Linux `xfs_repair`.";
 pub(crate) const BTRFS_REPAIR_UNSUPPORTED: &str = "BTRFS_REPAIR_UNSUPPORTED: Btrfs uses copy-on-write B-trees with chained checksums across superblocks, chunks, and subvolumes. Offline repair is not supported; run `necrofs dump` read-only first, then use `btrfs check`.";
 pub(crate) const F2FS_REPAIR_UNSUPPORTED: &str = "F2FS_REPAIR_UNSUPPORTED: F2FS uses dual checkpoints, versioned NAT/SIT bitmaps, and segment summaries. Offline repair is not supported; run `necrofs dump` read-only first, then use Linux `fsck.f2fs`.";
+pub(crate) const ZFS_REPAIR_UNSUPPORTED: &str = "ZFS_REPAIR_UNSUPPORTED: ZFS uses copy-on-write Merkle block trees, uberblock rings, and end-to-end checksums. Offline repair is not supported; run `necrofs dump` read-only first, then use OpenZFS `zpool scrub`.";
+pub(crate) const READONLY_FS_REPAIR_UNSUPPORTED: &str = "READONLY_FS_REPAIR_UNSUPPORTED: ISO 9660, UDF, and SquashFS v4 are read-only filesystems; offline repair is not applicable.";
 
 /// CLI options for `necrofs check`.
 #[cfg_attr(feature = "cli", derive(Args))]
@@ -305,6 +310,10 @@ enum TargetKind {
     Xfs,
     Btrfs,
     F2fs,
+    Zfs,
+    Iso9660,
+    Udf,
+    Squashfs,
     Unknown,
 }
 
@@ -418,6 +427,22 @@ fn detect_target(reader: &BlockReader, whole_disk: bool) -> TargetKind {
     if crate::fs_f2fs::probe_head(&head).is_some() {
         return TargetKind::F2fs;
     }
+    if crate::fs_squashfs::probe_head(&head).is_some() {
+        return TargetKind::Squashfs;
+    }
+    if crate::fs_iso::probe_udf_at(reader.length, |at, buf| reader.read_shared(at, buf).ok())
+        .is_some()
+    {
+        return TargetKind::Udf;
+    }
+    if crate::fs_iso::probe_iso_at(reader.length, |at, buf| reader.read_shared(at, buf).ok())
+        .is_some()
+    {
+        return TargetKind::Iso9660;
+    }
+    if crate::fs_zfs::app::is_zfs(reader) {
+        return TargetKind::Zfs;
+    }
     // Check partition table when inspecting a whole disk without --partition/--offset.
     if whole_disk && part::has_partition_table(reader) {
         return TargetKind::PartTable;
@@ -458,6 +483,10 @@ fn run_check(reader: &mut BlockReader, whole_disk: bool) -> FsCheckOutcome {
         TargetKind::Xfs => xfs::check(reader),
         TargetKind::Btrfs => btrfs::check(reader),
         TargetKind::F2fs => f2fs::check(reader),
+        TargetKind::Zfs => zfs::check(reader),
+        TargetKind::Iso9660 => iso::check_iso9660(reader),
+        TargetKind::Udf => iso::check_udf(reader),
+        TargetKind::Squashfs => squashfs::check(reader),
         TargetKind::Unknown => FsCheckOutcome {
             filesystem: "unknown".into(),
             repair_supported: false,
@@ -465,7 +494,7 @@ fn run_check(reader: &mut BlockReader, whole_disk: bool) -> FsCheckOutcome {
                 "UNRECOGNIZED_FORMAT",
                 false,
                 "offset 0",
-                "No recognized partition table or supported filesystem (Ext2/3/4, XFS, Btrfs, F2FS, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, APFS) was found at the primary or backup header offsets.",
+                "No recognized partition table or supported filesystem (Ext2/3/4, XFS, Btrfs, F2FS, ZFS, ISO 9660, UDF, SquashFS v4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX, APFS) was found at the primary or backup header offsets.",
             )],
             patches: Vec::new(),
             warnings: Vec::new(),
@@ -640,6 +669,14 @@ fn build_recommendation(
     if !outcome.repair_supported && outcome.filesystem == "f2fs" {
         return "F2FS is inspected read-only only. Run `necrofs dump` read-only first, then use Linux `fsck.f2fs`.".into();
     }
+    if !outcome.repair_supported && outcome.filesystem == "zfs" {
+        return "ZFS is inspected read-only only. Run `necrofs dump` read-only first, then use OpenZFS `zpool scrub`.".into();
+    }
+    if !outcome.repair_supported
+        && matches!(outcome.filesystem.as_str(), "iso9660" | "udf" | "squashfs")
+    {
+        return "Read-only optical/compressed filesystems cannot be repaired offline.".into();
+    }
     if post_ok == Some(true) {
         return "Repairs applied and verified clean on disk only (OS kernel was not notified)."
             .into();
@@ -744,6 +781,12 @@ pub(crate) fn check_report(opts: CheckArgs, agent: bool) -> Result<InternalCheck
     }
     if opts.repair && outcome.filesystem == "f2fs" {
         return Err(Error::Output(F2FS_REPAIR_UNSUPPORTED.into()));
+    }
+    if opts.repair && outcome.filesystem == "zfs" {
+        return Err(Error::Output(ZFS_REPAIR_UNSUPPORTED.into()));
+    }
+    if opts.repair && matches!(outcome.filesystem.as_str(), "iso9660" | "udf" | "squashfs") {
+        return Err(Error::Output(READONLY_FS_REPAIR_UNSUPPORTED.into()));
     }
 
     warnings.extend(outcome.warnings.iter().cloned());

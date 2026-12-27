@@ -24,6 +24,10 @@ pub mod disk {
         Xfs,
         Btrfs,
         F2fs,
+        Zfs,
+        Iso9660,
+        Udf,
+        Squashfs,
         Fat12,
         Fat16,
         Fat32,
@@ -49,6 +53,10 @@ pub mod disk {
                 Self::Xfs => "xfs",
                 Self::Btrfs => "btrfs",
                 Self::F2fs => "f2fs",
+                Self::Zfs => "zfs",
+                Self::Iso9660 => "iso9660",
+                Self::Udf => "udf",
+                Self::Squashfs => "squashfs",
                 Self::Fat12 => "fat12",
                 Self::Fat16 => "fat16",
                 Self::Fat32 => "fat32",
@@ -75,6 +83,10 @@ pub mod disk {
                     | Self::Xfs
                     | Self::Btrfs
                     | Self::F2fs
+                    | Self::Zfs
+                    | Self::Iso9660
+                    | Self::Udf
+                    | Self::Squashfs
                     | Self::Fat12
                     | Self::Fat16
                     | Self::Fat32
@@ -94,6 +106,10 @@ pub mod disk {
                 crate::disk::FsKind::Xfs => Self::Xfs,
                 crate::disk::FsKind::Btrfs => Self::Btrfs,
                 crate::disk::FsKind::F2fs => Self::F2fs,
+                crate::disk::FsKind::Zfs => Self::Zfs,
+                crate::disk::FsKind::Iso9660 => Self::Iso9660,
+                crate::disk::FsKind::Udf => Self::Udf,
+                crate::disk::FsKind::Squashfs => Self::Squashfs,
                 crate::disk::FsKind::Fat(crate::fs_fat::Kind::Fat12) => Self::Fat12,
                 crate::disk::FsKind::Fat(crate::fs_fat::Kind::Fat16) => Self::Fat16,
                 crate::disk::FsKind::Fat(crate::fs_fat::Kind::Fat32) => Self::Fat32,
@@ -285,6 +301,18 @@ fn detect_fs_name(reader: &BlockReader) -> &'static str {
     if crate::fs_f2fs::app::is_f2fs(reader) {
         return "f2fs";
     }
+    if crate::disk::probe::is_ext_primary(reader) {
+        return "ext";
+    }
+    if crate::fs_squashfs::app::is_squashfs(reader) {
+        return "squashfs";
+    }
+    if let Some(k) = crate::fs_iso::app::kind(reader) {
+        return k.name();
+    }
+    if crate::fs_zfs::app::is_zfs(reader) {
+        return "zfs";
+    }
     "ext"
 }
 
@@ -404,6 +432,21 @@ fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<Co
             let (rows, w) =
                 crate::fs_f2fs::app::targeted_rows(&source, &mut reader, only, &progress)?;
             (rows, w, false)
+        } else if crate::disk::probe::is_ext_primary(&reader) {
+            let q = crate::recover::targeted_evidence(source, reader, only, &progress)?;
+            (q.rows, q.history.journal.warnings, false)
+        } else if crate::fs_squashfs::app::is_squashfs(&reader) {
+            let (rows, w) =
+                crate::fs_squashfs::app::targeted_rows(&source, &mut reader, only, &progress)?;
+            (rows, w, false)
+        } else if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            let (rows, w) =
+                crate::fs_iso::app::targeted_rows(k, &source, &mut reader, only, &progress)?;
+            (rows, w, false)
+        } else if crate::fs_zfs::app::is_zfs(&reader) {
+            let (rows, w) =
+                crate::fs_zfs::app::targeted_rows(&source, &mut reader, only, &progress)?;
+            (rows, w, false)
         } else {
             let q = crate::recover::targeted_evidence(source, reader, only, &progress)?;
             (q.rows, q.history.journal.warnings, false)
@@ -427,6 +470,18 @@ fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<Co
         } else if crate::fs_f2fs::app::is_f2fs(&reader) {
             let (rows, w) = crate::fs_f2fs::app::quick_rows(&source, &mut reader, &progress)?;
             (rows, w, true)
+        } else if crate::disk::probe::is_ext_primary(&reader) {
+            let q = crate::recover::quick_evidence(source, reader, &progress)?;
+            (q.rows, q.history.journal.warnings, true)
+        } else if crate::fs_squashfs::app::is_squashfs(&reader) {
+            let (rows, w) = crate::fs_squashfs::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            let (rows, w) = crate::fs_iso::app::quick_rows(k, &source, &mut reader, &progress)?;
+            (rows, w, true)
+        } else if crate::fs_zfs::app::is_zfs(&reader) {
+            let (rows, w) = crate::fs_zfs::app::quick_rows(&source, &mut reader, &progress)?;
+            (rows, w, true)
         } else {
             let q = crate::recover::quick_evidence(source, reader, &progress)?;
             (q.rows, q.history.journal.warnings, true)
@@ -448,6 +503,19 @@ fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<Co
         (full.view.rows, full.view.warnings, false)
     } else if crate::fs_f2fs::app::is_f2fs(&reader) {
         let full = crate::fs_f2fs::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::disk::probe::is_ext_primary(&reader) {
+        drop((source, reader));
+        let full = crate::recover::full_inventory(&opts, false, &progress, |_| ())?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::fs_squashfs::app::is_squashfs(&reader) {
+        let full = crate::fs_squashfs::app::inventory(&opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if let Some(k) = crate::fs_iso::app::kind(&reader) {
+        let full = crate::fs_iso::app::inventory(k, &opts, false, &progress, (source, reader))?;
+        (full.view.rows, full.view.warnings, false)
+    } else if crate::fs_zfs::app::is_zfs(&reader) {
+        let full = crate::fs_zfs::app::inventory(&opts, false, &progress, (source, reader))?;
         (full.view.rows, full.view.warnings, false)
     } else {
         drop((source, reader));
@@ -860,8 +928,52 @@ pub mod extract {
             && !is_xfs
             && !is_btrfs
             && crate::fs_f2fs::app::is_f2fs(&reader);
+        let is_ext_fast = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && crate::disk::probe::is_ext_primary(&reader);
+        let is_squashfs = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_ext_fast
+            && crate::fs_squashfs::app::is_squashfs(&reader);
+        let iso_kind = (!is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_ext_fast
+            && !is_squashfs)
+            .then(|| crate::fs_iso::app::kind(&reader))
+            .flatten();
+        let is_zfs = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_ext_fast
+            && !is_squashfs
+            && iso_kind.is_none()
+            && crate::fs_zfs::app::is_zfs(&reader);
 
-        let ext_fs = if !is_fat && !is_mac && !is_ntfs && !is_xfs && !is_btrfs && !is_f2fs {
+        let ext_fs = if !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && !is_f2fs
+            && !is_squashfs
+            && iso_kind.is_none()
+            && !is_zfs
+        {
             Some(crate::fs_ext::superblock::Superblock::read(&mut reader)?)
         } else {
             None
@@ -903,6 +1015,20 @@ pub mod extract {
                     .map(|_| ())
             } else if is_f2fs {
                 crate::fs_f2fs::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else if is_squashfs {
+                crate::fs_squashfs::app::stream(
+                    &mut reader,
+                    cand.event.clone(),
+                    &mut file,
+                    &progress,
+                )
+                .map(|_| ())
+            } else if let Some(k) = iso_kind {
+                crate::fs_iso::app::stream(k, &mut reader, cand.event.clone(), &mut file, &progress)
+                    .map(|_| ())
+            } else if is_zfs {
+                crate::fs_zfs::app::stream(&mut reader, cand.event.clone(), &mut file, &progress)
                     .map(|_| ())
             } else {
                 let fs = ext_fs.as_ref().expect("ext superblock present");

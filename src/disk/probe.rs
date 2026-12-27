@@ -152,6 +152,15 @@ pub(crate) fn ext_super(b: &[u8]) -> Option<ExtSuper> {
     })
 }
 
+/// Fast check for a valid Ext2/3/4 primary superblock at byte 1024.
+pub(crate) fn is_ext_primary(reader: &crate::safety::reader::BlockReader) -> bool {
+    if reader.length < 2048 {
+        return false;
+    }
+    let mut sb = [0u8; 1024];
+    reader.read_shared(1024, &mut sb).is_ok() && ext_super(&sb).is_some()
+}
+
 /// Name the filesystem whose boot sector this is, when sector 0 is not a partition table.
 pub(crate) fn boot_sector(first: &[u8]) -> Option<&'static str> {
     if let Some((fat, _)) = crate::fs_fat::probe(first) {
@@ -165,6 +174,9 @@ pub(crate) fn boot_sector(first: &[u8]) -> Option<&'static str> {
     }
     if crate::fs_xfs::probe(first).is_some() {
         return Some("xfs");
+    }
+    if crate::fs_squashfs::probe_head(first).is_some() {
+        return Some("squashfs");
     }
     OTHERS
         .iter()
@@ -189,6 +201,7 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     ctx: &Ctx<'_, R>,
     start: u64,
     len: u64,
+    check_zfs: bool,
 ) -> (FsKind, Option<String>, Option<&'static str>) {
     let wanted = len.min(HEAD as u64) as usize;
     let Some(head) = ctx.read(start, wanted) else {
@@ -251,6 +264,29 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     if let Some(info) = crate::fs_xfs::probe(&head) {
         return (FsKind::Xfs, info.label, None);
     }
+    if crate::fs_squashfs::probe_head(&head).is_some() {
+        return (FsKind::Squashfs, None, None);
+    }
+    if let Some(label) = crate::fs_iso::probe_udf_at(len, |at, buf| {
+        ctx.read(start.saturating_add(at), buf.len())
+            .map(|b| buf.copy_from_slice(&b))
+    }) {
+        return (FsKind::Udf, label, None);
+    }
+    if let Some(label) = crate::fs_iso::probe_iso_at(len, |at, buf| {
+        ctx.read(start.saturating_add(at), buf.len())
+            .map(|b| buf.copy_from_slice(&b))
+    }) {
+        return (FsKind::Iso9660, label, None);
+    }
+    if check_zfs
+        && let Some(label) = crate::fs_zfs::probe_at(len, |at, buf| {
+            ctx.read(start.saturating_add(at), buf.len())
+                .map(|b| buf.copy_from_slice(&b))
+        })
+    {
+        return (FsKind::Zfs, label, None);
+    }
     if let Some((_, _, name)) = OTHERS
         .iter()
         .find(|(at, signature, _)| has(&head, *at, signature))
@@ -291,7 +327,19 @@ pub(super) fn region<R: ReadAt + ?Sized>(
     len: u64,
     what: &str,
 ) -> Seen {
-    let (fs, label, remark) = kind(ctx, start, len);
+    region_opts(ctx, start, len, what, true)
+}
+
+/// Classify a region, optionally skipping deep ZFS vdev-label probes (e.g. when a live GPT/MBR
+/// table occupies offset 0..0x4400 and collides with ZFS L0 nvlist).
+pub(super) fn region_opts<R: ReadAt + ?Sized>(
+    ctx: &mut Ctx<'_, R>,
+    start: u64,
+    len: u64,
+    what: &str,
+    check_zfs: bool,
+) -> Seen {
+    let (fs, label, remark) = kind(ctx, start, len, check_zfs);
     if let Some(remark) = remark {
         ctx.note(format!(
             "CONTAINER_NOT_READABLE {what} is {remark}. necrofs cannot look inside it yet."

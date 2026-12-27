@@ -335,7 +335,7 @@ fn recognized<R: ReadAt + ?Sized>(ctx: &Ctx<'_, R>, slots: &[Slot]) -> usize {
         .iter()
         .filter(|s| {
             s.start < ctx.size
-                && probe::kind(ctx, s.start, s.len.min(ctx.size - s.start)).0
+                && probe::kind(ctx, s.start, s.len.min(ctx.size - s.start), true).0
                     != super::FsKind::Unknown
         })
         .count()

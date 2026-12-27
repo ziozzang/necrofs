@@ -636,6 +636,17 @@ pub(crate) fn targeted_scan(opts: Scan, output: crate::agent::Output, list: bool
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::targeted_scan(&opts, output, list, (source, reader));
     }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::targeted_scan(&opts, output, list, (source, reader));
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::targeted_scan(k, &opts, output, list, (source, reader));
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::targeted_scan(&opts, output, list, (source, reader));
+        }
+    }
     let progress = Progress::new(output.agent);
     let quick = targeted_evidence(source, reader, &opts.only, &progress)?;
     let (mut input, mut history, mut rows) = (quick.input, quick.history, quick.rows);
@@ -810,6 +821,17 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
     }
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::quick_scan(&opts, output, (source, reader));
+    }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::quick_scan(&opts, output, (source, reader));
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::quick_scan(k, &opts, output, (source, reader));
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::quick_scan(&opts, output, (source, reader));
+        }
     }
     let quick = quick_evidence(source, reader, &Progress::new(output.agent))?;
     let (mut input, history, mut rows) = (quick.input, quick.history, quick.rows);
@@ -1000,6 +1022,17 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
     }
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::scan(&opts, output, list, (source, reader));
+    }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::scan(&opts, output, list, (source, reader));
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::scan(k, &opts, output, list, (source, reader));
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::scan(&opts, output, list, (source, reader));
+        }
     }
     drop((source, reader));
     let progress = Progress::new(output.agent);
@@ -1248,6 +1281,39 @@ pub(crate) fn export_files(
             (source, reader),
             destination,
         );
+    }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::export(
+                opts,
+                picked,
+                progress,
+                planned,
+                (source, reader),
+                destination,
+            );
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::export(
+                k,
+                opts,
+                picked,
+                progress,
+                planned,
+                (source, reader),
+                destination,
+            );
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::export(
+                opts,
+                picked,
+                progress,
+                planned,
+                (source, reader),
+                destination,
+            );
+        }
     }
     if opts.scan.is_targeted() {
         let mut input = Evidence::open(source, reader)?;

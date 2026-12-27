@@ -298,6 +298,41 @@ pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
             warnings,
         });
     }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            let (block_size, mut warnings) = crate::fs_squashfs::app::opened(&source, &mut reader)?;
+            warnings.extend(source.warnings());
+            if !reader.bad_ranges.is_empty() {
+                warnings.push("BAD_RANGES".into());
+            }
+            return Ok(Opened {
+                block_size,
+                warnings,
+            });
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            let (block_size, mut warnings) = crate::fs_iso::app::opened(k, &source, &mut reader)?;
+            warnings.extend(source.warnings());
+            if !reader.bad_ranges.is_empty() {
+                warnings.push("BAD_RANGES".into());
+            }
+            return Ok(Opened {
+                block_size,
+                warnings,
+            });
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            let (block_size, mut warnings) = crate::fs_zfs::app::opened(&source, &mut reader)?;
+            warnings.extend(source.warnings());
+            if !reader.bad_ranges.is_empty() {
+                warnings.push("BAD_RANGES".into());
+            }
+            return Ok(Opened {
+                block_size,
+                warnings,
+            });
+        }
+    }
     let e = Evidence::open(source, reader)?;
     let mut warnings: Vec<String> = e.fs.warnings().into_iter().map(Into::into).collect();
     warnings.extend(e.source.warnings());
@@ -424,6 +459,44 @@ pub(super) fn scan(
                 resumed: false,
                 limits: Vec::new(),
             });
+        }
+        if !crate::disk::probe::is_ext_primary(&reader) {
+            if crate::fs_squashfs::app::is_squashfs(&reader) {
+                source.access()?;
+                let (rows, warnings) =
+                    crate::fs_squashfs::app::targeted_rows(&source, &mut reader, only, progress)?;
+                return Ok(Scanned {
+                    rows,
+                    warnings,
+                    trace: Trace::default(),
+                    resumed: false,
+                    limits: Vec::new(),
+                });
+            }
+            if let Some(k) = crate::fs_iso::app::kind(&reader) {
+                source.access()?;
+                let (rows, warnings) =
+                    crate::fs_iso::app::targeted_rows(k, &source, &mut reader, only, progress)?;
+                return Ok(Scanned {
+                    rows,
+                    warnings,
+                    trace: Trace::default(),
+                    resumed: false,
+                    limits: Vec::new(),
+                });
+            }
+            if crate::fs_zfs::app::is_zfs(&reader) {
+                source.access()?;
+                let (rows, warnings) =
+                    crate::fs_zfs::app::targeted_rows(&source, &mut reader, only, progress)?;
+                return Ok(Scanned {
+                    rows,
+                    warnings,
+                    trace: Trace::default(),
+                    resumed: false,
+                    limits: Vec::new(),
+                });
+            }
         }
         let mut quick = recover::targeted_evidence(source, reader, only, progress)?;
         recover::push_no_match(&quick.rows, &mut quick.history.journal.warnings);
@@ -559,6 +632,73 @@ pub(super) fn scan(
             limits: Vec::new(),
         });
     }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            if depth == Depth::Quick {
+                let (rows, warnings) =
+                    crate::fs_squashfs::app::quick_rows(&source, &mut reader, progress)?;
+                return Ok(Scanned {
+                    rows,
+                    warnings,
+                    trace: Trace::default(),
+                    resumed: false,
+                    limits: Vec::new(),
+                });
+            }
+            let full =
+                crate::fs_squashfs::app::inventory(&options, false, progress, (source, reader))?;
+            return Ok(Scanned {
+                rows: full.view.rows,
+                warnings: full.view.warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            if depth == Depth::Quick {
+                let (rows, warnings) =
+                    crate::fs_iso::app::quick_rows(k, &source, &mut reader, progress)?;
+                return Ok(Scanned {
+                    rows,
+                    warnings,
+                    trace: Trace::default(),
+                    resumed: false,
+                    limits: Vec::new(),
+                });
+            }
+            let full =
+                crate::fs_iso::app::inventory(k, &options, false, progress, (source, reader))?;
+            return Ok(Scanned {
+                rows: full.view.rows,
+                warnings: full.view.warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            if depth == Depth::Quick {
+                let (rows, warnings) =
+                    crate::fs_zfs::app::quick_rows(&source, &mut reader, progress)?;
+                return Ok(Scanned {
+                    rows,
+                    warnings,
+                    trace: Trace::default(),
+                    resumed: false,
+                    limits: Vec::new(),
+                });
+            }
+            let full = crate::fs_zfs::app::inventory(&options, false, progress, (source, reader))?;
+            return Ok(Scanned {
+                rows: full.view.rows,
+                warnings: full.view.warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+    }
     drop((source, reader));
     if depth == Depth::Quick {
         let (source, reader) = options.region.open(path)?;
@@ -632,6 +772,33 @@ pub(super) fn stream(
     }
     if crate::fs_f2fs::app::is_f2fs(&reader) {
         return crate::fs_f2fs::app::stream(&mut reader, event, &mut progress.watch(out), progress);
+    }
+    if !crate::disk::probe::is_ext_primary(&reader) {
+        if crate::fs_squashfs::app::is_squashfs(&reader) {
+            return crate::fs_squashfs::app::stream(
+                &mut reader,
+                event,
+                &mut progress.watch(out),
+                progress,
+            );
+        }
+        if let Some(k) = crate::fs_iso::app::kind(&reader) {
+            return crate::fs_iso::app::stream(
+                k,
+                &mut reader,
+                event,
+                &mut progress.watch(out),
+                progress,
+            );
+        }
+        if crate::fs_zfs::app::is_zfs(&reader) {
+            return crate::fs_zfs::app::stream(
+                &mut reader,
+                event,
+                &mut progress.watch(out),
+                progress,
+            );
+        }
     }
     let mut e = Evidence::open(source, reader)?;
     let mut recovery = Recovery::for_dump(&mut e.reader, &e.fs, progress)?;
