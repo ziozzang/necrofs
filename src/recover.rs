@@ -113,6 +113,10 @@ const READ_AHEAD: usize = 4;
 /// Build a CLI progress reporter configured for `output` (including NDJSON streaming when `--stream` is set).
 pub(crate) fn scan_progress(opts: &Scan, output: crate::agent::Output) -> Progress {
     let mut progress = Progress::from_output(output);
+    if let Some(limit) = output.stop_after {
+        let stop_filter = opts.clone();
+        progress.set_stop_after_with_filter(limit, move |c| catalog::selected(&stop_filter, c));
+    }
     if output.stream {
         let filter = opts.clone();
         progress.set_candidate_sink(move |c| {
@@ -204,11 +208,17 @@ fn journal_rows(
     order.extend((0..events.len()).filter(|&i| !events[i].is_live()));
     let mut events: Vec<Option<history::Event>> = events.into_iter().map(Some).collect();
     for idx in order {
+        if progress.should_stop() {
+            break;
+        }
         let event = events[idx].take().expect("index visited once");
         let cand = recovery.stream(event, &mut progress.watch(io::sink()))?;
         progress.emit_candidate(&cand);
         slots[idx] = Some(cand);
         phase.advance()?;
+        if progress.should_stop() {
+            break;
+        }
     }
     progress.flush_candidates();
     Ok(slots.into_iter().flatten().collect())
@@ -301,11 +311,22 @@ impl Evidence {
                     "SCAN_IN_PROGRESS catalog was read while a scan is incomplete; more files may be discovered later.".into(),
                 );
             }
-            if progress.is_streaming() {
+            if progress.is_streaming() || progress.stop_after().is_some() {
                 for row in &view.rows {
                     progress.emit_candidate(row);
+                    if progress.should_stop() {
+                        break;
+                    }
                 }
                 progress.flush_candidates();
+            }
+            if progress.stopped_early() {
+                if let Some(limit) = progress.stop_after() {
+                    view.rows.retain(|c| catalog::selected(opts, c));
+                    view.rows.truncate(limit);
+                }
+                view.warnings
+                    .push("STOPPED_EARLY stopped after --stop-after limit".into());
             }
             let plan = prepare(&mut view.rows.iter(), &view.warnings, None)?;
             return Ok(Inventory {
@@ -335,6 +356,9 @@ impl Evidence {
                 h.events.clear();
                 for row in &rows {
                     progress.emit_candidate(row);
+                    if progress.should_stop() {
+                        break;
+                    }
                 }
                 progress.flush_candidates();
                 rows
@@ -343,6 +367,7 @@ impl Evidence {
                 let rows = journal_rows(&mut r, &mut h, progress)?;
                 if let Some(resume) = &mut resume
                     && !r.has_read_errors()
+                    && !progress.stopped_early()
                 {
                     resume.journal_done(&rows)?;
                 }
@@ -373,6 +398,9 @@ impl Evidence {
             )));
         }
         for row in &saved.inferred {
+            if progress.should_stop() {
+                break;
+            }
             progress.emit_candidate(row);
         }
         rows.extend(saved.inferred);
@@ -455,34 +483,46 @@ impl Evidence {
         };
         // A damaged descriptor can point across groups (flex_bg). Stop inference
         // when we cannot exclude all metadata, retaining already collected evidence.
-        let found = r.discover(
-            &h.journal,
-            &mut rows,
-            &mut h.clues,
-            progress,
-            Earlier {
-                resume: state,
-                quiet: quiet.as_ref(),
-                limits,
-            },
-            &mut hook,
-        );
+        let found = if progress.should_stop() {
+            Ok(Vec::new())
+        } else {
+            r.discover(
+                &h.journal,
+                &mut rows,
+                &mut h.clues,
+                progress,
+                Earlier {
+                    resume: state,
+                    quiet: quiet.as_ref(),
+                    limits,
+                },
+                &mut hook,
+            )
+        };
         progress.flush_candidates();
         if let Some(e) = stopped {
             return Err(e);
         }
-        let warnings = match found {
-            Ok(warnings) => {
-                groups_done = fs.groups;
-                warnings
+        let stopped_early = progress.stopped_early();
+        let warnings = if stopped_early {
+            vec![
+                "Inference incomplete: stopped early at --stop-after limit".into(),
+                "STOPPED_EARLY stopped after --stop-after limit".into(),
+            ]
+        } else {
+            match found {
+                Ok(warnings) => {
+                    groups_done = fs.groups;
+                    warnings
+                }
+                Err(Error::Invalid(reason)) => vec![format!("Inference incomplete: {reason}")],
+                Err(e) => return Err(e),
             }
-            Err(Error::Invalid(reason)) => vec![format!("Inference incomplete: {reason}")],
-            Err(e) => return Err(e),
         };
         progress.found(rows.len());
         h.journal.warnings.extend(warnings);
         r.infer_names(&mut h.clues, &mut rows)?;
-        if digest(reader, progress, None)? != digest_before {
+        if !stopped_early && digest(reader, progress, None)? != digest_before {
             if let Some(w) = wal_writer.take() {
                 w.abort_remove();
             }
@@ -551,6 +591,9 @@ impl Evidence {
             }
         }
         rows.retain(|c| catalog::selected(opts, c));
+        if stopped_early && let Some(limit) = progress.stop_after() {
+            rows.truncate(limit);
+        }
         Ok(Inventory {
             digest: digest_before,
             view: Snapshot {
@@ -812,11 +855,19 @@ pub(crate) fn report_targeted(
             &b.content_sha256,
         ))
     });
+    let stopped_early = output.stop_after.is_some_and(|n| {
+        if rows.len() >= n {
+            rows.truncate(n);
+            true
+        } else {
+            false
+        }
+    });
     let (live, deleted, prev) = split_kinds(&rows);
     let verified = rows.iter().filter(|c| c.event.status == "VERIFIED").count();
     let partial = rows.iter().filter(|c| c.event.status == "PARTIAL").count();
     let view = metadata_view(dirty);
-    let coverage = json!({
+    let mut coverage = json!({
         "scan_kind": "targeted",
         "only": opts.only,
         "filesystem": filesystem,
@@ -828,6 +879,9 @@ pub(crate) fn report_targeted(
         "source_state": source_state,
         "superblock_source": superblock_source,
     });
+    if stopped_early || output.stop_after.is_some() {
+        coverage["stopped_early"] = json!(stopped_early);
+    }
     if list {
         let mut report = json!({
             "metadata_view": view,
@@ -952,13 +1006,19 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
             return crate::fs_zfs::app::quick_scan(&opts, output, (source, reader));
         }
     }
-    let quick = quick_evidence(source, reader, &scan_progress(&opts, output))?;
+    let progress = scan_progress(&opts, output);
+    let quick = quick_evidence(source, reader, &progress)?;
     let (mut input, history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
     if crate::forensics::needs_content_scan(&opts) || crate::forensics::needs_yara_filter(&opts) {
         let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
         crate::forensics::apply_content_selectors(&opts, &selectors, &mut rows, &mut recovery)?;
+    }
+    let stopped_early =
+        progress.stopped_early() || output.stop_after.is_some_and(|n| rows.len() >= n);
+    if let Some(n) = output.stop_after {
+        rows.truncate(n);
     }
     rows.sort_by(|a, b| {
         b.event
@@ -995,7 +1055,7 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
             .take(5)
             .map(|c| json!({"path":c.event.path, "size_bytes":c.event.size, "status":c.event.status, "kind":c.event.kind, "engine":c.event.evidence.engine}))
             .collect();
-        return output.report(&json!({
+        let mut report = json!({
             "scan_kind":"quick", "estimate":true, "examined":["live_metadata","journal"],
             "not_examined":QUICK_NOT_EXAMINED, "skipped":QUICK_NOT_EXAMINED,
             "conclusion":conclusion, "advice":advice,
@@ -1010,7 +1070,11 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
             "suspected_damage_count":all.suspected_damage_count,
             "suspected_damage_ratio":all.suspected_damage_ratio,
             "warnings":history.journal.warnings
-        }));
+        });
+        if stopped_early || output.stop_after.is_some() {
+            report["stopped_early"] = json!(stopped_early);
+        }
+        return output.report(&report);
     }
     for w in history.journal.warnings {
         output.warning(&w)?;
@@ -1167,6 +1231,11 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
             &mut recovery,
         )?;
     }
+    let stopped_early =
+        progress.stopped_early() || output.stop_after.is_some_and(|n| view.rows.len() >= n);
+    if let Some(n) = output.stop_after {
+        view.rows.truncate(n);
+    }
     let limits_reached = found.limits_reached;
     let metadata_view = metadata_view(view.dirty);
     let count = |status: &str| {
@@ -1178,11 +1247,14 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
     let (live_count, _, _) = split_kinds(&view.rows);
     let verified = count("VERIFIED");
     let skipped = not_examined(&view.warnings);
-    let coverage = json!({"scan_kind":"full","examined":["source_hash","journal","orphan_map","free_block_sweep"],
-        "not_examined":skipped,"complete":skipped.is_empty(),"resumed":found.resumed,
+    let mut coverage = json!({"scan_kind":"full","examined":["source_hash","journal","orphan_map","free_block_sweep"],
+        "not_examined":skipped,"complete":skipped.is_empty() && !stopped_early,"resumed":found.resumed,
         "limits":view.limits,"limits_reached":limits_reached,
         "source_access":input.access.as_str(),"source_state":input.source.state(),
         "superblock_source":input.fs.superblock_source});
+    if stopped_early || output.stop_after.is_some() {
+        coverage["stopped_early"] = json!(stopped_early);
+    }
     if list {
         view.rows.sort_by(|a, b| {
             (

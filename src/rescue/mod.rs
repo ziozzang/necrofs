@@ -170,6 +170,18 @@ pub fn execute_rescue(
     region: &Selection,
     cfg: &RescueConfig,
 ) -> Result<RescueReport> {
+    execute_rescue_with_progress(source_path, out_path_raw, map_path_raw, region, cfg, None)
+}
+
+/// Same as [`execute_rescue`], optionally emitting live telemetry and honoring stop requests.
+pub(crate) fn execute_rescue_with_progress(
+    source_path: &std::path::Path,
+    out_path_raw: &std::path::Path,
+    map_path_raw: &std::path::Path,
+    region: &Selection,
+    cfg: &RescueConfig,
+    progress: Option<&crate::progress::Progress>,
+) -> Result<RescueReport> {
     if cfg.priority == PriorityMode::Files && cfg.only.is_empty() {
         return Err(Error::Usage(
             "--priority files requires at least one --only <PATTERN>".into(),
@@ -310,7 +322,7 @@ pub fn execute_rescue(
     };
 
     let mut rescue_src = BlockReaderSource::new(&reader);
-    let outcome = run_engine(
+    let outcome = engine::run_engine_with_progress(
         &mut rescue_src,
         &mut out_file,
         &mut map,
@@ -318,6 +330,7 @@ pub fn execute_rescue(
         &engine_cfg,
         Some(&map_path),
         None,
+        progress,
     )?;
     out_file.sync_all()?;
 

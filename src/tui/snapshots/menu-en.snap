@@ -2,19 +2,18 @@
 source: src/tui/tests.rs
 ---
    File    Mark    View    Help                                   necrofs 1.1.0
- T╔═══════════════════════════════╗an image file.
-╔═║ Choose target               c ║════╗╔═══════ Recover to: /recovery ════════╗
-║ ║ Partition editor            p ║ate ║║ ..                                 up║
-║ ║ Disk sector map             M ║rif ║║                                      ║
-║ ║ Disk health                 h ║rt  ║║                                      ║
-║ ║ Check integrity             k ║rif ║║                                      ║
-║ ║ Image or clone              g ║ros ║║                                      ║
-║ ║ Unlock encrypted volume     U ║ver ║║                                      ║
-║ ║ Diff against image          D ║    ║║                                      ║
-║ ║ Forensic artifacts          A ║    ║║                                      ║
-╟─║ Scan                       F2 ║────╢╟──────────────────────────────────────╢
-║ ║ Recover                    F5 ║    ║║ F5 creates a new folder here         ║
-║ ║ Refresh                     r ║    ║║ Free 200G (214,748,364,800 B)        ║
-╚═║ Quit                      F10 ║════╝╚══════════════════════════════════════╝
- F╚═══════════════════════════════╝ed 5) · warnings 1 (w)
-1Help   2Scan   3View   4Filter 5Rescue 6Time   7Find   8Unmark 9Menu   10Exit
+ T╔════════════════════════════════════╗age file.
+╔═║ Choose target                    c ║╔═══════ Recover to: /recovery ════════╗
+║ ║ Partition editor                 p ║║ ..                                 up║
+║ ║ Disk health                      h ║║                                      ║
+║ ║ Check integrity                  k ║║                                      ║
+║ ║ Boot diagnostics                 B ║║                                      ║
+║ ║ Export to disk image / Clone     g ║║                                      ║
+║ ║ Unlock encrypted volume          U ║║                                      ║
+║ ║ Diff against image               D ║║                                      ║
+╟─║ Forensic artifacts               A ║╟──────────────────────────────────────╢
+║ ║ Scan                            F2 ║║ F5 creates a new folder here         ║
+║ ║ Recover                         F5 ║║ Free 200G (214,748,364,800 B)        ║
+╚═║ Refresh                          r ║╚══════════════════════════════════════╝
+ F║ Quit                           F10 ║ · warnings 1 (w)
+1H╚════════════════════════════════════╝6Time   7Find   8Unmark 9Menu   10Exit

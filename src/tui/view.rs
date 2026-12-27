@@ -1504,7 +1504,9 @@ fn progress(app: &App, s: &mut Screen) {
         Task::Export => l.t("Recovering"),
         Task::Check => l.t("Checking integrity"),
         Task::Repair => l.t("Repairing"),
+        Task::BootCheck => l.t("Checking boot configuration"),
         Task::Image => l.t("Making an image"),
+        Task::Rescue => l.t("Rescuing disk"),
         Task::Clone(false) => l.t("Planning the clone"),
         Task::Clone(true) => l.t("Cloning"),
         Task::Diff => l.t("Comparing images"),
@@ -1513,7 +1515,7 @@ fn progress(app: &App, s: &mut Screen) {
     };
     let long = matches!(
         job.task,
-        Task::Scan(_) | Task::Export | Task::Search | Task::Image
+        Task::Scan(_) | Task::Export | Task::Search | Task::Image | Task::Rescue
     );
     let w = 66.min(s.w.saturating_sub(4));
     let past = reading.phases.len().saturating_sub(1).min(8);
@@ -1598,6 +1600,12 @@ fn progress(app: &App, s: &mut Screen) {
             parts.push(format!("{} {}/{}", l.t("files"), reading.done, phase.total));
             parts.push(format!("{} {}", l.t("processed"), short(reading.bytes)));
         }
+    } else if job.task == Task::Rescue {
+        parts.push(format!(
+            "{} / {}",
+            short(reading.bytes_read),
+            short(reading.total_bytes)
+        ));
     } else if !matches!(job.task, Task::Search | Task::Image) {
         parts.push(format!("{} {}", l.t("Found"), reading.found));
     }

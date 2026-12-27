@@ -3,6 +3,7 @@
 //! Directory output needs nothing but this program. Writing a new Ext image or an Ext
 //! block device also needs the Linux tools mke2fs and debugfs, and lives behind
 //! `safety::platform::image_export`. Other systems refuse those two target kinds by name.
+pub(crate) mod disk_image;
 pub(crate) mod names;
 use crate::{
     cli::{Dump, TargetKind},

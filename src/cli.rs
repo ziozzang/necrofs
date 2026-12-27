@@ -144,6 +144,9 @@ pub(crate) enum Cmd {
         /// Stream NDJSON file, progress (rate, elapsed, ETA), and summary events as candidates are discovered. Allowed in --agent mode.
         #[cfg_attr(feature = "cli", arg(long))]
         stream: bool,
+        /// Stop scanning cleanly once this many matching files are found.
+        #[cfg_attr(feature = "cli", arg(long, value_name = "COUNT"))]
+        stop_after: Option<usize>,
     },
     /// Recover catalog candidates to a directory, new image or unmounted block device.
     Dump(Dump),

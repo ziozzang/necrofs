@@ -197,10 +197,25 @@ pub(super) struct Slice {
     pub matches: Option<bool>,
 }
 
-/// A finished recovery: its folder and the manifest that describes every file in it.
-pub(super) struct Exported {
-    pub folder: PathBuf,
-    pub manifest: serde_json::Value,
+/// Destination type chosen in the `F5` recover dialog.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RecoverTarget {
+    Folder,
+    Archive,
+    DiskImage(crate::part_format::FsType),
+}
+
+/// A finished recovery: folder, compressed archive, or newly formatted disk image.
+pub(super) enum Exported {
+    Folder {
+        folder: PathBuf,
+        manifest: serde_json::Value,
+    },
+    Archive {
+        path: PathBuf,
+        manifest: serde_json::Value,
+    },
+    DiskImage(crate::export::disk_image::DiskImageExport),
 }
 
 pub(super) struct Preflight {
@@ -229,6 +244,8 @@ pub(super) enum Reply {
     Exported(std::result::Result<Exported, Trouble>),
     Verified(Box<std::result::Result<Verified, Trouble>>),
     Imaged(Box<std::result::Result<Created, Trouble>>),
+    Rescued(Box<std::result::Result<crate::rescue::RescueReport, Trouble>>),
+    BootChecked(Box<std::result::Result<crate::boot::BootReport, Trouble>>),
     /// A planned clone, or with `true` one that was written.
     Cloned(bool, Box<std::result::Result<Created, Trouble>>),
     Unlocked(Box<Target>, Box<std::result::Result<Probe, Trouble>>),
@@ -248,7 +265,9 @@ pub(super) enum Task {
     Export,
     Check,
     Repair,
+    BootCheck,
     Image,
+    Rescue,
     /// Planning a clone, or with `true` writing it.
     Clone(bool),
     Diff,
@@ -502,13 +521,31 @@ impl Engine {
             .spawn(move || {
                 let _ = send.send(Reply::Checked(
                     ticket,
-                    guarded(|| {
-                        let (required, available) =
-                            link::preflight_partial(&order.options(), &mut order.rows())?;
-                        Ok(Preflight {
-                            required,
-                            available,
-                        })
+                    guarded(|| match order.kind {
+                        RecoverTarget::DiskImage(fs) => {
+                            let rows: Vec<&Candidate> = order.rows().collect();
+                            let (required, available) =
+                                crate::export::disk_image::preflight_disk_image(
+                                    &order.from.path,
+                                    order.from.range(),
+                                    order.from.unlock.as_ref(),
+                                    &rows,
+                                    &order.folder,
+                                    fs,
+                                )?;
+                            Ok(Preflight {
+                                required,
+                                available,
+                            })
+                        }
+                        RecoverTarget::Folder | RecoverTarget::Archive => {
+                            let (required, available) =
+                                link::preflight_partial(&order.options(), &mut order.rows())?;
+                            Ok(Preflight {
+                                required,
+                                available,
+                            })
+                        }
                     }),
                 ));
             });
@@ -516,9 +553,30 @@ impl Engine {
 
     pub(super) fn export(&mut self, order: Order) {
         self.start(Task::Export, move |progress| {
-            Reply::Exported(guarded(|| {
-                let (folder, manifest) = link::export(&order.options(), order.rows(), progress)?;
-                Ok(Exported { folder, manifest })
+            Reply::Exported(guarded(|| match order.kind {
+                RecoverTarget::DiskImage(fs) => {
+                    let rows: Vec<Candidate> = order.rows().cloned().collect();
+                    let done = crate::export::disk_image::export_to_disk_image(
+                        &order.from.path,
+                        order.from.range(),
+                        order.from.unlock.as_ref(),
+                        &rows,
+                        &order.folder,
+                        fs,
+                        order.portable,
+                        progress,
+                    )?;
+                    Ok(Exported::DiskImage(done))
+                }
+                RecoverTarget::Archive => {
+                    let (path, manifest) = link::export(&order.options(), order.rows(), progress)?;
+                    Ok(Exported::Archive { path, manifest })
+                }
+                RecoverTarget::Folder => {
+                    let (folder, manifest) =
+                        link::export(&order.options(), order.rows(), progress)?;
+                    Ok(Exported::Folder { folder, manifest })
+                }
             }))
         });
     }
@@ -527,9 +585,28 @@ impl Engine {
     pub(super) fn export_partial(&mut self, order: Order) {
         let rows: Vec<Candidate> = order.rows().cloned().collect();
         self.start(Task::Export, move |progress| {
-            Reply::Exported(guarded(|| {
-                let (folder, manifest) = link::export_partial(&order.options(), rows, progress)?;
-                Ok(Exported { folder, manifest })
+            Reply::Exported(guarded(|| match order.kind {
+                RecoverTarget::DiskImage(fs) => {
+                    let done = crate::export::disk_image::export_to_disk_image(
+                        &order.from.path,
+                        order.from.range(),
+                        order.from.unlock.as_ref(),
+                        &rows,
+                        &order.folder,
+                        fs,
+                        order.portable,
+                        progress,
+                    )?;
+                    Ok(Exported::DiskImage(done))
+                }
+                RecoverTarget::Archive => Err(Error::Usage(
+                    "Archive export is not available while a scan is paused; stop the scan or choose Folder / Disk image (.img).".into(),
+                )),
+                RecoverTarget::Folder => {
+                    let (folder, manifest) =
+                        link::export_partial(&order.options(), rows, progress)?;
+                    Ok(Exported::Folder { folder, manifest })
+                }
             }))
         });
     }
@@ -579,6 +656,55 @@ impl Engine {
             Reply::Imaged(Box::new(guarded(|| {
                 crate::image::create_report(order.args(), Some(progress))
             })))
+        });
+    }
+
+    /// Rescue a failing disk or range using multi-pass imaging with an atomic mapfile.
+    pub(super) fn rescue(&mut self, order: RescueOrder) {
+        self.start(Task::Rescue, move |progress| {
+            Reply::Rescued(Box::new(guarded(|| {
+                let region = match order.range {
+                    Some((offset, length)) => Selection {
+                        partition: None,
+                        offset: Some(offset),
+                        length: Some(length),
+                        overlay: None,
+                        unlock: Default::default(),
+                        http_headers: Vec::new(),
+                        http_token_file: None,
+                    },
+                    None => Selection::default(),
+                };
+                let priority = if order.only.is_empty() {
+                    crate::rescue::PriorityMode::Metadata
+                } else {
+                    crate::rescue::PriorityMode::Files
+                };
+                let cfg = crate::rescue::RescueConfig {
+                    partition: None,
+                    offset: region.offset,
+                    length: region.length,
+                    priority,
+                    only: order.only,
+                    resume: order.resume,
+                    ..crate::rescue::RescueConfig::default()
+                };
+                crate::rescue::execute_rescue_with_progress(
+                    &order.source,
+                    &order.out,
+                    &order.mapfile,
+                    &region,
+                    &cfg,
+                    Some(progress),
+                )
+            })))
+        });
+    }
+
+    /// Inspect UEFI ESP, Windows BCD, Linux bootloader/fstab, and MBR flags read-only.
+    pub(super) fn boot_check(&mut self, path: PathBuf) {
+        self.start(Task::BootCheck, move |_| {
+            Reply::BootChecked(Box::new(guarded(|| crate::boot::check_boot(&path))))
         });
     }
 
@@ -745,6 +871,17 @@ impl ImageOrder {
     }
 }
 
+/// Multi-pass rescue imaging request created by the `g` wizard.
+#[derive(Clone, Debug)]
+pub(super) struct RescueOrder {
+    pub source: PathBuf,
+    pub range: link::Range,
+    pub out: PathBuf,
+    pub mapfile: PathBuf,
+    pub only: Vec<String>,
+    pub resume: bool,
+}
+
 /// A whole source copied onto an existing disk or image file of a fitting size.
 #[derive(Clone, Debug)]
 pub(super) struct CloneOrder {
@@ -891,12 +1028,13 @@ fn read(request: &ReadRequest, progress: &Progress) -> Result<Slice> {
     })
 }
 
-/// Marked files and the folder they should be recovered to.
+/// Marked files and the destination they should be recovered to.
 #[derive(Clone)]
 pub(super) struct Order {
     pub from: Target,
     pub catalog: PathBuf,
     pub folder: PathBuf,
+    pub kind: RecoverTarget,
     /// Targeted `--only` patterns when recovering directly from a targeted scan.
     pub only: Vec<String>,
     /// Rewrite names that Windows and exFAT cannot hold.
@@ -910,8 +1048,14 @@ impl Order {
         self.chosen.iter().filter_map(|&i| self.all.get(i))
     }
 
-    /// A plain directory with every check left on. This screen never offers a block device.
+    /// Directory or archive options with every safety check left on. Never offers a block device.
     fn options(&self) -> cli::Dump {
+        let (target, archive) = match self.kind {
+            RecoverTarget::Archive => (None, Some(self.folder.clone())),
+            RecoverTarget::Folder | RecoverTarget::DiskImage(_) => {
+                (Some(self.folder.clone()), None)
+            }
+        };
         cli::Dump {
             scan: link::everything_only(
                 &self.from.path,
@@ -926,8 +1070,8 @@ impl Order {
             fs_type: None,
             mkfs_option: Vec::new(),
             i_understand_this_erases: None,
-            target: Some(self.folder.clone()),
-            archive: None,
+            target,
+            archive,
             no_preserve_tree: false,
             no_verify_hash: false,
             portable_names: self.portable,
@@ -936,6 +1080,21 @@ impl Order {
 }
 
 fn preflight(order: &Order) -> Result<Preflight> {
+    if let RecoverTarget::DiskImage(fs) = order.kind {
+        let rows: Vec<&Candidate> = order.rows().collect();
+        let (required, available) = crate::export::disk_image::preflight_disk_image(
+            &order.from.path,
+            order.from.range(),
+            order.from.unlock.as_ref(),
+            &rows,
+            &order.folder,
+            fs,
+        )?;
+        return Ok(Preflight {
+            required,
+            available,
+        });
+    }
     let (required, available) = link::preflight(&order.options(), &mut order.rows())?;
     Ok(Preflight {
         required,

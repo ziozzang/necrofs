@@ -427,19 +427,31 @@ impl Volume {
         progress.found(total as usize);
         let mut rows = Vec::with_capacity(total as usize);
         for node in live_nodes {
+            if progress.should_stop() {
+                break;
+            }
             let event = self.live_event(node);
             let c = self.stream(media, event, &mut progress.watch(std::io::sink()))?;
             progress.emit_candidate(&c);
             rows.push(c);
             phase.advance()?;
+            if progress.should_stop() {
+                break;
+            }
         }
         for plan in plans {
+            if progress.should_stop() {
+                break;
+            }
             let event = self.event(plan);
             let mut c = self.stream(media, event, &mut progress.watch(std::io::sink()))?;
             self.explain_damage(&mut c);
             progress.emit_candidate(&c);
             rows.push(c);
             phase.advance()?;
+            if progress.should_stop() {
+                break;
+            }
         }
         progress.flush_candidates();
         Ok(rows)

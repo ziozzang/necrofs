@@ -174,10 +174,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Pattern", "パターン"),
     (
-        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
-        "一致する生存・削除済みファイルが見つかりませんでした。名前のないカービングデータにはフルスキャンが必要です。",
-    ),
-    (
         "Intact live and verified files go under files/. Everything else goes under files_partial/.",
         "完全な生存ファイルと検証済みファイルは files/ に、それ以外は files_partial/ に保存されます。",
     ),
@@ -1234,7 +1230,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Image", "イメージ"),
     ("Image created", "イメージ作成完了"),
-    ("Image or clone", "イメージ/クローン"),
     ("Imaging failed", "イメージ作成失敗"),
     (
         "Imaging was stopped. A partial file may remain where the image was going.",
@@ -1555,6 +1550,106 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "変更されたメタデータ項目はありません。",
     ),
     ("Metadata edit failed", "メタデータ編集に失敗"),
+    (
+        "Export to disk image / Clone",
+        "ディスクイメージ出力 / クローン",
+    ),
+    (
+        "Rescue failing disk to image (multi-pass)",
+        "故障ディスクをイメージ救出 (マルチパス)",
+    ),
+    (
+        "Multi-pass bad-sector copy with an atomic mapfile and resume support.",
+        "アトミックなマップファイルと再開に対応したマルチパス不良セクタ複製。",
+    ),
+    (
+        "Choose output image and mapfile paths off the source disk. Resume continues from an existing mapfile.",
+        "出力先とマップファイルは元ディスク外に指定してください。再開は既存マップから続行します。",
+    ),
+    ("Mapfile", "マップファイル"),
+    ("Priority files", "優先ファイル"),
+    ("resume from mapfile", "マップから再開"),
+    ("Start rescue", "救出開始"),
+    (
+        "Type the mapfile path.",
+        "マップファイルのパスを入力してください。",
+    ),
+    (
+        "Output and mapfile paths must differ.",
+        "出力先とマップファイルは別パスにしてください。",
+    ),
+    (
+        "Mapfile already exists. Enable resume or pick a new name.",
+        "マップファイルが既に存在します。再開を選ぶか別名にしてください。",
+    ),
+    (
+        "To resume, both output image and mapfile must already exist.",
+        "再開には出力イメージとマップファイルの両方が必要です。",
+    ),
+    ("Rescue finished", "救出完了"),
+    (
+        "Rescue stopped. Mapfile saved; enable resume to continue.",
+        "救出を停止しました。マップ保存済み。再開で続行できます。",
+    ),
+    ("Rescue failed", "救出失敗"),
+    ("Rescued", "救出済み"),
+    ("Bad sectors", "不良セクタ"),
+    ("Passes", "パス"),
+    ("Phase", "フェーズ"),
+    ("Rescuing disk", "ディスク救出中"),
+    ("Rescue priority ranges", "優先領域の救出"),
+    ("Rescue fast copy", "高速コピー"),
+    ("Rescue trim bad edges", "不良境界のトリム"),
+    ("Rescue reverse scrape", "逆方向スクレイプ"),
+    ("Rescue retry bad sectors", "不良セクタ再試行"),
+    ("Boot diagnostics", "ブート診断"),
+    ("Checking boot configuration", "ブート構成を検査中"),
+    ("Boot check failed", "ブート検査に失敗"),
+    (
+        "No boot problems were found.",
+        "ブートの問題は見つかりませんでした。",
+    ),
+    ("Boot problems found", "検出されたブート問題"),
+    ("Table", "テーブル"),
+    ("UEFI ESP", "UEFI ESP"),
+    ("not found", "未検出"),
+    ("UEFI bootloaders", "UEFI ブートローダ"),
+    ("Partitions", "パーティション"),
+    ("Issues", "問題"),
+    ("Remediation", "修復コマンド"),
+    ("Quick find file", "高速ファイル検索"),
+    (
+        "Choose a range on the right first, then press O.",
+        "先に右側で領域を選び、O を押してください。",
+    ),
+    (
+        "No matching live or deleted file was found. Press F2 or choose Start full scan for a full streaming scan.",
+        "一致する現存・削除ファイルはありません。F2 または完全スキャン開始でストリーミング検索できます。",
+    ),
+    ("Archive (.tar.zst)", "アーカイブ (.tar.zst)"),
+    (
+        "Single compressed archive with manifest, log, and SHA256SUMS.",
+        "manifest・ログ・SHA256SUMS を含む単一圧縮アーカイブ。",
+    ),
+    ("Disk image (.img)", "ディスクイメージ (.img)"),
+    (
+        "Fresh GPT disk image formatted in pure Rust with files copied mount-free.",
+        "純粋 Rust で新規 GPT イメージを作成・フォーマットし、マウント無しで書込みます。",
+    ),
+    ("Image FS", "イメージ FS"),
+    (
+        "Recovery finished: archive created",
+        "復元完了: アーカイブ作成済み",
+    ),
+    (
+        "Recovery finished: disk image created",
+        "復元完了: ディスクイメージ作成済み",
+    ),
+    ("Archive", "アーカイブ"),
+    (
+        "Names changed for compatibility:",
+        "互換性のため変更された名前:",
+    ),
 ];
 
 const HELP: &str = "\
@@ -1575,7 +1670,7 @@ const HELP: &str = "\
   o 並替             w スキャン警告     L 言語切替
   i フォレンジック列 g イメージ/クローン k 検査 / R 修復
   U 暗号解除         D イメージ比較   A OS 成果物
-  h ディスク健全性（ディスク一覧上）
+  O 高速ファイル検索 B ブート診断      h ディスク健全性
   Tab パネル切替     Enter 開く         Backspace 上の階層
   スペース・Insert マーク  + - パターンでマーク・解除  * 反転
   n N 次・前の一致       r フォルダとディスク再読込
