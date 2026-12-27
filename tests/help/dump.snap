@@ -77,6 +77,9 @@ Options:
       --grep-ignore-case
           Perform case-insensitive matching for --grep
 
+      --rules <PATH>
+          Apply YARA-lite rule file(s) (repeatable); flags matching files with YARA_MATCH and records matched rule names
+
       --filter <EXPR>
           Repeat for AND: deleted>=TIME, deleted<TIME, atime>=TIME, atime<TIME, mtime>=TIME, mtime<TIME, ctime>=TIME, ctime<TIME, created>=TIME, created<TIME, size>=BYTES, size<=BYTES, ext:pdf,docx, mime:image/*, flag:NAME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell.
 

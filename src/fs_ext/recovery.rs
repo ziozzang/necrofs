@@ -24,6 +24,8 @@ pub(crate) struct Candidate {
     pub entropy: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub yara_matches: Vec<String>,
 }
 pub(crate) struct Recovery<'a>(pub(super) Volume<'a>);
 impl<'a> Recovery<'a> {
@@ -125,6 +127,7 @@ impl<'a> Recovery<'a> {
                 content_md5: None,
                 entropy: None,
                 mime: None,
+                yara_matches: Vec::new(),
             };
             forensics::enrich_candidate(&mut candidate, digests);
             return Ok(candidate);
@@ -240,6 +243,7 @@ impl<'a> Recovery<'a> {
             content_md5: None,
             entropy: None,
             mime: None,
+            yara_matches: Vec::new(),
         };
         forensics::enrich_candidate(&mut candidate, digests);
         Ok(candidate)

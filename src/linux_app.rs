@@ -466,6 +466,8 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Clone(args) => crate::clone::run(args, output),
         Cmd::Diff(args) => crate::diff::run(args, output),
         Cmd::Artifacts(args) => crate::artifacts::run(args, output),
+        Cmd::Carve(args) => crate::forensics::carve_uni::run(args, output),
+        Cmd::Report(args) => crate::report::run(args, output),
     }
 }
 

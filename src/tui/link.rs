@@ -143,6 +143,7 @@ pub(super) fn everything_only(
         exclude_hashset: None,
         grep: None,
         grep_ignore_case: false,
+        rules: Vec::new(),
         predicates: Vec::new(),
         region: selection(range),
         max_inferred_files: None,

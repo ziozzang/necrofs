@@ -8,8 +8,10 @@ pub use crate::api::forensics::{
 
 pub(crate) mod archive;
 pub(crate) mod bodyfile;
+pub mod carve_uni;
 pub(crate) mod entropy;
 pub(crate) mod hashes;
+pub mod yara;
 
 use crate::{
     cli::{Predicate, Scan},
@@ -20,6 +22,7 @@ use crate::{
 use std::io;
 
 pub(crate) const FLAG_HASHSET_MATCH: &str = "HASHSET_MATCH";
+pub(crate) const FLAG_YARA_MATCH: &str = "YARA_MATCH";
 pub(crate) const FLAG_TIMESTOMP_SUSPECT: &str = "TIMESTOMP_SUSPECT";
 pub(crate) const FLAG_HIGH_ENTROPY_MISMATCH: &str = "HIGH_ENTROPY_MISMATCH";
 pub(crate) const FLAG_EXT_MIME_MISMATCH: &str = "EXT_MIME_MISMATCH";
@@ -186,15 +189,16 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
-/// Loaded `--hashset` / `--exclude-hashset` IoC/whitelist matchers.
+/// Loaded `--hashset` / `--exclude-hashset` IoC/whitelist matchers and `--rules` YARA-lite rules.
 #[derive(Default)]
 pub(crate) struct HashSelectors {
     pub include: Option<hashes::HashSetMatcher>,
     pub exclude: Option<hashes::HashSetMatcher>,
+    pub rules: Option<yara::RuleSet>,
 }
 
 impl HashSelectors {
-    /// Load any configured `--hashset` and `--exclude-hashset` files up front.
+    /// Load any configured `--hashset`, `--exclude-hashset`, and `--rules` files up front.
     pub(crate) fn load(opts: &Scan) -> Result<Self> {
         let include = opts
             .hashset
@@ -206,7 +210,16 @@ impl HashSelectors {
             .as_deref()
             .map(hashes::HashSetMatcher::from_file)
             .transpose()?;
-        Ok(Self { include, exclude })
+        let rules = if opts.rules.is_empty() {
+            None
+        } else {
+            Some(yara::RuleSet::from_paths(&opts.rules)?)
+        };
+        Ok(Self {
+            include,
+            exclude,
+            rules,
+        })
     }
 
     /// Apply whitelist exclusion and IoC inclusion (adding `HASHSET_MATCH` on matches).
@@ -274,26 +287,134 @@ pub(crate) fn validate_scan_options(opts: &Scan) -> Result<HashSelectors> {
     HashSelectors::load(opts)
 }
 
-/// Stream candidate bytes through `--grep` without writing recovered files to disk.
-pub(crate) fn filter_by_grep(
+/// Tee writer feeding streamed file bytes simultaneously to `--grep` and `--rules`.
+struct ContentTeeWriter<'a> {
+    grep: Option<GrepMatcher>,
+    yara: Option<yara::RuleSetMatcher<'a>>,
+}
+
+impl io::Write for ContentTeeWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(g) = self.grep.as_mut() {
+            g.update(buf);
+        }
+        if let Some(y) = self.yara.as_mut() {
+            y.update(buf);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// True when `--grep` or `--rules` requires streaming candidate file contents.
+pub(crate) fn needs_content_scan(opts: &Scan) -> bool {
+    opts.grep.is_some() || !opts.rules.is_empty()
+}
+
+/// True when `--filter flag:YARA_MATCH` is present.
+pub(crate) fn needs_yara_filter(opts: &Scan) -> bool {
+    opts.predicates
+        .iter()
+        .any(|p| matches!(p, Predicate::Flag(f) if f.eq_ignore_ascii_case(FLAG_YARA_MATCH)))
+}
+
+/// Stream candidate bytes once through `--grep` and/or `--rules` (flagging `YARA_MATCH` and
+/// recording `yara_matches`) without writing recovered files to disk.
+pub(crate) fn apply_content_selectors(
     opts: &Scan,
+    selectors: &HashSelectors,
     rows: &mut Vec<Candidate>,
     files: &mut dyn Files,
 ) -> Result<()> {
-    let Some(pattern) = opts.grep.as_deref() else {
-        return Ok(());
-    };
-    let template = GrepMatcher::new(pattern, opts.grep_ignore_case)?;
-    let mut kept = Vec::with_capacity(rows.len());
-    for c in rows.drain(..) {
-        let mut matcher = template.clone();
-        let _ = files.stream(c.event.clone(), &mut matcher)?;
-        if matcher.matched() {
-            kept.push(c);
+    let grep_template = opts
+        .grep
+        .as_deref()
+        .map(|p| GrepMatcher::new(p, opts.grep_ignore_case))
+        .transpose()?;
+    let rules = selectors.rules.as_ref();
+    let require_yara = needs_yara_filter(opts);
+    if grep_template.is_none() && rules.is_none() {
+        if require_yara {
+            rows.retain(|c| {
+                c.event
+                    .evidence
+                    .flags
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(FLAG_YARA_MATCH))
+            });
         }
+        return Ok(());
+    }
+    let mut kept = Vec::with_capacity(rows.len());
+    for mut c in rows.drain(..) {
+        let mut tee = ContentTeeWriter {
+            grep: grep_template.clone(),
+            yara: rules.map(yara::RuleSet::matcher),
+        };
+        let _ = files.stream(c.event.clone(), &mut tee)?;
+        if let Some(g) = tee.grep
+            && !g.matched()
+        {
+            continue;
+        }
+        if let Some(y) = tee.yara {
+            let hits = y.finish_names();
+            if !hits.is_empty() {
+                push_flag(&mut c.event.evidence.flags, FLAG_YARA_MATCH);
+                c.yara_matches = hits;
+            }
+        }
+        if require_yara
+            && !c
+                .event
+                .evidence
+                .flags
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(FLAG_YARA_MATCH))
+        {
+            continue;
+        }
+        kept.push(c);
     }
     *rows = kept;
     Ok(())
+}
+
+/// Apply YARA-lite rules directly to candidate rows via `stream_fn` (used by `necrofs report`).
+pub(crate) fn apply_yara_rules(
+    rules: &yara::RuleSet,
+    rows: &mut [Candidate],
+    mut stream_fn: impl FnMut(crate::fs_ext::history::Event, &mut dyn io::Write) -> Result<()>,
+) -> Result<()> {
+    for c in rows.iter_mut() {
+        let mut matcher = rules.matcher();
+        stream_fn(c.event.clone(), &mut matcher)?;
+        let hits = matcher.finish_names();
+        if !hits.is_empty() {
+            push_flag(&mut c.event.evidence.flags, FLAG_YARA_MATCH);
+            c.yara_matches = hits;
+        }
+    }
+    Ok(())
+}
+
+/// Attach `yara_matched` and `yara_hits` fields to summary `scan --json` output only when `--rules` is set.
+pub(crate) fn attach_yara_summary(opts: &Scan, report: &mut serde_json::Value, rows: &[Candidate]) {
+    if opts.rules.is_empty() {
+        return;
+    }
+    if let Some(obj) = report.as_object_mut() {
+        let hits: Vec<serde_json::Value> = rows
+            .iter()
+            .filter(|c| !c.yara_matches.is_empty())
+            .map(|c| serde_json::json!({ "path": c.event.path, "rules": c.yara_matches }))
+            .collect();
+        obj.insert("yara_matched".into(), serde_json::json!(hits.len()));
+        obj.insert("yara_hits".into(), serde_json::json!(hits));
+    }
 }
 
 /// Check whether `filter:flag:HASHSET_MATCH` was used (requiring `--hashset` or allowing empty).
@@ -307,7 +428,8 @@ pub(crate) fn needs_hash_filter(opts: &Scan) -> bool {
 }
 
 /// Apply `--hashset` / `--exclude-hashset` and re-apply `flag:` predicates that depend on
-/// `HASHSET_MATCH` (since `HASHSET_MATCH` is computed dynamically at filter time).
+/// `HASHSET_MATCH` (since `HASHSET_MATCH` is computed dynamically at filter time). Also drops
+/// rows if `flag:YARA_MATCH` is requested without `--rules`.
 pub(crate) fn apply_post_selectors(
     opts: &Scan,
     selectors: &HashSelectors,
@@ -325,6 +447,15 @@ pub(crate) fn apply_post_selectors(
                 .flags
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case(FLAG_HASHSET_MATCH))
+        });
+    }
+    if selectors.rules.is_none() && needs_yara_filter(opts) {
+        rows.retain(|c| {
+            c.event
+                .evidence
+                .flags
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(FLAG_YARA_MATCH))
         });
     }
 }

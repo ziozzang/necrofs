@@ -1,6 +1,5 @@
 ---
 source: tests/export.rs
-assertion_line: 50
 ---
 Inspect and recover Ext3/Ext4 files from read-only evidence
 
@@ -30,6 +29,8 @@ Commands:
   clone        Smart direct disk/partition clone with optional auto-expand, auto-shrink, and GUID regeneration (dry-run by default; refuses --agent)
   diff         Compare two disk or container images read-only across live files, ransomware indicators, and optional byte blocks
   artifacts    Extract forensic OS artifacts (SQLite deleted rows, .lnk, .pf, .evtx, Registry, Zone.Identifier, com.apple.quarantine) strictly read-only
+  carve        Carve deleted files from unallocated free space across supported filesystems and raw images (strictly read-only)
+  report       Generate a self-contained offline HTML or Markdown forensic case report (strictly read-only)
   help         Print this message or the help of the given subcommand(s)
 
 Options:

@@ -63,6 +63,7 @@ pub mod part;
 pub mod part_resize;
 mod progress;
 mod recover;
+pub mod report;
 mod safety;
 mod schema;
 pub mod smart;

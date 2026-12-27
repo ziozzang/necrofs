@@ -1256,6 +1256,7 @@ impl Volume {
                 content_md5: None,
                 entropy: None,
                 mime: None,
+                yara_matches: Vec::new(),
             };
             forensics::enrich_candidate(&mut cand, digests);
             return Ok(cand);
@@ -1452,6 +1453,7 @@ impl Volume {
             content_md5: None,
             entropy: None,
             mime: None,
+            yara_matches: Vec::new(),
         };
         forensics::enrich_candidate(&mut candidate, digests);
         Ok(candidate)
