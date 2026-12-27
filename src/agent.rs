@@ -94,6 +94,10 @@ impl Output {
                 "safety",
                 "Review planned byte ranges, skipped shared blocks, and SSD_WEAR_LEVELING_CAVEAT.",
             ),
+            "image" => (
+                "outputs",
+                "Review image scope, SHA-256 checksums, and any bad-sector ranges.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -642,6 +646,10 @@ mod tests {
             "JOURNAL_CHECKSUM_BAD",
             "SSD_WEAR_LEVELING_CAVEAT",
             "APFS_COW_UNSUPPORTED",
+            "SCOPE_MISMATCH",
+            "container",
+            "CONTAINER_DIRTY",
+            "SCOPE_METADATA_DIFFERS",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

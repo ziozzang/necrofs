@@ -184,3 +184,13 @@ Not done: volumes formatted by Windows or `mkntfs`.
   - APFS: honest refusal containing `APFS_COW_UNSUPPORTED` with source SHA-256 unchanged.
 
 Not done: physical SSD/NVMe/USB flash hardware erasure checks (impossible to guarantee due to FTL wear leveling; reported via `SSD_WEAR_LEVELING_CAVEAT`), real `/dev` block devices, and fragmented already-deleted FAT files (whose cleared FAT chains cannot locate non-contiguous trailing clusters).
+
+## Virtual disk containers and imaging
+
+Every container image and imaging test runs solely on synthetic bytes built in Rust (`tests/common/containers.rs`) and temporary regular files. No real `/dev` devices, `mount`, `losetup`, `sudo`, or external VM tools are used.
+
+- `cargo test --locked --bin necrofs -- disk::container image::` covers byte-for-byte round-trips across VHD (fixed/dynamic), VHDX (fixed/dynamic), QCOW1, QCOW2 (v2/v3 with deflate + zero clusters), VMDK (monolithicSparse, streamOptimized, single-extent flat descriptor), VDI (fixed/dynamic), and DMG (raw/zero/zlib/LZFSE) without file extensions; honest refusals for differencing/backing/encrypted/unsupported-codec/path-traversal inputs; `QCOW2_DIRTY` warning; 300-round random-corruption fuzzing under a 60-second budget; and `image create` bad-sector retry, unplug (`SOURCE_GONE`), resume, and range-merging unit tests.
+- `cargo test --locked --test containers` runs the real `necrofs` binary on Ext4 inside QCOW2 v3/VHD fixed, FAT32 inside VHD dynamic/VDI dynamic/VMDK sparse, NTFS MBR inside VHDX dynamic/VMDK streamOptimized, and HFS+/APFS inside DMG (zlib+LZFSE), checking `devices --source`, `inspect`, `scan`, and `dump` SHA-256 equality with unchanged containers.
+- `cargo test --locked --test imaging` verifies `necrofs image create` (`whole_disk`, `partition`, container unpack, resume, exit 20 same-storage refusal) and `necrofs image write` (default dry-run, missing flag refusal exit 22, unconditional `--agent` refusal `HUMAN_REQUIRED` exit 22, `SCOPE_MISMATCH` exit 20, oversized refusal exit 20, and container-to-raw write with read-back SHA-256 verification).
+
+Not done: containers written by QEMU, Hyper-V, VMware, VirtualBox, or macOS `hdiutil`.

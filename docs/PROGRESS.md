@@ -748,3 +748,32 @@ cargo check --locked --target x86_64-pc-windows-msvc                failed in cc
 ```
 
 Not done: volumes formatted by Windows or `mkntfs`; macOS and Windows runtime execution (and macOS/MSVC C compilation on CI runners).
+
+## Virtual disk containers and imaging (`feat/images`)
+
+Read-only virtual disk container adapters (`src/disk/container/`: VHD fixed/dynamic, VHDX fixed/dynamic with CRC-32C, QCOW/QCOW2 v1–v3 with deflate, VMDK `KDMV` sparse/streamOptimized and safe single-extent flat descriptors, VDI fixed/dynamic, and Apple UDIF DMG with raw/zero/zlib/LZFSE via the existing `fs_mac` decoder) wired into `safety::reader::BlockReader::open`, plus `necrofs image create` (`whole_disk`/`partition`, bad-sector retries, resume map, streaming SHA-256, sidecar JSON) and `necrofs image write` (container unpacking on the fly, `SCOPE_MISMATCH`, default `--dry-run`, both write flags required, unconditional `--agent` refusal exit 22, read-back SHA-256 verification). Zero new external crates added.
+
+Earlier failures caught and fixed:
+- First `cargo check`: `BlockReader` / `Vmdk` recursion (`Option<Box<Container>>`), `Fat::new(32)` / `deleted_journal_data` test names, 2 dead-code items (`be16`, `SIG_FILE`), 8 clippy items (`as_chunks`, `is_multiple_of`, iterator loop).
+- First `tests/imaging.rs`: `image create` without `--partition`/`--offset` called `Selection::open` instead of `Selection::open_all` (returned `REGION_REQUIRED` on whole disks). Fixed.
+- First full `cargo test`: `agent::tests::every_manual_command_parses_in_both_languages` tripped on backticked `` `necrofs image create` `` / `` `necrofs image write` `` prose in `docs/agent/{outputs,safety}.{,ko.}md` (removed `necrofs ` prefix); `tests/scan_modes.rs` `strace` check caught `container::detect` reading sector 0 on raw `.img` files when both `--offset` and `--length` were specified (fixed in `Selection::open` via `has_container_extension` fallback to `BlockReader::open_raw`).
+- First `x86_64-pc-windows-gnu` check: `tgt.metadata.len()` failed because Windows `Identity` is an enum (fixed to `target_meta.len()`).
+
+Final gate results:
+```text
+cargo fmt --check                                                   exit 0
+cargo clippy --locked --all-targets -- -D warnings                  exit 0
+cargo test --locked --no-fail-fast (initial run)                    243/244 unit + 23/24 integration passed (2 failures above)
+Re-run after fixes:
+  unit (agent manual, disk::container, image)                       6 passed, 0 failed
+  integration (scan_modes, containers, imaging, export, portable)   passed, 0 failed
+  total across 25 test binaries                                     305 passed, 0 failed, 0 ignored
+  new: disk::container:: 3 (incl. 300-round fuzz in 0.23s), image:: 2, tests/containers.rs 4, tests/imaging.rs 2
+cargo check --locked --target x86_64-pc-windows-gnu --all-targets   exit 0 (4.75s)
+python3 scripts/third_party_licenses.py (all 5 release targets)     exit 0
+  linux-musl x86_64/aarch64: 96 components, 90 texts
+  apple-darwin x86_64/aarch64: 98 components, 93 texts
+  windows-msvc x86_64: 90 components, 82 texts
+```
+
+Not done: containers written by QEMU, Hyper-V, VMware, VirtualBox, or `hdiutil`; physical block-device imaging/restoration; macOS and Windows runtime execution.

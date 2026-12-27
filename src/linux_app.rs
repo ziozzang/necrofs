@@ -63,6 +63,7 @@ fn inspect(opts: Inspect, output: Output) -> Result<()> {
         .transpose()?;
     let attached = src.warnings();
     let mut warnings = fs.warnings();
+    warnings.extend(reader.container_warnings().iter().map(String::as_str));
     warnings.extend(attached.iter().map(String::as_str));
     if src.discard == Some(true) {
         warnings.push("DISCARD_SUPPORTED");
@@ -347,6 +348,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         Cmd::Schema { name } => output.report(&schema::get(&name)?),
         Cmd::Update(args) => crate::update::run(args, output),
         Cmd::Wipe(args) => crate::wipe::run(args, output),
+        Cmd::Image(args) => crate::image::run(args, output),
     }
 }
 
@@ -384,6 +386,7 @@ pub(crate) fn run() -> ExitCode {
                             | b"--no-verify-hash"
                             | b"--i-understand-this-erases"
                             | b"--allow-write"
+                            | b"--allow-scope-mismatch"
                     )
                 )
             })

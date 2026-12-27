@@ -92,3 +92,5 @@ NTFS_LOGFILE_LIMITED	$LogFile exceeded the scan cap; later pages were not inspec
 NTFS_LOGFILE_NO_RESTART	No valid RSTR restart page was found in $LogFile.
 SSD_WEAR_LEVELING_CAVEAT	Zero-filling logical blocks on SSD, NVMe, or USB flash storage cannot guarantee physical cell erasure because of FTL wear leveling, spare blocks, and controller remapping.
 APFS_COW_UNSUPPORTED	APFS uses copy-on-write snapshots and chained Fletcher-64 checksums across container objects; partial zero-filling is honestly refused to avoid breaking container integrity.
+CONTAINER_DIRTY	The QCOW2 v3 container image has its dirty flag set; refcounts may be stale, so data is read as stored.
+SCOPE_METADATA_DIFFERS	The image sidecar metadata scope disagrees with the partition table or filesystem signature in the image bytes.

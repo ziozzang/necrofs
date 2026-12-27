@@ -131,6 +131,8 @@ pub(crate) enum Cmd {
     Update(crate::update::UpdateArgs),
     /// Selectively zero-fill matched file data, metadata and journal records (dry-run by default).
     Wipe(WipeArgs),
+    /// Create a raw backup image or write an image to an unmounted target.
+    Image(crate::image::ImageArgs),
 }
 
 #[derive(clap::Args)]
@@ -549,6 +551,14 @@ const HELP: &[ManualEntry] = &[
         "--source copy.img --match /secret.txt --dry-run",
         "--source copy.img --match /secret.txt --out-image sanitized.img",
         "--source copy.img --match /secret.txt --allow-write --i-understand-this-erases"
+    ),
+    entry!(
+        "image",
+        "Creates raw .img backups from whole disks, partitions, or supported containers (read-only with bad-sector mapping, resume, and SHA-256 sidecar metadata), or writes raw/container images to an unmounted target. image write defaults to --dry-run, rejects scope mismatches (SCOPE_MISMATCH), requires both --allow-write and --i-understand-this-erases, and is unconditionally refused with --agent.",
+        "outputs",
+        "create --source disk.img --out backup.img",
+        "create --source disk.qcow2 --partition 1 --out part1.img --map part1.map.json --resume",
+        "write --source backup.img --target /dev/sdX --dry-run"
     ),
 ];
 

@@ -1,7 +1,7 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 0.5.0
+   File    Mark    View    Help                                   necrofs 0.6.0
  T╔═════════════════════╗a disk or an image file.
 ╔═║ Choose target     c ║iles ═════════╗╔═══════ Recover to: /recovery ════════╗
 ║ ║ Scan             F2 ║   Size State ║║ ..                                 up║

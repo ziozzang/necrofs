@@ -1,10 +1,19 @@
 # necrofs
 
-Recover deleted files, with their names, from Ext3 and Ext4 disks, from the exFAT, FAT32 and FAT16 of USB sticks and memory cards, from macOS HFS+, HFSX and unencrypted APFS volumes, and from Windows NTFS volumes. necrofs reads the disk or a disk image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
+Recover deleted files, with their names, from Ext3 and Ext4 disks, from the exFAT, FAT32 and FAT16 of USB sticks and memory cards, from macOS HFS+, HFSX and unencrypted APFS volumes, and from Windows NTFS volumes — whether on a physical drive, a raw `.img`, or a virtual disk container (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`). necrofs reads the disk or image directly and read-only. It does not mount anything, and the operating system does not need to know the filesystem, so it works on Linux, macOS and Windows. [한국어](README.ko.md)
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 
 **First: stop using the disk.** Every write can destroy a deleted file for good. Unmount it, and save recovered files on another disk.
+
+## Hit by ransomware or a disk disaster?
+
+Pull the plug, do **not** boot or mount the affected drive, and inspect it strictly read-only from another machine.
+
+- **Recover deleted originals before they vanish**: many ransomware families write encrypted copies to new files and unlink the originals, or leave pre-incident snapshots and journal history intact. Because necrofs reads raw disks and images strictly read-only without mounting, it can pull back deleted originals from **Ext3/Ext4 JBD2 journals**, **APFS snapshots & checkpoints**, **HFS+ circular journals**, **NTFS `$MFT` / `$UsnJrnl`**, and **FAT/exFAT directory entries** — before booting or mounting replays the journal and overwrites what survived.
+- **Mount-free cross-OS rescue**: pull live and deleted files off unbootable drives, foreign USB sticks, or VM/disk container images (`.img`, `.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`) across Linux Ext, macOS HFS+/APFS (with automatic Hangul NFD→NFC composition on Linux and Windows), Windows NTFS, and FAT/exFAT from any OS.
+- **Full incident workflow in one static binary**: clone a failing drive safely with bad-sector mapping and resume (`necrofs image create`), inspect and extract files (`necrofs scan` / `dump` / `tui`), restore images with scope and SHA-256 verification (`necrofs image write`), or selectively zero-fill specific sensitive files and journal traces (`necrofs wipe`, write-gated).
+- **Honest limits**: necrofs cannot reverse in-place byte overwrites, SSD TRIM or flash wear-leveling, or locked BitLocker and encrypted APFS volumes.
 
 ## Install
 
@@ -109,6 +118,19 @@ necrofs reads NTFS volumes directly and read-only (primary or backup boot sector
 - Parses `$MFT` (including fragmented `$MFT` and `$MFTMirr` fallback), USA fixups, `$Bitmap`, `$ATTRIBUTE_LIST`, UTF-16LE `$FILE_NAME`, directory B+trees, sparse runs, pure-Rust LZNT1 decompression, named Alternate Data Streams (`file:stream`), `$Extend\$UsnJrnl:$J` (V2/V3) deletion timestamps, and `$LogFile` headers.
 - Uses engine `mft` (`--filter engine:mft`) with honest tiers: `MFT_RESIDENT` for inline deleted payloads, `RECORDED_RUN` for corroborated non-resident runs, `HEURISTIC` for uncorroborated runs, `PARTIAL` with `reused_by` on cluster reuse, and `TRIMMED_SUSPECT` on non-sparse all-zero streams. Full `$LogFile` redo/undo replay is not publicly documented by Microsoft and is not attempted; no NTFS file is marked Ext-style `VERIFIED`.
 - BitLocker (`-FVE-FS-`) and EFS-encrypted streams are reported honestly rather than guessed. Only synthetic images built by the tests have been read so far, not volumes formatted by Windows or `mkntfs`.
+
+## Virtual disk containers and imaging
+
+necrofs transparently opens read-only virtual disk containers detected from magic bytes (not file extensions): **VHD** (fixed/dynamic), **VHDX** (fixed/dynamic with CRC-32C validation), **QCOW / QCOW2** (v1/v2/v3 with zlib deflate), **VMDK** (`KDMV` monolithicSparse, streamOptimized, and safe single-extent flat descriptors), **VDI** (fixed/dynamic), and **DMG** (Apple UDIF with raw, zero, zlib, and LZFSE). All existing commands (`devices --source`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`) read partitions and Ext/FAT/exFAT/HFS+/APFS/NTFS volumes inside them directly. Differencing/backing-file, encrypted, pending-log-replay, and unsupported-codec containers are refused honestly.
+
+```sh
+necrofs image create --source /dev/sdb --out /other-disk/backup.img
+necrofs image create --source disk.qcow2 --partition 1 --out /other-disk/part1.img --map /other-disk/part1.map.json --resume
+necrofs image write --source /other-disk/backup.img --target /dev/sdc --dry-run
+```
+
+- `necrofs image create` copies a `whole_disk` or `partition` read-only into raw `.img` with bad-sector retry, zero-filling, merged `bad_ranges`, atomic checkpoint/resume, streaming SHA-256, and sidecar `<OUT>.json` metadata.
+- `necrofs image write` restores raw `.img` or supported containers (unpacked on the fly) to an unmounted, non-system target, refuses `SCOPE_MISMATCH` and oversized images, defaults to `--dry-run`, requires BOTH `--allow-write` and `--i-understand-this-erases`, is unconditionally refused in `--agent` mode (exit 22), and verifies written bytes by reading back SHA-256 by default. Only synthetic images have been tested so far.
 
 ## The screen
 

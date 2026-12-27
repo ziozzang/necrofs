@@ -87,6 +87,14 @@ pub(crate) fn regions(path: &Path, deep: bool, earlier: Option<&Path>) -> Result
         report["same_disk"] = json!(identity::same_disk(&before, &disk));
     }
     report["identity"] = json!(disk);
+    if let Some(format) = reader.container_format() {
+        report["container"] = json!(format);
+        if let Some(arr) = report["warnings"].as_array_mut() {
+            for w in reader.container_warnings() {
+                arr.push(json!(w));
+            }
+        }
+    }
     Ok(report)
 }
 

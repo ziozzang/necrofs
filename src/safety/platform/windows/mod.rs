@@ -180,6 +180,10 @@ impl ReadOnlyInput for Input {
         rules::fault(error.raw_os_error())
     }
 
+    fn is_device(&self) -> bool {
+        self.device
+    }
+
     fn present(&self) -> bool {
         // A disk that is gone no longer reports its geometry. An image file always is.
         !self.device || sys::geometry(&self.file).is_ok()

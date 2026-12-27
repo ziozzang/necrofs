@@ -87,3 +87,5 @@ RESOURCE_FORK	HFS+: recovered resource fork stored alongside the data fork with 
 JOURNAL_PARTIAL_RING	HFS+: the journal ring had overwritten or damaged entries, so older records may be missing.
 JOURNAL_CHECKSUM_BAD	HFS+: the journal block list failed TN1150 checksum verification; its records cannot be verified.
 wipe	Plans or performs selective zero-fill of matched file data, metadata and journal records. Default is read-only --dry-run; in-place writes require both --allow-write and --i-understand-this-erases and are refused in --agent mode and on mounted sources (exit 22). --out-image writes a sanitized copy while keeping --source O_RDONLY.
+SCOPE_MISMATCH	The image scope (whole_disk vs partition) disagrees with the target scope. Check --target and --target-scope before overriding.
+container	Virtual disk container format detected by magic bytes (vhd-fixed, vhd-dynamic, vhdx-fixed, vhdx-dynamic, qcow, qcow2, qcow2-v3, vmdk-sparse, vmdk-stream-optimized, vmdk-flat, vdi-fixed, vdi-dynamic, or dmg).

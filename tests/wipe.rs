@@ -873,9 +873,15 @@ fn wipe_hfs_plus_scrubs_blocks_catalog_and_journal_with_valid_checksums() {
     let (_a_sc, a_dump) = scan_and_dump(img, dir.path(), "hfs-after-dump");
     assert!(find_dumped_file(&a_dump, "deleted.txt").is_none());
     assert!(find_dumped_file(&a_dump, "deleted.txt.rsrc").is_none());
-    let hangul_before = find_dumped_file(&b_dump, "보고서.txt").expect("보고서.txt exists before");
+    let expected_hangul = if cfg!(target_os = "macos") {
+        "\u{1107}\u{1169}\u{1100}\u{1169}\u{1109}\u{1165}.txt"
+    } else {
+        "보고서.txt"
+    };
+    let hangul_before =
+        find_dumped_file(&b_dump, expected_hangul).expect("보고서.txt exists before");
     let hangul_after =
-        find_dumped_file(&a_dump, "보고서.txt").expect("other deleted file survives");
+        find_dumped_file(&a_dump, expected_hangul).expect("other deleted file survives");
     assert_eq!(sha256_file(&hangul_after), sha256_file(&hangul_before));
     let _ = rsrc_sha;
 

@@ -216,3 +216,13 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
   - APFS: `APFS_COW_UNSUPPORTED` 정직한 거부 및 원본 SHA-256 무변경.
 
 하지 않은 것: 실제 SSD·NVMe·USB 플래시 물리 셀 소거 검증(FTL 웨어 레벨링 때문에 보장 불가, `SSD_WEAR_LEVELING_CAVEAT`로 고지), 실제 `/dev` 블록 장치, FAT 체인이 이미 지워진 조각난 삭제 파일의 뒤쪽 클러스터 위치 복원.
+
+## 가상 디스크 컨테이너와 이미지 복제
+
+모든 컨테이너·복제 시험은 Rust 코드로 만든 합성 이미지(`tests/common/containers.rs`)와 임시 일반 파일만 사용한다. 실제 `/dev` 장치, `mount`, `losetup`, `sudo`, 외부 가상 머신 도구는 쓰지 않는다.
+
+- `cargo test --locked --bin necrofs -- disk::container image::`: 확장자 없는 VHD(고정/동적), VHDX(고정/동적), QCOW1, QCOW2(v2/v3 deflate·0 클러스터), VMDK(monolithicSparse·streamOptimized·단일 평면 서술 파일), VDI(고정/동적), DMG(raw/zero/zlib/LZFSE) 왕복 검증, 차분·backing·암호화·미지원 코덱·경로 이탈 정직 거부, `QCOW2_DIRTY` 경고, 60초 상한 무작위 손상 퍼징 300회, `image create` 불량 섹터·연결 끊김(`SOURCE_GONE`)·이어받기·구간 병합 단위 시험.
+- `cargo test --locked --test containers`: 실제 `necrofs` 실행 파일로 QCOW2 v3·VHD 고정 안의 Ext4, VHD 동적·VDI 동적·VMDK sparse 안의 FAT32, VHDX 동적·VMDK streamOptimized 안의 NTFS MBR, DMG(zlib+LZFSE) 안의 HFS+/APFS에 대해 `devices --source`, `inspect`, `scan`, `dump` SHA-256 일치와 원본 불변을 확인한다.
+- `cargo test --locked --test imaging`: `necrofs image create`(`whole_disk`, `partition`, 컨테이너 해제, 이어받기, 동일 저장소 종료 20 거부)와 `necrofs image write`(기본 dry-run, 확인 플래그 누락 종료 22 거부, `--agent` 무조건 `HUMAN_REQUIRED` 종료 22 거부, `SCOPE_MISMATCH` 종료 20 거부, 크기 초과 종료 20 거부, 컨테이너→raw 기록 및 재읽기 SHA-256 검증)를 확인한다.
+
+하지 않은 것: QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실제 컨테이너 파일 시험.
