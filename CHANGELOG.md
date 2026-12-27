@@ -1,6 +1,8 @@
 # Changes
 
-## Unreleased
+## 0.4.0
+
+Reads USB sticks, memory cards and camera cards (exFAT, FAT32, FAT16, FAT12) as well as Ext.
 
 ### New
 
