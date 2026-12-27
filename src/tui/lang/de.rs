@@ -1743,9 +1743,10 @@ Tasten
   F7 / Name suchen   F8 u Mark. löschen F9 m Menü
   F10 q Beenden      c Ziel wählen      l Baum/Liste
   o Sortieren        w Warnungen        L Sprache
-  i Forensik-Spalten g Abbild / Klon    k Prüfen / R Reparieren
+  i Forensik-Spalten g Abbild/Rettung   k Prüfen / R Reparieren
   U entsperren       D Abbild-Diff      A OS-Artefakte
   O Schnellsuche     B Boot-Prüfung    h Laufwerkszustand
+  M Sektorkarte      E Metadaten
   Tab Feld wechseln  Enter Öffnen       Backspace Elternordner
   Leertaste, Insert markieren   + - Muster   * umkehren
   n N nächster/vorheriger Treffer   r Ordner & Laufwerke neu lesen

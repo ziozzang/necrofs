@@ -1712,9 +1712,10 @@ Teclas
   F7 / buscar nome   F8 u limpar marc.  F9 m menu
   F10 q sair         c escolher alvo    l árvore/lista
   o ordenar          w avisos           L idioma
-  i col. forenses    g imagem ou clone  k checar / R reparar
+  i col. forenses    g imagem/resgate   k checar / R reparar
   U desbloquear      D comparar imagens A artefatos SO
   O busca rápida     B diag. boot      h saúde do disco
+  M mapa setores     E editar metadados
   Tab outro painel   Enter abrir        Backspace pasta acima
   Espaço, Insert marcar   + - padrão    * inverter
   n N próx., ant.    r reler pastas e discos

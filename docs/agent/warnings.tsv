@@ -166,3 +166,6 @@ MBR_NO_ACTIVE_PARTITION	No legacy MBR partition entry has the active/bootable fl
 MBR_MULTIPLE_ACTIVE_PARTITIONS	More than one legacy MBR partition entry is marked active (0x80), which confuses some BIOS firmware.
 MBR_PROTECTIVE_MISSING	A GPT disk is missing a valid protective MBR entry (type 0xEE) in sector 0.
 BOOT_REPAIR_REFUSED	A planned boot repair patch was refused because the target filesystem or edit could not be validated safely.
+XFS_META_UUID_ACTIVE	The XFS v5 filesystem uses SB_FEAT_INCOMPAT_META_UUID so sb_meta_uuid stays decoupled from sb_uuid while preserving existing metadata checksums.
+FS_META_ERROR	Filesystem metadata could not be inspected cleanly for this target or partition; check the full message and warnings.
+SECTORMAP_EXT_GDT_TOO_LARGE	The Ext group descriptor table exceeded the safe sector-map scan bound, so the optional deleted-inode classification pass was skipped.

@@ -248,6 +248,13 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.2.0 Visuelle Sektorkarte, Metadaten-Editor, TUI-Rettung und erweiterte Interop
+
+- **Visuelle 2D-Sektorkarte & Hex+ASCII-Inspektor (`necrofs map`, TUI `M`)**: schreibgeschützte Übersicht im Norton-Disk-Doctor-Stil (`Bad > Metadata > Journal > Deleted > Used > Free`), Zoom, Rettungs-Mapfile-Overlay und annotierter 16-Byte-Hex+ASCII-Dump (`--agent` erlaubt).
+- **Metadaten-Editor ohne Einhängen (`necrofs meta show|set`, TUI `E`)**: bearbeitet Labels, UUIDs/Seriennummern, GPT/MBR-IDs und Dirty-Flags für Ext2/3/4, FAT16/32, exFAT, NTFS, HFS+/HFSX, XFS v4/v5 sowie GPT/MBR inklusive Prüfsummen und Backups. Standardmäßig Trockenlauf, `--shadow-overlay`/`--out-image`, direkte Schreibvorgänge nur mit Bestätigungs-Flags und `NFOVL001`-Backup (`kernel_notified: false`).
+- **TUI-Workflows (8 Sprachen)**: Mehrpass-Rettungsassistent (`g`), `F5`-Export direkt in ein neu formatiertes GPT-`.img` (FAT32/exFAT/Ext4/NTFS), schnelle Zielsuche `O` (CLI `scan --stop-after <COUNT>`), schreibgeschützte Boot-Prüfung `B` und scrollbare Menüs für kleine Terminals.
+- **Erweiterte OS-Tool-Interoperabilität**: ISO 9660 (`xorriso` Joliet/Rock Ridge inkl. Korrektur geteilter LBAs bei leeren Dateien), SquashFS v4, UDF, macOS APFS (`hdiutil` UDRW/UDZO, Korrekturen `0xD8`/`OMAP_VAL_DELETED`/`xp_desc_blocks`) und OpenZFS (überspringbar).
+
 ### v1.1.0 Tiefenrettung, Bad-Sector-Imaging, Boot-Reparatur und Shadow-Overlay
 
 - **Copy-on-Write Shadow-Overlay (`NFOVL001`)**: `--shadow-overlay <PATH>` bei `check --repair`, `part`, `fs put|mkdir|rm` und `boot repair` hält `--source` strikt `O_RDONLY`; `--overlay <PATH>` bietet Vorschau in allen Lesebefehlen (inkl. `boot check`). `necrofs overlay inspect|apply|rollback` startet im Trockenlauf mit `.nfovlbak`-Rollback-Sicherung und Fingerabdruckprüfung (`OVERLAY_SOURCE_MISMATCH`).
@@ -263,7 +270,7 @@ Deaktivieren Sie die Standard-Features (`cli`, `tui`, `update`), um die kompakte
 
 ```toml
 [dependencies]
-necrofs = { version = "1.1.0", default-features = false }
+necrofs = { version = "1.2.0", default-features = false }
 ```
 
 ```rust
@@ -387,7 +394,7 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | Teststrategie, Fixtures und Prüfreihen |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux-, macOS- und Windows-Interna und Geräteprüfmatrix |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | Schrittweise Prüfnachweise und Testprotokolle |
-| [CHANGELOG.md](CHANGELOG.md) | Versionsverlauf (`0.2.0`–`1.1.0`) |
+| [CHANGELOG.md](CHANGELOG.md) | Versionsverlauf (`0.2.0`–`1.2.0`) |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | Eingebettetes Handbuch (`necrofs agent-guide`): Ablauf, Sicherheit, Exit-Codes, Filter, Engines, Ausgaben, Grenzen, Fehlerbehebung |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | Historisches v0.2-Designreview (zur Nachvollziehbarkeit erhalten) |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | Leitfaden für Mitwirkende |

@@ -247,6 +247,13 @@ necrofs devices --source http://127.0.0.1:8787/disk.img --http-token-file serve.
 necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind sqlite --http-header "X-Case-Id: 42" --json
 ```
 
+### v1.2.0 視覚セクタマップ・メタデータ編集・TUI 救出ワークフロー・実ツール相互運用拡張
+
+- **視覚 2D セクタマップ＆Hex+ASCII 検査（`necrofs map`、TUI `M`）**: Norton Disk Doctor 風の読み取り専用分布図（`Bad > Metadata > Journal > Deleted > Used > Free`）、ズーム、救出マップファイル重畳、ヘッダ注釈付き 16 バイト Hex+ASCII ダンプ（`--agent` 許可）。
+- **マウント不要のボリューム・パーティションメタデータ編集（`necrofs meta show|set`、TUI `E`）**: Ext2/3/4、FAT16/32、exFAT、NTFS、HFS+/HFSX、XFS v4/v5、GPT/MBR のラベル・UUID/シリアル・GPT/MBR ID・ダーティフラグをチェックサムとバックアップを保って編集。既定はドライラン、`--shadow-overlay`/`--out-image` 対応、直接書込は人間承認フラグと `NFOVL001` バックアップ必須（`kernel_notified: false`）。
+- **TUI 救出・高速検索（8 言語）**: `g`（ディスクイメージ出力 / クローン）のマルチパス救出ウィザード、`F5` の新規 GPT `.img`（FAT32/exFAT/Ext4/NTFS）直接出力、`O` の高速対象検索（CLI `scan --stop-after <COUNT>`）、`B` の読み取り専用ブート診断、小画面向けスクロールメニュー。
+- **実 OS ツール相互運用の拡張**: ISO 9660（`xorriso` Joliet/Rock Ridge、共有 LBA 空ファイル修正）、SquashFS v4、UDF、macOS APFS（`hdiutil` UDRW/UDZO、`0xD8`/`OMAP_VAL_DELETED`/`xp_desc_blocks` 修正）、OpenZFS（条件付きスキップ）を追加。
+
 ### v1.1.0 ディープリカバリ・不良セクタ救出・ブート修復・シャドウオーバーレイ
 
 - **Copy-on-Write シャドウ修復オーバーレイ（`NFOVL001`）**：`check --repair`、`part` 書込系、`fs put|mkdir|rm`、`boot repair` で `--shadow-overlay <PATH>` を使うと `--source` を `O_RDONLY` のまま修復内容を記録でき、`boot check` を含む読取コマンドで `--overlay <PATH>` 透過プレビューが可能です。`necrofs overlay inspect|apply|rollback` はドライラン標準、`.nfovlbak` ロールバックバックアップ、元画像フィンガープリント検証（`OVERLAY_SOURCE_MISMATCH`）を備えます。
@@ -262,7 +269,7 @@ necrofs artifacts --source http://127.0.0.1:8787/disk.img --partition 1 --kind s
 
 ```toml
 [dependencies]
-necrofs = { version = "1.1.0", default-features = false }
+necrofs = { version = "1.2.0", default-features = false }
 ```
 
 ```rust
@@ -386,7 +393,7 @@ necrofs wipe --source copy.img --match "secret.txt" --clear-journal --allow-writ
 | [TESTING.md](docs/TESTING.md) · [한국어](docs/TESTING.ko.md) | テスト戦略・フィクスチャ・検証スイート |
 | [PLATFORMS.md](docs/PLATFORMS.md) · [한국어](docs/PLATFORMS.ko.md) | Linux・macOS・Windows の内部仕様とデバイス確認マトリクス |
 | [PROGRESS.md](docs/PROGRESS.md) · [한국어](docs/PROGRESS.ko.md) | 段階ごとの検証根拠とテストログ |
-| [CHANGELOG.md](CHANGELOG.md) | リリース履歴（`0.2.0`–`1.1.0`） |
+| [CHANGELOG.md](CHANGELOG.md) | リリース履歴（`0.2.0`–`1.2.0`） |
 | [docs/agent/](docs/agent/workflow.md) · [한국어](docs/agent/workflow.ko.md) | 内蔵マニュアル（`necrofs agent-guide`）：手順・安全・終了コード・フィルタ・エンジン・出力・制約・トラブルシューティング |
 | [docs/design/necrofs-v0.2-review.md](docs/design/necrofs-v0.2-review.md) · [한국어](docs/design/necrofs-v0.2-review.ko.md) | 歴史的な v0.2 設計レビュー（来歴保持用） |
 | [AGENTS.md](AGENTS.md) · [한국어](AGENTS.ko.md) | リポジトリ貢献ガイド |

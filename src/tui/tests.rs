@@ -3206,6 +3206,9 @@ fn sector_map_opens_navigates_zooms_hex_and_fits_all_languages() {
 
     // Source image strictly untouched.
     assert_eq!(std::fs::read(&img).unwrap(), raw);
+}
+
+#[test]
 fn v120_rescue_wizard_runs_multipass_and_reports_summary() {
     let dir = tempfile::tempdir().unwrap();
     let src_dir = dir.path().join("src");
@@ -3353,6 +3356,8 @@ fn v120_boot_check_b_key_and_menu_show_scrollable_report() {
     let menu = show(&mut a, 80, 24);
     assert!(menu.contains("Boot diagnostics"), "{menu}");
     press(&mut a, KeyCode::Down); // Partition editor
+    press(&mut a, KeyCode::Down); // Disk sector map
+    press(&mut a, KeyCode::Down); // Edit volume metadata
     press(&mut a, KeyCode::Down); // Disk health
     press(&mut a, KeyCode::Down); // Check integrity
     press(&mut a, KeyCode::Down); // Boot diagnostics

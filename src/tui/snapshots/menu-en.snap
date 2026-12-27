@@ -1,19 +1,20 @@
 ---
 source: src/tui/tests.rs
 ---
-   File    Mark    View    Help                                   necrofs 1.1.0
+   File    Mark    View    Help                                   necrofs 1.2.0
  T╔════════════════════════════════════╗age file.
 ╔═║ Choose target                    c ║╔═══════ Recover to: /recovery ════════╗
 ║ ║ Partition editor                 p ║║ ..                                 up║
+║ ║ Disk sector map                  M ║║                                      ║
+║ ║ Edit volume metadata             E ║║                                      ║
 ║ ║ Disk health                      h ║║                                      ║
 ║ ║ Check integrity                  k ║║                                      ║
 ║ ║ Boot diagnostics                 B ║║                                      ║
 ║ ║ Export to disk image / Clone     g ║║                                      ║
 ║ ║ Unlock encrypted volume          U ║║                                      ║
-║ ║ Diff against image               D ║║                                      ║
-╟─║ Forensic artifacts               A ║╟──────────────────────────────────────╢
-║ ║ Scan                            F2 ║║ F5 creates a new folder here         ║
-║ ║ Recover                         F5 ║║ Free 200G (214,748,364,800 B)        ║
-╚═║ Refresh                          r ║╚══════════════════════════════════════╝
- F║ Quit                           F10 ║ · warnings 1 (w)
-1H╚════════════════════════════════════╝6Time   7Find   8Unmark 9Menu   10Exit
+╟─║ Diff against image               D ║╟──────────────────────────────────────╢
+║ ║ Forensic artifacts               A ║║ F5 creates a new folder here         ║
+║ ║ Scan                            F2 ║║ Free 200G (214,748,364,800 B)        ║
+╚═║ Recover                         F5 ║╚══════════════════════════════════════╝
+ F╚════════════════════════════════════╝ · warnings 1 (w)
+1Help   2Scan   3View   4Filter 5Rescue 6Time   7Find   8Unmark 9Menu   10Exit

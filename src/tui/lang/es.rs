@@ -1703,9 +1703,10 @@ Teclas
   F7 / buscar nom.   F8 u quitar marc.  F9 m menú
   F10 q salir        c elegir objetivo  l árbol/lista
   o ordenar          w advertencias     L idioma
-  i col. forenses    g imagen o clonar  k revisar / R reparar
+  i col. forenses    g imagen/rescate   k revisar / R reparar
   U desbloquear      D comparar imágenes A artefactos SO
   O búsq. rápida     B diag. arranque  h salud del disco
+  M mapa sectores    E editar metadatos
   Tab otro panel     Enter abrir        Backspace carpeta padre
   Espacio, Insert marcar   + - patrón   * invertir
   n N sig., ant.     r releer carpetas y discos

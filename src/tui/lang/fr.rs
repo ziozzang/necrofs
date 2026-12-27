@@ -1763,9 +1763,10 @@ Touches
   F7 / chercher nom  F8 u tout démarq.  F9 m menu
   F10 q quitter      c choisir cible    l arbre/liste
   o trier            w avertissements   L langue
-  i col. forensiques g image ou clone   k contrôle / R réparer
+  i col. forensiques g image / secours  k contrôle / R réparer
   U déverr. chiffré  D comparer images  A artefacts OS
   O rech. rapide     B diag. démarrage h santé disque
+  M carte secteurs   E éd. métadonnées
   Tab autre panneau  Enter ouvrir       Backspace dossier parent
   Espace, Insert marquer   + - motif    * inverser
   n N suiv., préc.   r relire dossiers et disques

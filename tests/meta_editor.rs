@@ -9,7 +9,10 @@
 use necrofs::api::meta::{MetaEditOptions, edit_metadata, inspect_metadata};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::fs::OpenOptions;
+#[cfg(target_os = "linux")]
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
@@ -210,6 +213,7 @@ fn build_minimal_xfs_v5(label: &str, uuid: [u8; 16]) -> Vec<u8> {
     data
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn ext4_label_and_uuid_csum_seed_pass_e2fsck() {
     let dir = tempfile::tempdir().unwrap();
@@ -420,6 +424,7 @@ fn ext4_label_and_uuid_csum_seed_pass_e2fsck() {
     assert_ne!(orig_uuid, "12345678-9abc-4def-8123-456789abcdef");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn fat32_and_fat16_label_serial_pass_fsck_vfat() {
     let dir = tempfile::tempdir().unwrap();
@@ -477,6 +482,7 @@ fn fat32_and_fat16_label_serial_pass_fsck_vfat() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn exfat_korean_label_serial_dirty_clear_pass_fsck_exfat() {
     let dir = tempfile::tempdir().unwrap();
@@ -545,6 +551,7 @@ fn exfat_korean_label_serial_dirty_clear_pass_fsck_exfat() {
     assert_eq!(shown["dirty"], false);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn ntfs_korean_label_and_serial_pass_ntfsfix() {
     let dir = tempfile::tempdir().unwrap();
