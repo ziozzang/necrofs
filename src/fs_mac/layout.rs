@@ -338,10 +338,12 @@ pub(crate) mod apfs {
     pub const BTNODE_NOHEADER: u16 = 0x0010;
     pub const BTOFF_INVALID: u16 = 0xFFFF;
 
-    /// `btree_info_t` sits at the end of a `BTNODE_ROOT` node (40 bytes).
+    /// `btree_info_t` sits at the end of a `BTNODE_ROOT` node (40 bytes):
+    /// `btree_info_fixed_t` (`0x00` flags, `0x04` node_size, `0x08` key_size, `0x0C` val_size),
+    /// followed by `0x10` longest_key, `0x14` longest_val, `0x18` key_count, `0x20` node_count.
     pub const BTREE_INFO_SIZE: usize = 40;
-    pub const BTREE_INFO_FIXED_KEY_SIZE: usize = 0x04;
-    pub const BTREE_INFO_FIXED_VAL_SIZE: usize = 0x08;
+    pub const BTREE_INFO_FIXED_KEY_SIZE: usize = 0x08;
+    pub const BTREE_INFO_FIXED_VAL_SIZE: usize = 0x0C;
     pub const BTREE_INFO_KEY_COUNT: usize = 0x18;
     pub const BTREE_INFO_NODE_COUNT: usize = 0x20;
 

@@ -188,11 +188,11 @@ impl VolumeSuperblock {
         }
         let fs_flags = le64(block, L::APSB_FS_FLAGS)?;
         let crypto_cpflags = le32(block, L::APSB_META_CRYPTO_CPFLAGS).unwrap_or(0);
-        // Per Apple File System Reference: an unencrypted volume sets APFS_FS_UNENCRYPTED (0x1)
-        // and clears APFS_FS_ONEKEY / keybag / crypto state flags.
-        let encrypted = (fs_flags & L::APFS_FS_UNENCRYPTED) == 0
-            || (fs_flags & L::APFS_FS_ONEKEY) != 0
-            || (fs_flags & L::APFS_FS_SPACES_KEYBAG) != 0;
+        // Per Apple File System Reference: `APFS_FS_UNENCRYPTED` (0x1) explicitly marks an
+        // unencrypted volume. Real macOS `newfs_apfs` / `hdiutil -fs APFS` routinely sets
+        // `APFS_FS_UNENCRYPTED | APFS_FS_ONEKEY` (0x9) on unencrypted desktop volumes, so
+        // `APFS_FS_ONEKEY` alone must not override `APFS_FS_UNENCRYPTED`.
+        let encrypted = (fs_flags & L::APFS_FS_UNENCRYPTED) == 0;
         let name_raw = block.get(L::APSB_VOLNAME..L::APSB_VOLNAME + L::APSB_VOLNAME_LEN)?;
         let end = name_raw
             .iter()

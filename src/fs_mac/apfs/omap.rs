@@ -101,7 +101,13 @@ pub(crate) fn parse_node(
             let ko = usize::from(le16(toc_bytes, t).ok_or_else(|| invalid("short kvoff k"))?);
             let vo = usize::from(le16(toc_bytes, t + 2).ok_or_else(|| invalid("short kvoff v"))?);
             let kl = fixed_key_size;
-            let vl = if is_leaf { fixed_val_size } else { 8 };
+            let vl = if is_leaf {
+                fixed_val_size
+            } else if flags & L::BTNODE_HASHED != 0 {
+                40
+            } else {
+                8
+            };
             (ko, kl, vo, vl)
         } else {
             let ko = usize::from(le16(toc_bytes, t).ok_or_else(|| invalid("short kvloc k off"))?);
