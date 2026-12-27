@@ -392,3 +392,20 @@ NTFS 볼륨은 Ext·FAT/exFAT·HFS+/APFS 옆의 `src/fs_ntfs`가 읽으며 같�
 
 - **`necrofs image create --source <S> [--partition N | --offset B [--length B]] --out <IMG> [--map <MAP>] [--resume] [--json]`.** 전체 디스크(`scope: "whole_disk"`), 단일 파티션(`scope: "partition"`), 또는 컨테이너 이미지를 읽기 전용으로 raw `.img`로 복사한다. 불량 섹터 재시도·0 채움·병합 `bad_ranges`, 원자적 체크포인트/이어받기, 스트리밍 SHA-256, 부가 메타데이터(`<OUT>.json`)를 기록하며 원본과 같은 저장소 출력은 거부한다(`UNSAFE_OUTPUT`, 종료 20).
 - **`necrofs image write --source <IMG_OR_CONTAINER> --target <DEST> [--target-scope whole_disk|partition] [--allow-scope-mismatch] [--dry-run] [--allow-write] [--i-understand-this-erases] [--no-verify] [--json]`.** raw 또는 컨테이너 이미지를 마운트되지 않고 시스템 디스크·원본과 겹치지 않는 대상에 기록한다. 범위 불일치(`SCOPE_MISMATCH`)와 크기 초과는 종료 20으로 거부한다. 기본은 `--dry-run`이며 실제 기록은 `--allow-write`와 `--i-understand-this-erases` 둘 다 필수다. `--agent`에서는 무조건 거부(`HUMAN_REQUIRED`, 종료 22)한다. 기본으로 완료 뒤 다시 읽어 SHA-256을 검증한다(`--no-verify`로 생략).
+
+### 6.18 살아 있는 파일·삭제 파일 통합 목록과 지정 파일 빠른 스캔(`--only`)
+
+- **통합 수명 주기 모델(Ext2/3/4, FAT12/16/32·exFAT, HFS+/HFSX, APFS, NTFS 5계열 공통).**
+  - `Event.kind`는 `"LIVE"`, `"DELETED"`, `"PREV_VERSION"` 세 값으로 통일한다.
+  - 살아 있는 파일은 `engine: "live"`(`Engine::Live`), `free_block_ratio: 0.0`, `deleted_at: null`, `deleted_seq: null`, `name_status: "verified"`, `size_known: true`, `size_exact: true`를 사용한다. 정상 파일은 `status: "LIVE"`(`files/` 아래, `ok: true`), 손상된 살아 있는 파일은 `kind: "LIVE"`, `engine: "live"`를 유지한 채 `status: "PARTIAL"`(`files_partial/` 아래)로 내보낸다.
+  - `LIVE` 파일이 소유한 할당 블록·클러스터는 재사용·손상이 아닌 정상 데이터로 읽는다.
+  - 카탈로그 스키마는 버전 `16`이며 `kind TEXT` 열과 `PRIMARY KEY(kind, ino, generation)`(일반 SQLite `rowid` 테이블, `WITHOUT ROWID` 미사용)을 쓴다.
+  - 필터는 `kind:live`, `kind:deleted`, `kind:prev`(별칭 `state:live`, `state:deleted`, `state:prev`), `engine:live`, `status:LIVE`를 지원한다.
+  - CLI 텍스트 출력은 생존·삭제 개수를 나누어 보여 주고 각 행에 `[LIVE]`/`[DELETED]`/`[PREV_VERSION]` 표지를 붙이며, JSON 출력은 `live_files`, `deleted_files`, `previous_versions`, `candidates`와 행별 `kind`, `status`, `engine`을 포함한다.
+  - TUI 파일 패널 제목은 `"Files:"` / `"파일:"`이며, `State` / `상태` 6칸(`ok`/`verif`/`part`/`unver`/`zeros`, `정상`/`검증됨`/`일부`/`미검증`/`0채움`) 앞에 `Kind` / `구분` 4칸(`LIVE`/`DEL`/`PREV`, `생존`/`삭제`/`이전`)을 두고, 넓은 화면 시각 열은 `LIVE`에 `mtime`, `DEL`/`PREV`에 `deleted_at`을 표시한다. 하단 줄·상태바·`F5` 창·`F4` 필터(`Kind`/`구분`, `ok`/`정상`)·`F6` 타임라인(`LIVE` 제외)에도 일관되게 반영한다.
+- **지정 파일 빠른 스캔·직접 추출(`--only <경로_또는_패턴>`).**
+  - `scan`, `filter`, `dump`, `plan`에서 `--only`를 여러 번 줄 수 있으며, TUI `F2`에 `"Find specific file (fast)"` / `"지정 파일 빠르게 찾기"` 항목을 둔다.
+  - 정확한 경로(`/a/b.txt`, `a/b.txt`), 파일 이름(`b.txt`), glob 패턴(`*.docx`, `**/secret.*`)을 공용 `glob_match`와 Unicode NFC 정규화로 일치시켜 macOS NFD와 완성형 NFC 한글 이름을 모두 찾는다.
+  - `--only`를 주면 `--catalog` 없이 메모리에서 바로 실행하며, `--full --only` 조합은 거부한다.
+  - 전체 디스크 SHA-256(`source_hash`), `orphan_map`, `free_block_sweep`을 건너뛰고 일치하는 파일만 읽고 해시한다.
+  - `scan_kind: "targeted"`, `only: [...]`, `not_examined: [...]`, `source_sha256: null`을 보고하고, 일치 결과가 없으면 이름 없는 카빙 데이터는 `--full`이 필요하다고 알리는 `TARGETED_NO_MATCH` 경고를 낸다.

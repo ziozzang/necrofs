@@ -12,6 +12,7 @@ mod image;
 // The command-line entry for every operating system. It keeps its first name because
 // several branches of work touch it at once.
 mod linux_app;
+mod match_path;
 mod progress;
 mod recover;
 mod safety;

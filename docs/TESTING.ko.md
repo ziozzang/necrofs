@@ -226,3 +226,11 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
 - `cargo test --locked --test imaging`: `necrofs image create`(`whole_disk`, `partition`, 컨테이너 해제, 이어받기, 동일 저장소 종료 20 거부)와 `necrofs image write`(기본 dry-run, 확인 플래그 누락 종료 22 거부, `--agent` 무조건 `HUMAN_REQUIRED` 종료 22 거부, `SCOPE_MISMATCH` 종료 20 거부, 크기 초과 종료 20 거부, 컨테이너→raw 기록 및 재읽기 SHA-256 검증)를 확인한다.
 
 하지 않은 것: QEMU·Hyper-V·VMware·VirtualBox·`hdiutil`이 직접 만든 실제 컨테이너 파일 시험.
+
+## 살아 있는 파일·삭제 파일 통합 스캔과 지정 파일 빠른 스캔(`--only`)
+
+- `cargo test --locked --test live_and_targeted`는 합성 Ext4, FAT32/exFAT, HFS+, APFS(`decmpfs` 포함), NTFS(LZNT1·ADS 포함) 이미지에서 다음을 검증한다.
+  - `scan`이 `LIVE`와 `DELETED` 파일을 함께 반환하고 JSON의 `live_files`/`deleted_files`/`previous_versions` 집계와 CLI 텍스트의 `[LIVE]`/`[DELETED]` 표지를 정확히 낸다.
+  - `filter`가 `kind:live`, `kind:deleted`, `state:live`, `engine:live`, `status:LIVE` 조건을 올바르게 거른다.
+  - `dump`가 원본을 건드리지 않고 정상 `LIVE` 파일(`files/`, `ok: true`, `status: "LIVE"`)과 `DELETED` 파일을 모두 바이트 단위로 동일하게 추출한다.
+  - `scan --only`, `dump --only`, `plan --only`가 `--catalog` 없이 동작하며 `scan_kind: "targeted"`, `source_sha256: null`, `source_hash`·`free_block_sweep`을 담은 `not_examined`를 보고하고, HFS+/APFS 한글 NFC/NFD 이름을 일치시키며, 일치 항목이 없으면 `TARGETED_NO_MATCH` 경고를 낸다.

@@ -94,3 +94,4 @@ SSD_WEAR_LEVELING_CAVEAT	Zero-filling logical blocks on SSD, NVMe, or USB flash 
 APFS_COW_UNSUPPORTED	APFS uses copy-on-write snapshots and chained Fletcher-64 checksums across container objects; partial zero-filling is honestly refused to avoid breaking container integrity.
 CONTAINER_DIRTY	The QCOW2 v3 container image has its dirty flag set; refcounts may be stale, so data is read as stored.
 SCOPE_METADATA_DIFFERS	The image sidecar metadata scope disagrees with the partition table or filesystem signature in the image bytes.
+TARGETED_NO_MATCH	No live or deleted file matched --only. Unnamed carved data in free space is not searched by --only; run a full scan with --full to search free space.

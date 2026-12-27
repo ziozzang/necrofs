@@ -315,20 +315,24 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
             options,
             quick: true,
             ..
-        } => recover::quick_scan(options, output),
-        // --full names the default and is rejected together with --quick by the parser.
+        } if !options.is_targeted() => recover::quick_scan(options, output),
         Cmd::Scan {
             options,
-            quick: false,
+            full: true,
             ..
-        } => recover::scan(options, output, false),
+        } if options.is_targeted() => Err(Error::Usage(
+            "--only cannot be combined with --full; omit --full for targeted scan".into(),
+        )),
+        // --full names the default and is rejected together with --quick by the parser.
+        Cmd::Scan { options, .. } => recover::scan(options, output, false),
         Cmd::Filter(o) => recover::scan(o, output, true),
         Cmd::Dump(o) => recover::dump(o, output),
         Cmd::Plan {
             source,
             region,
             target,
-        } => output.report(&agent::plan(&source, &region, target.as_deref())?),
+            only,
+        } => output.report(&agent::plan(&source, &region, target.as_deref(), &only)?),
         Cmd::Doctor {
             source,
             region,

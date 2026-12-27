@@ -212,7 +212,9 @@ fn ntfs_mbr_disk_is_listed_inspected_scanned_timelined_filtered_and_dumped() {
         "--json",
     ]);
     assert_eq!(quick["filesystem"], "ntfs");
-    assert_eq!(quick["candidates"], 4, "{quick}");
+    assert_eq!(quick["candidates"], 10, "{quick}");
+    assert_eq!(quick["live_files"]["count"], 6, "{quick}");
+    assert_eq!(quick["deleted_files"]["count"], 4, "{quick}");
     assert!(!catalog.exists());
 
     let full = run_json(&[
@@ -228,7 +230,8 @@ fn ntfs_mbr_disk_is_listed_inspected_scanned_timelined_filtered_and_dumped() {
     ]);
     assert_eq!(full["filesystem"], "ntfs");
     assert_eq!(full["verified"], 0);
-    assert_eq!(full["partial"], 1);
+    // 1 damaged deleted file (/Lab/damaged.bin) + 1 EFS-encrypted live file (/Lab/locked.efs).
+    assert_eq!(full["partial"], 2);
     assert!(catalog.exists());
 
     // 7. filter engine:mft lists all 4 deleted streams.
@@ -260,7 +263,11 @@ fn ntfs_mbr_disk_is_listed_inspected_scanned_timelined_filtered_and_dumped() {
         "--json",
     ]);
     let files = manifest["files"].as_array().unwrap();
-    assert_eq!(files.len(), 4, "{manifest}");
+    let deleted: Vec<_> = files.iter().filter(|f| f["kind"] == "DELETED").collect();
+    let live: Vec<_> = files.iter().filter(|f| f["kind"] == "LIVE").collect();
+    assert_eq!(deleted.len(), 4, "{manifest}");
+    assert_eq!(live.len(), 6, "{manifest}");
+    assert_eq!(files.len(), 10, "{manifest}");
     let find_out = |p: &str| {
         files
             .iter()

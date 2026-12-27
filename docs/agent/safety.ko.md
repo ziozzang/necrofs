@@ -11,3 +11,5 @@ Linux, macOS, Windows 모두 같은 규칙으로 판단한다. 각 운영체제�
 선택 소거(`necrofs wipe --source copy.img --match secret.txt --dry-run`)의 기본 실행은 읽기 전용 `--dry-run`이다. 원본에 직접 0을 쓰려면 `--allow-write`와 `--i-understand-this-erases`를 둘 다 주어야 하며, 마운트된 원본(읽기 전용 포함)과 `--agent` 모드는 무조건 거부한다(종료 22, `HUMAN_REQUIRED`). `--out-image NEW_FILE`을 주면 원본을 `O_RDONLY`로만 읽고 정제된 사본 이미지를 만든다. SSD·NVMe·USB 플래시는 FTL 웨어 레벨링 때문에 물리 셀 소거를 보장할 수 없다(`SSD_WEAR_LEVELING_CAVEAT`). APFS는 연쇄 체크섬과 스냅샷 때문에 부분 제로필을 정직하게 거부한다(`APFS_COW_UNSUPPORTED`).
 
 `image create`는 원본과 같은 저장소의 출력 이미지, 부가 메타데이터(`<OUT>.json`), 체크포인트 지도(`--map`)를 종료 20으로 거부한다. `image write`는 `whole_disk`와 `partition` 불일치를 `--allow-scope-mismatch` 없이는 `SCOPE_MISMATCH`(종료 20)로 거부하고, 크기 초과·마운트된 대상·시스템 디스크·원본과 겹치는 대상을 거부하며, 실제 기록에 `--allow-write`와 `--i-understand-this-erases` 둘 다 요구한다. `--agent` 모드에서는 `image write`를 무조건 거부한다(`HUMAN_REQUIRED`, 종료 22).
+
+통합 검사는 같은 읽기 전용(`O_RDONLY`) 규칙 아래 현재 살아 있는 파일(`LIVE`, 삭제 안 됨)과 삭제된 파일(`DELETED`·`PREV_VERSION`)을 함께 다룬다. 지정 파일 빠른 검사(`--only 경로·무늬`)는 전체 원본 SHA-256 해시와 빈 공간 탐색을 생략하므로 보고서·`manifest.json`의 `source_sha256`은 `null`이며, 추출 파일별 읽기 검증 해시를 직접 확인한다.

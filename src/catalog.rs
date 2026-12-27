@@ -8,8 +8,8 @@ use crate::{
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::Path;
 
-/// Catalog format. 15 records the selected byte range and the scan coverage.
-const VERSION: u32 = 15;
+/// Catalog format. 16 separates live, deleted and previous versions by `kind`.
+const VERSION: u32 = 16;
 
 /// The bytes of the disk or image that a catalog describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ CREATE TABLE journal_tx(seq INTEGER, first_jblk INTEGER, commit_time INTEGER, n_
 CREATE TABLE journal_inode_versions(ino INTEGER, seq INTEGER, jblk INTEGER, generation INTEGER, mode INTEGER, uid INTEGER, size INTEGER, mtime INTEGER, ctime INTEGER, dtime INTEGER, links INTEGER, flags INTEGER, extents_json TEXT, csum_ok INTEGER);
 CREATE TABLE journal_dirents(dir_fs_block INTEGER, dir_ino INTEGER, seq INTEGER, ino INTEGER, name TEXT, file_type INTEGER, csum_ok INTEGER);
 CREATE TABLE io_edges(source TEXT,operation TEXT,target_name TEXT,PRIMARY KEY(source,operation,target_name));
-CREATE TABLE candidates(ino INTEGER,generation INTEGER,path TEXT,engine TEXT,status TEXT,uid INTEGER,mtime INTEGER,deleted_at INTEGER,deleted_seq INTEGER,size_exact INTEGER,free_block_ratio REAL,damaged_ranges_json TEXT,content_sha256 TEXT,record_json TEXT,PRIMARY KEY(ino,generation));
+CREATE TABLE candidates(kind TEXT,ino INTEGER,generation INTEGER,path TEXT,engine TEXT,status TEXT,uid INTEGER,mtime INTEGER,deleted_at INTEGER,deleted_seq INTEGER,size_exact INTEGER,free_block_ratio REAL,damaged_ranges_json TEXT,content_sha256 TEXT,record_json TEXT,PRIMARY KEY(kind,ino,generation));
 "#;
 
 fn parent(p: &Path) -> &Path {
@@ -180,10 +180,11 @@ pub(crate) fn save(
         for (source, operation, target) in &h.clues.edges {
             edge.execute(params![source, operation, target])?;
         }
-        let mut q = tx.prepare("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+        let mut q = tx.prepare("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
         for r in rows {
             let e = &r.event;
             q.execute(params![
+                e.kind,
                 e.ino,
                 e.generation,
                 e.path,
@@ -196,6 +197,7 @@ pub(crate) fn save(
                     crate::fs_ext::history::Engine::Snapshot => "snapshot",
                     crate::fs_ext::history::Engine::Checkpoint => "checkpoint",
                     crate::fs_ext::history::Engine::Mft => "mft",
+                    crate::fs_ext::history::Engine::Live => "live",
                 },
                 e.status,
                 e.uid,
@@ -263,7 +265,7 @@ pub(crate) fn load(opts: &Scan, digest: &str, region: Region) -> Result<Option<S
         ));
     }
     match version {
-        1..=14 => return Ok(None), // Recompute confidence from the digest-matched source.
+        1..=15 => return Ok(None), // Recompute with live files and v16 primary key.
         VERSION => (),
         _ => return Err(Error::Invalid("unsupported catalog version".into())),
     }
@@ -312,7 +314,8 @@ pub(crate) fn load(opts: &Scan, digest: &str, region: Region) -> Result<Option<S
             )));
         }
     }
-    let mut q = db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation,path")?;
+    let mut q =
+        db.prepare("SELECT record_json FROM candidates ORDER BY ino,generation,kind,path")?;
     let mut rows = Vec::new();
     for item in q.query_map([], |r| r.get::<_, String>(0))? {
         let c: Candidate = serde_json::from_str(&item?)?;
@@ -390,7 +393,17 @@ pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {
         Predicate::Prefix(prefix) => e.path.starts_with(prefix),
         Predicate::Status(status) => &e.status == status,
         Predicate::Engine(engine) => &e.evidence.engine == engine,
-    }) && opts.uid.is_none_or(|uid| Some(uid) == e.uid)
+        Predicate::Kind(kind) => &e.kind == kind,
+    }) && (opts.only.is_empty()
+        || crate::match_path::only_matches(
+            &opts.only,
+            &e.path,
+            matches!(
+                e.evidence.engine,
+                crate::fs_ext::history::Engine::Directory | crate::fs_ext::history::Engine::Mft
+            ),
+        ))
+        && opts.uid.is_none_or(|uid| Some(uid) == e.uid)
         && opts
             .path_prefix
             .as_ref()

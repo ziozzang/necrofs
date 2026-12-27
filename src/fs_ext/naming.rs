@@ -579,6 +579,9 @@ impl Recovery<'_> {
         let mut extensions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut counts = BTreeMap::new();
         for c in rows.iter_mut() {
+            if c.event.is_live() {
+                continue;
+            }
             *counts.entry(c.content_sha256.clone()).or_insert(0usize) += 1;
             let e = &mut c.event;
             let suffix = ext(&e.name);
@@ -636,6 +639,9 @@ impl Recovery<'_> {
             rank(copies);
         }
         for c in rows {
+            if c.event.is_live() {
+                continue;
+            }
             let e = &mut c.event;
             let suffix = ext(&e.name);
             let h = &mut e.evidence.name_hypotheses;

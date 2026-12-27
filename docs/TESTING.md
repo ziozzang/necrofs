@@ -194,3 +194,11 @@ Every container image and imaging test runs solely on synthetic bytes built in R
 - `cargo test --locked --test imaging` verifies `necrofs image create` (`whole_disk`, `partition`, container unpack, resume, exit 20 same-storage refusal) and `necrofs image write` (default dry-run, missing flag refusal exit 22, unconditional `--agent` refusal `HUMAN_REQUIRED` exit 22, `SCOPE_MISMATCH` exit 20, oversized refusal exit 20, and container-to-raw write with read-back SHA-256 verification).
 
 Not done: containers written by QEMU, Hyper-V, VMware, VirtualBox, or macOS `hdiutil`.
+
+## Unified live + deleted scan and targeted fast scan (`--only`)
+
+- `cargo test --locked --test live_and_targeted` verifies across synthetic Ext4, FAT32/exFAT, HFS+, APFS (including `decmpfs`), and NTFS (including LZNT1 and ADS) images that:
+  - `scan` returns `LIVE` and `DELETED` files together with explicit `live_files`/`deleted_files`/`previous_versions` JSON counts and `[LIVE]`/`[DELETED]` CLI labels.
+  - `filter` handles `kind:live`, `kind:deleted`, `state:live`, `engine:live`, and `status:LIVE`.
+  - `dump` extracts both intact `LIVE` files (`files/`, `ok: true`, `status: "LIVE"`) and `DELETED` files byte-for-byte while leaving the source image untouched.
+  - `scan --only`, `dump --only`, and `plan --only` run without `--catalog`, report `scan_kind: "targeted"`, `source_sha256: null`, and `not_examined` containing `source_hash` and `free_block_sweep`, match Hangul NFC/NFD names on HFS+/APFS, and emit `TARGETED_NO_MATCH` when no file matches.

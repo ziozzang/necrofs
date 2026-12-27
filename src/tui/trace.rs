@@ -81,7 +81,7 @@ pub(super) fn describe(
     };
     r.heading(l.t("■ File"));
     r.add(Tone::Plain, &found.path(row));
-    let tone = if e.status == "VERIFIED" {
+    let tone = if matches!(e.status.as_str(), "VERIFIED" | "LIVE") {
         Tone::Good
     } else {
         Tone::Bad
@@ -121,20 +121,27 @@ pub(super) fn describe(
             e.mtime.map_or_else(unknown, text::when)
         ),
     );
-    if e.kind == "PREV_VERSION" {
+    if e.is_live() {
+        r.add(
+            Tone::Good,
+            l.t("This file currently exists on the filesystem (not deleted)."),
+        );
+    } else if e.kind == "PREV_VERSION" {
         r.add(
             Tone::Plain,
             l.t("This file still exists. The entry is its content before it was overwritten."),
         );
     }
 
-    r.heading(l.t("■ Deletion"));
-    match deleted(c) {
-        Some(t) => r.add(
-            Tone::Plain,
-            &format!("{} ({})", text::when(t), text::zone(t)),
-        ),
-        None => r.add(Tone::Bad, l.t("No record of when it was deleted.")),
+    if !e.is_live() {
+        r.heading(l.t("■ Deletion"));
+        match deleted(c) {
+            Some(t) => r.add(
+                Tone::Plain,
+                &format!("{} ({})", text::when(t), text::zone(t)),
+            ),
+            None => r.add(Tone::Bad, l.t("No record of when it was deleted.")),
+        }
     }
     if let Some(seq) = e.deleted_seq {
         match found.trace.transaction(seq) {
@@ -184,31 +191,33 @@ pub(super) fn describe(
             .versions
             .get(&ino)
             .map_or(&[][..], Vec::as_slice);
-        r.heading(&format!(
-            "{} inode {ino} ({})",
-            l.t("■ Older copies of"),
-            versions.len()
-        ));
-        for v in versions {
-            let time = found
-                .trace
-                .transaction(v.seq)
-                .and_then(|t| i64::try_from(t.time?).ok())
-                .map_or_else(unknown, text::when);
-            let tone = if v.trusted { Tone::Plain } else { Tone::Bad };
-            let what = if Some(v.generation) != e.generation {
-                l.t("another file with this number").to_owned()
-            } else if v.links == 0 && v.dtime != 0 {
-                l.t("deleted").to_owned()
-            } else {
-                format!("{} B", grouped(v.size))
-            };
-            r.add(tone, &format!("{} {} · {time} · {what}", l.t("tx"), v.seq));
-            let mut detail = checksum(l, v.checksum).to_owned();
-            if v.links != 0 {
-                detail = format!("{} {} · {detail}", l.t("modified"), text::when(v.mtime));
+        if !e.is_live() || !versions.is_empty() {
+            r.heading(&format!(
+                "{} inode {ino} ({})",
+                l.t("■ Older copies of"),
+                versions.len()
+            ));
+            for v in versions {
+                let time = found
+                    .trace
+                    .transaction(v.seq)
+                    .and_then(|t| i64::try_from(t.time?).ok())
+                    .map_or_else(unknown, text::when);
+                let tone = if v.trusted { Tone::Plain } else { Tone::Bad };
+                let what = if Some(v.generation) != e.generation {
+                    l.t("another file with this number").to_owned()
+                } else if v.links == 0 && v.dtime != 0 {
+                    l.t("deleted").to_owned()
+                } else {
+                    format!("{} B", grouped(v.size))
+                };
+                r.add(tone, &format!("{} {} · {time} · {what}", l.t("tx"), v.seq));
+                let mut detail = checksum(l, v.checksum).to_owned();
+                if v.links != 0 {
+                    detail = format!("{} {} · {detail}", l.t("modified"), text::when(v.mtime));
+                }
+                r.add(tone, &format!("  {detail}"));
             }
-            r.add(tone, &format!("  {detail}"));
         }
     }
 

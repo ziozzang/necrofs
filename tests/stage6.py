@@ -27,7 +27,8 @@ def main(binary):
                 "files"
             ]
             assert sha(image) == before
-            by_hash = {sha(out / r["output"]): r for r in rows}
+            non_live = [r for r in rows if r["kind"] != "LIVE"]
+            by_hash = {sha(out / r["output"]): r for r in non_live}
             if scenario == "S5":
                 f = next(f for f in originals if f["path"] == "/study/analyze.py")
                 assert (
@@ -59,7 +60,7 @@ def main(binary):
                     f"S3 code basenames {correct_code}/{len(code)}, {len(guesses)} non-fallback proposals across recovered content",
                     flush=True,
                 )
-                assert all(not r["ok"] and r["name_hypotheses"] for r in rows)
+                assert all(not r["ok"] and r["name_hypotheses"] for r in non_live)
 
 
 if __name__ == "__main__":

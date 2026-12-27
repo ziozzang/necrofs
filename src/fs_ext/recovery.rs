@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Candidate {
     #[serde(flatten)]
     pub event: Event,
@@ -113,8 +113,10 @@ impl<'a> Recovery<'a> {
                 content_sha256: format!("{:x}", Sha256::digest(&blob.payload)),
             });
         }
+        let is_live = event.is_live();
         let mut hash = Sha256::new();
-        let mut content = (event.evidence.engine == Engine::Journal
+        let mut content = (!is_live
+            && event.evidence.engine == Engine::Journal
             && !event.name_evidence.is_empty())
         .then(|| super::content::ContentCheck::new(&event.name));
         let mut initialized = 0u64;
@@ -134,27 +136,47 @@ impl<'a> Recovery<'a> {
             if let Some(r) = runs.peek().filter(|r| r.logical <= logical) {
                 let block = r.physical + (logical - r.logical);
                 mapped += 1;
-                let allocated = match vol.block_allocated(block) {
-                    Ok(value) => value,
-                    // An unreadable allocation map cannot confirm historical bytes.
-                    Err(crate::error::Error::Invalid(_))
-                        if event.evidence.engine == Engine::Journal =>
-                    {
-                        true
+                if is_live {
+                    if !r.unwritten {
+                        let allocated = vol.block_allocated(block);
+                        match allocated {
+                            Ok(true) => {
+                                data = Some(vol.block(block)?);
+                                initialized += 1;
+                            }
+                            Ok(false) => {
+                                free += 1;
+                                mark_damage(&mut damage, offset, count);
+                            }
+                            Err(crate::error::Error::Invalid(_)) => {
+                                mark_damage(&mut damage, offset, count);
+                            }
+                            Err(e) => return Err(e),
+                        }
                     }
-                    Err(e) => return Err(e),
-                };
-                if !allocated {
-                    free += 1;
+                } else {
+                    let allocated = match vol.block_allocated(block) {
+                        Ok(value) => value,
+                        // An unreadable allocation map cannot confirm historical bytes.
+                        Err(crate::error::Error::Invalid(_))
+                            if event.evidence.engine == Engine::Journal =>
+                        {
+                            true
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if !allocated {
+                        free += 1;
+                    }
+                    if !r.unwritten && (!allocated || event.evidence.engine == Engine::Journal) {
+                        data = Some(vol.block(block)?);
+                        initialized += 1;
+                    }
+                    if allocated {
+                        mark_damage(&mut damage, offset, count);
+                    }
                 }
-                if !r.unwritten && (!allocated || event.evidence.engine == Engine::Journal) {
-                    data = Some(vol.block(block)?);
-                    initialized += 1;
-                }
-                if allocated {
-                    mark_damage(&mut damage, offset, count);
-                }
-            } else if event.evidence.engine != Engine::Journal {
+            } else if !is_live && event.evidence.engine != Engine::Journal {
                 mapped += 1;
                 mark_damage(&mut damage, offset, count);
             }
@@ -166,7 +188,13 @@ impl<'a> Recovery<'a> {
             hash.update(chunk);
             out.write_all(chunk)?;
         }
-        event.status = if !damage.is_empty() {
+        event.status = if is_live {
+            if !damage.is_empty() || vol.has_read_errors() || vol.doubted() {
+                "PARTIAL"
+            } else {
+                "LIVE"
+            }
+        } else if !damage.is_empty() {
             "PARTIAL"
         } else if vol.has_read_errors() || vol.doubted() {
             // Unreadable sectors, or allocation state taken from a damaged group descriptor.

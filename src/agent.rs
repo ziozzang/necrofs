@@ -228,7 +228,12 @@ fn path_text(p: &Path) -> Result<&str> {
         .ok_or_else(|| Error::Invalid("this JSON report requires UTF-8 path arguments".into()))
 }
 
-pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> Result<Value> {
+pub(crate) fn plan(
+    source: &Path,
+    region: &Selection,
+    target: Option<&Path>,
+    only: &[String],
+) -> Result<Value> {
     let (src, mut reader) = region.open(source)?;
     src.access()?;
     // FAT/exFAT, macOS (HFS+/APFS), and NTFS volumes have no Ext superblock.
@@ -253,7 +258,9 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
     let mut db = target.as_os_str().to_owned();
     db.push(".sqlite");
     let db = PathBuf::from(db);
-    src.guard_catalog(&db)?;
+    if only.is_empty() {
+        src.guard_catalog(&db)?;
+    }
     let s = path_text(&src.path)?;
     let t = path_text(&target)?;
     let c = path_text(&db)?;
@@ -304,45 +311,71 @@ pub(crate) fn plan(source: &Path, region: &Selection, target: Option<&Path>) -> 
             &[],
         ));
     }
-    let catalog_exists = db.try_exists()?;
-    let scan_reads = if catalog_exists { vec![s, c] } else { vec![s] };
-    let scan_writes = if catalog_exists { vec![] } else { vec![c] };
-    steps.extend([
-        step(
-            "scan",
-            from(&["--catalog", c]),
-            "Index candidates and journal evidence.",
-            &scan_reads,
-            &scan_writes,
-        ),
-        step(
-            "timeline",
-            from(&[]),
-            "Inspect deletion times and paths.",
-            &[s],
-            &[],
-        ),
-    ]);
-    // FAT and exFAT record no deletion times, so their plan has no timeline step.
-    if fat.is_some() {
-        steps.pop();
+    if !only.is_empty() {
+        let mut only_args: Vec<&str> = Vec::with_capacity(only.len() * 2);
+        for pat in only {
+            only_args.push("--only");
+            only_args.push(pat);
+        }
+        let mut dump_args = only_args.clone();
+        dump_args.extend(["--target", t]);
+        steps.extend([
+            step(
+                "scan",
+                from(&only_args),
+                "Targeted fast scan for matching live and deleted files (skips source hash and free-space sweep).",
+                &[s],
+                &[],
+            ),
+            step(
+                "dump",
+                from(&dump_args),
+                "Extract matching live and deleted files directly with manifest and read-back verification.",
+                &[s],
+                &[t],
+            ),
+        ]);
+    } else {
+        let catalog_exists = db.try_exists()?;
+        let scan_reads = if catalog_exists { vec![s, c] } else { vec![s] };
+        let scan_writes = if catalog_exists { vec![] } else { vec![c] };
+        steps.extend([
+            step(
+                "scan",
+                from(&["--catalog", c]),
+                "Index candidates and journal evidence.",
+                &scan_reads,
+                &scan_writes,
+            ),
+            step(
+                "timeline",
+                from(&[]),
+                "Inspect deletion times and paths.",
+                &[s],
+                &[],
+            ),
+        ]);
+        // FAT and exFAT record no deletion times, so their plan has no timeline step.
+        if fat.is_some() {
+            steps.pop();
+        }
+        steps.extend([
+            step(
+                "filter",
+                from(&["--catalog", c]),
+                "Review candidates before export.",
+                &[s, c],
+                &[],
+            ),
+            step(
+                "dump",
+                from(&["--catalog", c, "--target", t]),
+                "Recover files and check output hashes.",
+                &[s, c],
+                &[t],
+            ),
+        ]);
     }
-    steps.extend([
-        step(
-            "filter",
-            from(&["--catalog", c]),
-            "Review candidates before export.",
-            &[s, c],
-            &[],
-        ),
-        step(
-            "dump",
-            from(&["--catalog", c, "--target", t]),
-            "Recover files and check output hashes.",
-            &[s, c],
-            &[t],
-        ),
-    ]);
     let fs_label = if let Some(k) = fat {
         k.name()
     } else if let Some(k) = mac {
@@ -650,6 +683,7 @@ mod tests {
             "container",
             "CONTAINER_DIRTY",
             "SCOPE_METADATA_DIFFERS",
+            "TARGETED_NO_MATCH",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

@@ -65,3 +65,17 @@ necrofs image write --source backup.img --target dest.img --dry-run
 ```
 
 `image write` requires BOTH `--allow-write` and `--i-understand-this-erases` for actual writes, checks `whole_disk` vs `partition` scope (`SCOPE_MISMATCH`), verifies written bytes by reading back SHA-256 by default, and is unconditionally refused with `--agent`.
+
+### Unified live + deleted files and targeted fast scan (`--only`)
+
+`scan`, `filter`, `dump`, and the two-panel screen list currently existing (`LIVE`) files alongside deleted (`DELETED`) and earlier-version (`PREV_VERSION`) files across Ext2/3/4, FAT12/16/32, exFAT, HFS+/HFSX, APFS, and NTFS. Use `--filter kind:live`, `--filter kind:deleted`, or `--filter kind:prev` to select one lifecycle class.
+
+When you already know a filename, path, or glob, use `--only` to skip whole-disk SHA-256 hashing and free-space/orphan sweeps (`--catalog` is optional):
+
+```sh
+necrofs scan --source copy.img --only /work/report.pdf --json
+necrofs dump --source copy.img --only '*.docx' --target /recovery/selected
+necrofs plan --source copy.img --only report.pdf --target /recovery/selected
+```
+
+If nothing matches, `necrofs` emits `TARGETED_NO_MATCH`: unnamed carved data requires a full scan (`--full`).

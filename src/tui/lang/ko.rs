@@ -103,11 +103,51 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Confirm target and scan", "대상 확인과 검사"),
     ("Connected disks", "연결된 디스크"),
     ("Continue", "계속"),
-    ("Deleted", "지워진 때"),
+    ("Files:", "파일:"),
+    ("LIVE", "생존"),
+    ("DEL", "삭제"),
+    ("PREV", "이전"),
+    ("live", "생존"),
+    ("del", "삭제"),
+    ("prev", "이전"),
+    ("ok", "정상"),
+    ("live filesystem", "현재 파일시스템"),
+    (
+        "live: intact file currently present on the disk",
+        "정상: 디스크에 현재 온전히 있는 파일 (삭제 안 됨)",
+    ),
+    ("live file (not deleted)", "살아있는 파일 (삭제 안 됨)"),
+    ("deleted file (recovery)", "삭제된 파일 (복구 대상)"),
+    (
+        "earlier version of existing file",
+        "살아있는 파일의 이전 판",
+    ),
+    (
+        "This file currently exists on the filesystem (not deleted).",
+        "현재 파일시스템에 살아있는 파일입니다 (삭제 안 됨).",
+    ),
+    ("Targeted scan", "지정 파일 검사"),
+    ("Targeted scan finished", "지정 파일 검사 끝"),
+    ("Find specific file (fast)", "지정 파일 빠르게 찾기"),
+    (
+        "Enter a path, filename, or glob (like *.docx). Skips full-source hashing and free-space carving.",
+        "경로·파일 이름·무늬(*.docx 등)를 입력합니다. 원본 전체 해시와 빈 공간 찾기를 건너뜁니다.",
+    ),
+    (
+        "Type a path, filename, or glob pattern (comma-separated for multiple). Example: /work/report.pdf or *.docx",
+        "경로·파일 이름·무늬를 적으세요(여럿은 쉼표로 구분). 예: /work/report.pdf 또는 *.docx",
+    ),
+    ("Pattern", "이름·무늬"),
+    (
+        "No matching live or deleted file was found. Unnamed carved data requires a full scan.",
+        "맞는 생존·삭제 파일을 찾지 못했습니다. 이름 없는 빈 공간 데이터는 전체 검사가 필요합니다.",
+    ),
+    (
+        "Intact live and verified files go under files/. Everything else goes under files_partial/.",
+        "온전한 생존 파일과 검증됨은 files/ 아래에, 나머지는 files_partial/ 아래에 따로 씁니다.",
+    ),
     ("Deleted before", "지운 때 전까지"),
-    ("Deleted files", "지워진 파일"),
     ("Deleted from", "지운 때부터"),
-    ("Deleted:", "지워진 파일:"),
     ("Deletion time", "지워진 때"),
     ("Deletion time unknown", "삭제 시각 모름"),
     ("Destination", "복구할 곳"),
@@ -590,10 +630,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("Unreadable ranges", "못 읽은 구간"),
     (
-        "Verified files go under files/. Everything else goes under files_partial/.",
-        "검증됨은 files/ 아래에, 나머지는 files_partial/ 아래에 따로 씁니다.",
-    ),
-    (
         "Verified means consistent with the disk's records. Compare with any hashes kept from before the deletion. The source was the same before and after.",
         "검증됨은 디스크의 기록과 맞는다는 뜻입니다. 삭제 전에 적어 둔 해시가 있으면 함께 대조하세요. 원본은 복구 전후에 같았습니다.",
     ),
@@ -683,7 +719,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("tx", "거래"),
     ("unknown", "모름"),
     ("unknown model", "모델 모름"),
-    ("unver", "미확인"),
+    ("unver", "미검증"),
     ("unverified", "미확인"),
     (
         "unverified: not enough evidence for the original content",
@@ -702,7 +738,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "write a date like 2026-01-31.",
         "날짜를 2026-01-31 처럼 적으세요.",
     ),
-    ("zeros", "0뿐"),
+    ("zeros", "0채움"),
     ("zeros only", "0뿐"),
     (
         "zeros: every byte reads as zero, possibly trimmed",
@@ -806,10 +842,11 @@ const HELP: &str = "\
 F키가 안 되면 Esc를 누른 뒤 숫자를 누르세요. Esc 5 = F5, Esc 0 = F10
 
 상태
+  정상    디스크에 현재 온전히 있는 파일 (삭제 안 됨)
   검증됨  삭제 기록, 디스크 블록, 파일 형식 검사를 모두 통과
   일부    다른 파일이 덮었거나 찾지 못한 구간이 있음
-  미확인  원래 내용이라고 확인할 근거가 모자람
-  0뿐     내용이 모두 0으로 읽힘. SSD가 지웠을 수 있음
+  미검증  원래 내용이라고 확인할 근거가 모자람
+  0채움   내용이 모두 0으로 읽힘. SSD가 지웠을 수 있음
 
 검증됨도 삭제 전 해시와 대조한 것은 아닙니다. 해시가 있으면 비교하세요.
 

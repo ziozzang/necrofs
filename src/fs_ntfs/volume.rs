@@ -59,9 +59,10 @@ pub(crate) struct LiveNode {
     pub sparse: bool,
 }
 
-/// Internal plan for one recoverable deleted MFT data stream (default or ADS).
+/// Internal plan for one live or recoverable deleted MFT data stream (default or ADS).
 #[derive(Clone)]
 pub(crate) struct DeletedPlan {
+    pub is_live: bool,
     pub mft_rec: u64,
     pub seq: u16,
     pub name: String,
@@ -106,8 +107,8 @@ pub(crate) struct Volume {
     owners: HashMap<u64, usize>,
     owner_paths: Vec<String>,
     pub records: BTreeMap<u64, MftRecord>,
-    /// Keyed by `(path, mft_rec, stream_name)` for reliable streaming re-reads.
-    plan_index: HashMap<(String, Option<u32>, String), usize>,
+    /// Keyed by `(is_live, path, mft_rec, stream_name)` for reliable streaming re-reads.
+    plan_index: HashMap<(bool, String, Option<u32>, String), usize>,
 }
 
 /// Open the NTFS boot sector, refusing BitLocker and falling back to the volume-tail backup.
@@ -545,7 +546,8 @@ impl Volume {
         vol.logfile = read_logfile(media, &vol.geometry, log_stream.as_ref());
         vol.warnings.extend(vol.logfile.warnings.iter().cloned());
 
-        // Plan deleted candidates from MFT records with IN_USE cleared.
+        // Plan live files/ADS and deleted candidates from MFT records.
+        vol.build_live_plans();
         vol.build_deleted_plans(progress)?;
         if vol.logfile.wrapped {
             vol.warnings.push(
@@ -884,6 +886,118 @@ impl Volume {
         (full, status, flags, details)
     }
 
+    /// Build plans for live regular files and Alternate Data Streams discovered in the tree walk.
+    fn build_live_plans(&mut self) {
+        let live_nodes = self.live.clone();
+        for node in live_nodes.into_iter().filter(|n| !n.directory) {
+            let Some(rec) = self.records.get(&node.mft_rec).cloned() else {
+                continue;
+            };
+            let is_ads = !node.stream_name.is_empty();
+            let base_name = rec
+                .best_name()
+                .map(|f| f.name.clone())
+                .unwrap_or_else(|| node.path.rsplit('/').next().unwrap_or("unnamed").to_owned());
+            let name = if is_ads {
+                format!("{base_name}:{}", node.stream_name)
+            } else {
+                base_name
+            };
+            let stream = rec
+                .data_streams()
+                .into_iter()
+                .find(|s| s.name == node.stream_name);
+            let mut flags = Vec::new();
+            let mut details = vec![format!(
+                "live MFT record {} (seq {}){}",
+                rec.number,
+                rec.sequence_number,
+                if is_ads {
+                    format!(", Alternate Data Stream {:?}", node.stream_name)
+                } else {
+                    String::new()
+                }
+            )];
+            if is_ads {
+                flags.push("ALTERNATE_DATA_STREAM".into());
+            }
+            let (non_resident, compressed, encrypted, compression_unit, data_runs, incomplete) =
+                match stream {
+                    Some(s) => {
+                        if s.encrypted {
+                            flags.push("EFS_ENCRYPTED".into());
+                            details.push(
+                                "EFS-encrypted attribute: plaintext cannot be read without the key."
+                                    .into(),
+                            );
+                        }
+                        if s.compressed {
+                            flags.push("COMPRESSED_LZNT1".into());
+                        }
+                        if s.sparse {
+                            flags.push("SPARSE".into());
+                        }
+                        if !s.non_resident {
+                            flags.push("RESIDENT_DATA".into());
+                        }
+                        if s.incomplete {
+                            flags.push("ATTR_LIST_INCOMPLETE".into());
+                        }
+                        (
+                            s.non_resident,
+                            s.compressed,
+                            s.encrypted,
+                            s.compression_unit,
+                            s.runs,
+                            s.incomplete,
+                        )
+                    }
+                    None => (false, false, node.encrypted, 0, Vec::new(), false),
+                };
+            let all_sparse =
+                non_resident && !data_runs.is_empty() && data_runs.iter().all(|r| r.lcn.is_none());
+            let ext_runs = if non_resident {
+                runs::to_ext_runs(&data_runs)
+            } else {
+                Vec::new()
+            };
+            let ino_key = if is_ads {
+                None
+            } else {
+                u32::try_from(rec.number).ok()
+            };
+            let idx = self.plans.len();
+            self.plan_index.insert(
+                (true, node.path.clone(), ino_key, node.stream_name.clone()),
+                idx,
+            );
+            self.plans.push(DeletedPlan {
+                is_live: true,
+                mft_rec: rec.number,
+                seq: rec.sequence_number,
+                name,
+                path: node.path,
+                stream_name: node.stream_name,
+                size: node.size,
+                mtime: node.mtime,
+                deleted_at: None,
+                non_resident,
+                compressed,
+                encrypted,
+                compression_unit,
+                runs: data_runs,
+                ext_runs,
+                confidence: "LIVE",
+                flags,
+                details,
+                reused_by: Vec::new(),
+                name_status: NameStatus::Verified,
+                incomplete,
+                all_sparse,
+            });
+        }
+    }
+
     /// Build recovery plans for all deleted non-directory base MFT records.
     fn build_deleted_plans(&mut self, progress: &Progress) -> Result<()> {
         let mut phase = progress.phase(
@@ -1097,8 +1211,9 @@ impl Volume {
                 };
                 let idx = self.plans.len();
                 self.plan_index
-                    .insert((path.clone(), ino_key, stream.name.clone()), idx);
+                    .insert((false, path.clone(), ino_key, stream.name.clone()), idx);
                 self.plans.push(DeletedPlan {
+                    is_live: false,
                     mft_rec: rec.number,
                     seq: rec.sequence_number,
                     name,
@@ -1137,19 +1252,31 @@ impl Volume {
         self.bitmap.as_ref().is_some_and(|bm| bm.is_allocated(lcn))
     }
 
-    /// Evaluate every deleted candidate once (used by `scan --quick` and `scan --full`).
+    /// Evaluate every live and deleted candidate once (used by `scan --quick` and `scan --full`).
     pub(crate) fn candidates(
         &self,
         media: &mut impl Media,
         progress: &Progress,
     ) -> Result<Vec<Candidate>> {
-        let mut phase = progress.phase(
-            "ntfs_candidates",
-            "Checking deleted file bytes",
-            self.plans.len() as u64,
-        )?;
-        let mut out = Vec::with_capacity(self.plans.len());
-        for (i, plan) in self.plans.iter().enumerate() {
+        self.candidates_filtered(media, progress, &[])
+    }
+
+    /// Evaluate only live/deleted candidates matching `only` (all candidates when `only` is empty).
+    pub(crate) fn candidates_filtered(
+        &self,
+        media: &mut impl Media,
+        progress: &Progress,
+        only: &[String],
+    ) -> Result<Vec<Candidate>> {
+        let plans: Vec<&DeletedPlan> = self
+            .plans
+            .iter()
+            .filter(|p| crate::match_path::only_matches(only, &p.path, true))
+            .collect();
+        let mut phase =
+            progress.phase("ntfs_candidates", "Checking file bytes", plans.len() as u64)?;
+        let mut out = Vec::with_capacity(plans.len());
+        for (i, plan) in plans.iter().enumerate() {
             phase.set(i as u64)?;
             let is_ads = plan.flags.iter().any(|f| f == "ALTERNATE_DATA_STREAM");
             let event = Event {
@@ -1167,18 +1294,26 @@ impl Volume {
                 size: plan.size,
                 mtime: plan.mtime,
                 uid: None,
-                deleted_at: plan.deleted_at,
+                deleted_at: if plan.is_live { None } else { plan.deleted_at },
                 deleted_seq: None,
-                commit_time: plan.deleted_at.map(u64::from),
+                commit_time: if plan.is_live {
+                    None
+                } else {
+                    plan.deleted_at.map(u64::from)
+                },
                 name: plan.name.clone(),
                 path: plan.path.clone(),
                 name_evidence: vec![format!("MFT record {} (seq {})", plan.mft_rec, plan.seq)],
                 runs: plan.ext_runs.clone(),
-                kind: "DELETED".into(),
-                status: "UNVERIFIED".into(),
-                trusted: false,
+                kind: if plan.is_live { "LIVE" } else { "DELETED" }.into(),
+                status: if plan.is_live { "LIVE" } else { "UNVERIFIED" }.into(),
+                trusted: plan.is_live && !plan.encrypted && !plan.incomplete,
                 evidence: Evidence {
-                    engine: Engine::Mft,
+                    engine: if plan.is_live {
+                        Engine::Live
+                    } else {
+                        Engine::Mft
+                    },
                     name_status: plan.name_status,
                     git_oid: None,
                     name_hypotheses: Vec::new(),
@@ -1195,7 +1330,7 @@ impl Volume {
             };
             out.push(self.stream_plan(media, plan, event, &mut std::io::sink())?);
         }
-        phase.set(self.plans.len() as u64)?;
+        phase.set(plans.len() as u64)?;
         Ok(out)
     }
 
@@ -1220,7 +1355,7 @@ impl Volume {
             .unwrap_or_default();
         let idx = self
             .plan_index
-            .get(&(event.path.clone(), event.ino, stream_name))
+            .get(&(event.is_live(), event.path.clone(), event.ino, stream_name))
             .copied()
             .ok_or_else(|| invalid("NTFS candidate is not present on this volume"))?;
         let plan = self
@@ -1256,7 +1391,12 @@ impl Volume {
             if plan.size > 0 {
                 damage.push([0, plan.size]);
             }
-            event.status = "UNVERIFIED".into();
+            event.status = if plan.is_live {
+                "PARTIAL"
+            } else {
+                "UNVERIFIED"
+            }
+            .into();
             return Ok(Candidate {
                 event,
                 free_block_ratio: 0.0,
@@ -1333,9 +1473,9 @@ impl Volume {
                             }
                             for c in 0..s.length {
                                 mapped += 1;
-                                if self.is_cluster_used(lcn.saturating_add(c)) {
+                                if !plan.is_live && self.is_cluster_used(lcn.saturating_add(c)) {
                                     unit_damaged = true;
-                                } else {
+                                } else if !plan.is_live {
                                     free += 1;
                                 }
                             }
@@ -1433,13 +1573,15 @@ impl Volume {
                             let step = left.min(cluster);
                             let c = lcn.saturating_add(c_idx);
                             mapped += 1;
-                            if self.is_cluster_used(c) {
+                            if !plan.is_live && self.is_cluster_used(c) {
                                 record_damage(&mut damage, pos, pos + step);
                                 write_zeros(&mut hash, out, step)?;
                             } else if let Some(at) = self.geometry.cluster_offset(c)
                                 && at.checked_add(step).is_some_and(|e| e <= media.len())
                             {
-                                free += 1;
+                                if !plan.is_live {
+                                    free += 1;
+                                }
                                 buf.resize(step as usize, 0);
                                 media.read(at, &mut buf)?;
                                 nonzero |= buf.iter().any(|&b| b != 0);
@@ -1462,7 +1604,13 @@ impl Volume {
             }
         }
 
-        event.status = if !damage.is_empty() {
+        event.status = if plan.is_live {
+            if !damage.is_empty() || media.impaired() || plan.incomplete {
+                "PARTIAL"
+            } else {
+                "LIVE"
+            }
+        } else if !damage.is_empty() {
             "PARTIAL"
         } else if media.impaired() {
             "UNVERIFIED"
@@ -1476,7 +1624,9 @@ impl Volume {
 
         Ok(Candidate {
             event,
-            free_block_ratio: if mapped == 0 {
+            free_block_ratio: if plan.is_live {
+                0.0
+            } else if mapped == 0 {
                 if plan.all_sparse { 1.0 } else { 0.0 }
             } else {
                 free as f64 / mapped as f64

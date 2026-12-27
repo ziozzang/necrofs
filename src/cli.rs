@@ -111,6 +111,9 @@ pub(crate) enum Cmd {
         /// Proposed directory on recovery storage. Defaults to ./recovered.
         #[arg(long)]
         target: Option<PathBuf>,
+        /// Targeted fast scan path, filename, or glob pattern to plan (repeatable).
+        #[arg(long = "only", value_name = "PATH_OR_GLOB")]
+        only: Vec<String>,
     },
     /// Explain a status, warning, exit code, engine, filter or manifest field.
     Explain { key: String },
@@ -240,7 +243,7 @@ pub(crate) struct Scan {
     pub source: PathBuf,
     #[command(flatten)]
     pub region: Selection,
-    /// Persistent SQLite catalog bound to the source SHA-256.
+    /// Persistent SQLite catalog bound to the source SHA-256 (optional with --only).
     #[arg(long, default_value = "necrofs_catalog.sqlite")]
     pub catalog: PathBuf,
     /// Report results as JSON.
@@ -258,11 +261,14 @@ pub(crate) struct Scan {
     /// Select paths beginning with this prefix.
     #[arg(long)]
     pub path_prefix: Option<String>,
+    /// Targeted fast scan: inspect only files matching this path, filename, or glob (repeatable). Skips full-source hashing and free-space carving.
+    #[arg(long = "only", value_name = "PATH_OR_GLOB")]
+    pub only: Vec<String>,
     /// Require a predicate (repeat for AND). See agent-guide filters for grammar.
     #[arg(
         long = "filter",
         value_name = "EXPR",
-        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell."
+        long_help = "Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell."
     )]
     pub predicates: Vec<Predicate>,
     /// Most files a full scan infers from free space before it stops looking (default 4096).
@@ -294,6 +300,11 @@ impl Scan {
             files: self.max_inferred_files.unwrap_or(base.files),
             bytes: self.max_inferred_bytes.unwrap_or(base.bytes),
         }
+    }
+
+    /// True when targeted `--only` mode was requested.
+    pub(crate) fn is_targeted(&self) -> bool {
+        !self.only.is_empty()
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
@@ -374,6 +385,7 @@ pub(crate) enum Predicate {
     Prefix(String),
     Engine(crate::fs_ext::history::Engine),
     Status(String),
+    Kind(String),
 }
 
 impl std::str::FromStr for Predicate {
@@ -397,6 +409,12 @@ impl std::str::FromStr for Predicate {
                 .map(Self::Uid)
                 .map_err(|_| "expected numeric uid".into()),
             "path-prefix" => Ok(Self::Prefix(value.into())),
+            "kind" | "state" => match value.to_ascii_lowercase().as_str() {
+                "live" => Ok(Self::Kind("LIVE".into())),
+                "deleted" | "del" => Ok(Self::Kind("DELETED".into())),
+                "prev" | "prev_version" | "previous" => Ok(Self::Kind("PREV_VERSION".into())),
+                _ => Err("unknown file kind (expected live, deleted, or prev)".into()),
+            },
             "engine" => match value.to_ascii_lowercase().as_str() {
                 "journal" => Ok(Self::Engine(Engine::Journal)),
                 "orphan" => Ok(Self::Engine(Engine::Orphan)),
@@ -406,10 +424,11 @@ impl std::str::FromStr for Predicate {
                 "snapshot" => Ok(Self::Engine(Engine::Snapshot)),
                 "checkpoint" => Ok(Self::Engine(Engine::Checkpoint)),
                 "mft" => Ok(Self::Engine(Engine::Mft)),
+                "live" => Ok(Self::Engine(Engine::Live)),
                 _ => Err("unknown recovery engine".into()),
             },
             "status" => match value.to_ascii_uppercase().as_str() {
-                v @ ("VERIFIED" | "PARTIAL" | "UNVERIFIED" | "TRIMMED_SUSPECT") => {
+                v @ ("LIVE" | "VERIFIED" | "PARTIAL" | "UNVERIFIED" | "TRIMMED_SUSPECT") => {
                     Ok(Self::Status(v.into()))
                 }
                 _ => Err("unknown recovery status".into()),

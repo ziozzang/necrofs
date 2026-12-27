@@ -879,6 +879,14 @@ impl App {
                     .into(),
                 on: full,
             },
+            Field::Choice {
+                label: l.t("Find specific file (fast)").into(),
+                note: l
+                    .t("Enter a path, filename, or glob (like *.docx). Skips full-source hashing and free-space carving.",
+                    )
+                    .into(),
+                on: false,
+            },
             Field::Gap,
             Field::Text {
                 label: l.t("Catalog").into(),
@@ -904,17 +912,50 @@ impl App {
         self.dialogs.push(Dialog::Form(form));
     }
 
+    fn only_form(&mut self) {
+        let l = self.lang;
+        let fields = vec![
+            Field::Note(
+                l.t("Type a path, filename, or glob pattern (comma-separated for multiple). Example: /work/report.pdf or *.docx",
+                )
+                .into(),
+            ),
+            Field::Gap,
+            Field::Text {
+                label: l.t("Pattern").into(),
+                input: Input::default(),
+            },
+            Field::Gap,
+            Field::Buttons {
+                labels: vec![l.t("Find").into(), l.t("Cancel").into()],
+                at: 0,
+            },
+        ];
+        self.dialogs.push(Dialog::Form(Form::new(
+            FormId::Only,
+            l.t("Find specific file (fast)"),
+            fields,
+        )));
+    }
+
     fn start_scan(&mut self, depth: Depth) {
+        self.start_scan_only(depth, Vec::new());
+    }
+
+    fn start_scan_only(&mut self, depth: Depth, only: Vec<String>) {
         if let Some(probe) = &self.probe {
             self.engine
-                .scan(probe.target.clone(), self.catalog.clone(), depth);
+                .scan(probe.target.clone(), self.catalog.clone(), depth, only);
         }
     }
 
-    /// Positions in `ENGINES` the filter offers. FAT/exFAT and NTFS results come from one
-    /// engine each, macOS results use snapshot/checkpoint/journal/orphan, and Ext keeps the
-    /// four Ext engines.
+    /// Positions in `ENGINES` the filter offers.
     fn shown_engines(&self) -> Vec<usize> {
+        let has_live = self.found.as_ref().is_some_and(|f| {
+            f.rows
+                .iter()
+                .any(|c| c.event.evidence.engine == crate::fs_ext::history::Engine::Live)
+        });
         let fat = self.found.as_ref().is_some_and(|f| {
             f.rows
                 .iter()
@@ -934,7 +975,7 @@ impl App {
                 .iter()
                 .any(|c| c.event.evidence.engine == crate::fs_ext::history::Engine::Mft)
         });
-        if ntfs {
+        let mut shown = if ntfs {
             vec![7]
         } else if fat {
             vec![4]
@@ -942,7 +983,11 @@ impl App {
             vec![5, 6, 0, 1]
         } else {
             (0..4).collect()
+        };
+        if has_live {
+            shown.push(8);
         }
+        shown
     }
 
     fn filter_form(&mut self) {
@@ -966,7 +1011,9 @@ impl App {
             l.t("snapshot"),
             l.t("checkpoint"),
             "NTFS MFT",
+            l.t("live"),
         ];
+        let kind_labels = [l.t("live"), l.t("del"), l.t("prev")];
         let fields = vec![
             Field::Note(
                 l.t("Only files matching every condition are shown. Marks are kept. Dates: 2026-01-31 or 2026-01-31 09:30",
@@ -978,6 +1025,15 @@ impl App {
             field("Deleted before", time(f.before)),
             field("Owner uid", f.uid.map(|u| u.to_string()).unwrap_or_default()),
             field("Name", f.name.clone()),
+            Field::Checks {
+                label: l.file_kind_header().to_owned(),
+                items: kind_labels
+                    .iter()
+                    .zip(f.kinds)
+                    .map(|(k, on)| ((*k).to_owned(), on))
+                    .collect(),
+                at: 0,
+            },
             Field::Checks {
                 label: l.t("State").into(),
                 items: STATES
@@ -1028,10 +1084,11 @@ impl App {
                     .map_err(|_| l.t("The owner must be a number.").to_owned())?,
             ),
         };
-        let states: [bool; 4] = form.checks(0).try_into().unwrap_or([true; 4]);
+        let kinds: [bool; 3] = form.checks(0).try_into().unwrap_or([true; 3]);
+        let states: [bool; 5] = form.checks(1).try_into().unwrap_or([true; 5]);
         // Engines the dialog did not offer stay accepted.
-        let mut engines = [true; 8];
-        for (&i, on) in self.shown_engines().iter().zip(form.checks(1)) {
+        let mut engines = [true; 9];
+        for (&i, on) in self.shown_engines().iter().zip(form.checks(2)) {
             if let Some(slot) = engines.get_mut(i) {
                 *slot = on;
             }
@@ -1041,6 +1098,7 @@ impl App {
             before: time(1, l.t("Deleted before"))?,
             uid,
             name: form.input(3).trim().to_owned(),
+            kinds,
             states,
             engines,
         })
@@ -1212,28 +1270,26 @@ impl App {
             self.say("Mark files with the space bar first.");
             return;
         }
-        let found = self
-            .found
-            .as_ref()
-            .map(|f| Arc::clone(&f.rows))
-            .unwrap_or_default();
-        let tally = Tally::of_rows(chosen.iter().filter_map(|&i| found.get(i)));
+        let rows_arc = Arc::clone(&found.rows);
+        let only = found.only.clone();
+        let tally = Tally::of_rows(chosen.iter().filter_map(|&i| rows_arc.get(i)));
         let bytes = chosen
             .iter()
-            .filter_map(|&i| found.get(i))
+            .filter_map(|&i| rows_arc.get(i))
             .fold(0u64, |n, c| n.saturating_add(c.event.size));
         let folder = self.folder.unused("recovered");
         let fields = vec![
             Field::Strong(format!(
-                "{} {} · {} {}",
+                "{} {} ({}) · {} {}",
                 l.t("Files"),
                 tally.total(),
+                tally.kind_line(l),
                 grouped(bytes),
                 l.t("bytes")
             )),
             Field::Note(tally.line(l)),
             Field::Note(
-                l.t("Verified files go under files/. Everything else goes under files_partial/.")
+                l.t("Intact live and verified files go under files/. Everything else goes under files_partial/.")
                     .into(),
             ),
             Field::Gap,
@@ -1260,8 +1316,9 @@ impl App {
             from: probe.target.clone(),
             catalog: self.catalog.clone(),
             folder,
+            only,
             portable: false,
-            all: found,
+            all: rows_arc,
             chosen: Arc::new(chosen),
         });
         self.dialogs.push(Dialog::Form(Form::new(
@@ -1314,9 +1371,9 @@ impl App {
     fn exported(&mut self, done: &Exported) {
         let l = self.lang;
         let tally = Tally::of_manifest(&done.manifest);
-        let title = if tally.verified == tally.total() {
+        let title = if tally.intact() == tally.total() {
             l.t("Recovery finished: all verified")
-        } else if tally.verified == 0 {
+        } else if tally.intact() == 0 {
             l.t("Recovery finished: nothing verified")
         } else {
             l.t("Recovery finished: only some verified")
@@ -1344,7 +1401,7 @@ impl App {
                 l.t("Names changed to fit the destination, listed in the manifest:")
             )));
         }
-        if tally.verified < tally.total() {
+        if tally.intact() < tally.total() {
             fields.push(Field::Strong(l.t("Files that were not verified are under files_partial/. They may differ from the originals. Check their damaged ranges in the manifest.",
             ).into()));
         }
@@ -1423,12 +1480,13 @@ impl App {
         let tally = Tally::of_rows(found.rows.iter());
         let bytes = found.folders[0].bytes;
         let quick = found.depth == Depth::Quick;
+        let targeted = found.depth == Depth::Targeted;
         let mut count = format!("{} {}", l.t("Files found"), found.rows.len());
         let mut fields = Vec::new();
         if found.rows.is_empty() {
             fields.push(Field::Strong(count));
         } else {
-            count.push_str(&format!(" · {}", short(bytes)));
+            count.push_str(&format!(" ({}) · {}", tally.kind_line(l), short(bytes)));
             fields.extend([Field::Strong(count), Field::Note(tally.line(l))]);
         }
         if !kept.is_empty() {
@@ -1458,12 +1516,18 @@ impl App {
                 found.warnings.len()
             )));
         }
-        if quick || found.rows.is_empty() {
+        if quick || targeted || found.rows.is_empty() {
             fields.push(Field::Gap);
         }
         if quick {
             fields.push(Field::Note(
                 l.t("An estimate from the journal only. A file missing here may still be recoverable. A full scan also searches free space.",
+                )
+                .into(),
+            ));
+        } else if targeted && found.rows.is_empty() {
+            fields.push(Field::Note(
+                l.t("No matching live or deleted file was found. Unnamed carved data requires a full scan.",
                 )
                 .into(),
             ));
@@ -1475,12 +1539,14 @@ impl App {
             ));
         }
         let mut labels = vec![l.t("Show results").to_owned()];
-        if quick {
+        if quick || (targeted && found.rows.is_empty()) {
             labels.push(l.t("Start full scan").to_owned());
         }
         fields.extend([Field::Gap, Field::Buttons { labels, at: 0 }]);
         let (id, title) = if quick {
             (FormId::QuickDone, l.t("Quick scan finished"))
+        } else if targeted {
+            (FormId::FullDone, l.t("Targeted scan finished"))
         } else {
             (FormId::FullDone, l.t("Full scan finished"))
         };
@@ -2036,13 +2102,29 @@ impl App {
         match (form.id, button) {
             (FormId::Scan, 0) => {
                 self.catalog = PathBuf::from(form.input(0));
-                self.start_scan(if form.choice() == 0 {
-                    Depth::Quick
-                } else {
-                    Depth::Full
-                });
+                match form.choice() {
+                    0 => self.start_scan(Depth::Quick),
+                    1 => self.start_scan(Depth::Full),
+                    _ => self.only_form(),
+                }
             }
-            (FormId::QuickDone, 1) | (FormId::NeedFull, 0) => self.start_scan(Depth::Full),
+            (FormId::Only, 0) => {
+                let patterns: Vec<String> = form
+                    .input(0)
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if patterns.is_empty() {
+                    self.only_form();
+                } else {
+                    self.start_scan_only(Depth::Targeted, patterns);
+                }
+            }
+            (FormId::QuickDone, 1) | (FormId::FullDone, 1) | (FormId::NeedFull, 0) => {
+                self.start_scan(Depth::Full)
+            }
             (FormId::Stop, 0) => {
                 if let Some(job) = &self.engine.job {
                     job.monitor.stop();

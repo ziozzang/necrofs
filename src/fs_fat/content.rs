@@ -395,20 +395,44 @@ impl Volume {
         }
     }
 
-    /// Deleted files found, each streamed once to compute its status and hash.
+    /// Deleted and live files found, each streamed once to compute its status and hash.
     pub(crate) fn candidates(
         &self,
         media: &mut impl Media,
         progress: &Progress,
     ) -> Result<Vec<Candidate>> {
-        let mut phase = progress.phase(
-            "fat_candidates",
-            "Checking deleted files",
-            self.plans.len() as u64,
-        )?;
-        progress.found(self.plans.len());
-        let mut rows = Vec::with_capacity(self.plans.len());
-        for plan in &self.plans {
+        self.candidates_filtered(media, progress, &[])
+    }
+
+    /// Stream and hash only live/deleted files matching `only` (all files when `only` is empty).
+    pub(crate) fn candidates_filtered(
+        &self,
+        media: &mut impl Media,
+        progress: &Progress,
+        only: &[String],
+    ) -> Result<Vec<Candidate>> {
+        let mut live_nodes: Vec<&Node> = self
+            .live
+            .iter()
+            .filter(|n| !n.directory && crate::match_path::only_matches(only, &n.path, true))
+            .collect();
+        live_nodes.sort_by(|a, b| a.path.cmp(&b.path));
+        let plans: Vec<&Plan> = self
+            .plans
+            .iter()
+            .filter(|p| crate::match_path::only_matches(only, &p.node.path, true))
+            .collect();
+        let total = (live_nodes.len() + plans.len()) as u64;
+        let mut phase = progress.phase("fat_candidates", "Checking files", total)?;
+        progress.found(total as usize);
+        let mut rows = Vec::with_capacity(total as usize);
+        for node in live_nodes {
+            let event = self.live_event(node);
+            let c = self.stream(media, event, &mut progress.watch(std::io::sink()))?;
+            rows.push(c);
+            phase.advance()?;
+        }
+        for plan in plans {
             let event = self.event(plan);
             let mut c = self.stream(media, event, &mut progress.watch(std::io::sink()))?;
             self.explain_damage(&mut c);
@@ -416,6 +440,72 @@ impl Volume {
             phase.advance()?;
         }
         Ok(rows)
+    }
+
+    fn live_event(&self, n: &Node) -> Event {
+        let g = &self.geometry;
+        let name = n.path.rsplit('/').next().unwrap_or_default().to_owned();
+        let (piece_runs, stop, disagree) = self.live_runs(n);
+        let mut runs = Vec::new();
+        let mut logical = 0u64;
+        for (first, count) in piece_runs {
+            if count == 0 || first < 2 {
+                continue;
+            }
+            runs.push(Run {
+                logical,
+                physical: u64::from(first),
+                length: u64::from(count),
+                unwritten: false,
+            });
+            logical = logical.saturating_add(u64::from(count));
+        }
+        let mut flags = Vec::new();
+        let mut details = vec![format!(
+            "live directory entry on {} volume (clusters of {} bytes)",
+            g.kind.name(),
+            g.cluster_bytes
+        )];
+        if let Some(stop) = stop {
+            flags.push("LIVE_CHAIN_DAMAGED".into());
+            details.push(format!("cluster chain issue: {}", stop.code()));
+        }
+        if disagree {
+            flags.push("FAT_COPIES_DISAGREE".into());
+        }
+        Event {
+            attributes: None,
+            ino: None,
+            generation: None,
+            size: n.size,
+            mtime: n.mtime,
+            uid: None,
+            deleted_at: None,
+            deleted_seq: None,
+            commit_time: None,
+            name,
+            path: n.path.clone(),
+            name_evidence: vec![n.path.clone()],
+            runs,
+            kind: "LIVE".into(),
+            status: if stop.is_some() { "PARTIAL" } else { "LIVE" }.into(),
+            trusted: stop.is_none(),
+            evidence: Evidence {
+                engine: Engine::Live,
+                name_status: NameStatus::Verified,
+                git_oid: None,
+                name_hypotheses: Vec::new(),
+                duplicate_group: None,
+                orphan_map: None,
+                confidence: "LIVE".into(),
+                flags,
+                size_known: true,
+                size_exact: true,
+                variables: Vec::new(),
+                details,
+                reused_by: Vec::new(),
+            },
+        }
     }
 
     fn event(&self, plan: &Plan) -> Event {
@@ -552,6 +642,7 @@ impl Volume {
                 .filter(|&n| n <= total)
                 .ok_or_else(|| super::invalid("candidate map past its size"))?;
         }
+        let is_live = event.is_live();
         // Pieces of the output: (bytes, source offset or None for zeros, damaged).
         let mut pieces: Vec<(u64, Option<u64>, bool)> = Vec::new();
         let (mut mapped, mut free) = (0u64, 0u64);
@@ -566,7 +657,17 @@ impl Volume {
                 Some(r) => {
                     let c = r.physical + (l - r.logical);
                     let c32 = u32::try_from(c).unwrap_or(u32::MAX);
-                    if self.used(c32) {
+                    if is_live {
+                        // A live file's own clusters are legitimately marked used in FAT/bitmap.
+                        if r.unwritten {
+                            (count, None, false)
+                        } else {
+                            match g.cluster_offset(c32) {
+                                Some(at) => (count, Some(at), false),
+                                None => (count, None, true),
+                            }
+                        }
+                    } else if self.used(c32) {
                         (count, None, true)
                     } else {
                         free += 1;
@@ -632,7 +733,18 @@ impl Volume {
             }
             position += len;
         }
-        event.status = if !damage.is_empty() {
+        let chain_damaged = event
+            .evidence
+            .flags
+            .iter()
+            .any(|f| f == "LIVE_CHAIN_DAMAGED");
+        event.status = if is_live {
+            if !damage.is_empty() || media.impaired() || chain_damaged {
+                "PARTIAL"
+            } else {
+                "LIVE"
+            }
+        } else if !damage.is_empty() {
             "PARTIAL"
         } else if media.impaired() {
             "UNVERIFIED"
@@ -645,7 +757,7 @@ impl Volume {
         .into();
         Ok(Candidate {
             event,
-            free_block_ratio: if mapped == 0 {
+            free_block_ratio: if is_live || mapped == 0 {
                 0.0
             } else {
                 free as f64 / mapped as f64

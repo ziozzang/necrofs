@@ -2,9 +2,19 @@
 
 ## 0.6.0
 
-Adds selective zero-fill (`necrofs wipe`), transparent read-only virtual disk container support (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG), and safe disk/partition imaging (`necrofs image create` and `necrofs image write`), with zero new external crates.
+Adds unified live + deleted file listing and extraction across all five filesystem families, targeted fast single-file scan and direct extraction (`--only`), selective zero-fill (`necrofs wipe`), transparent read-only virtual disk container support (VHD, VHDX, QCOW/QCOW2, VMDK, VDI, DMG), and safe disk/partition imaging (`necrofs image create` and `necrofs image write`), with zero new external crates.
 
 ### New
+
+- **Unified live + deleted scan, extraction, and display** (Ext2/3/4, FAT12/16/32 & exFAT, HFS+/HFSX, APFS, NTFS):
+  - `scan`, `filter`, `dump`, `plan`, and the two-panel TUI now list currently existing (`LIVE`, `engine: "live"`, `status: "LIVE"` or `"PARTIAL"`) files alongside `DELETED` and `PREV_VERSION` files.
+  - Intact `LIVE` files export under `files/` with `ok: true` and byte-for-byte integrity (including Ext allocated blocks, FAT/exFAT cluster chains, HFS+ resource forks, APFS clones and `decmpfs`, and NTFS resident/sparse/LZNT1/ADS).
+  - Catalog schema bumped from 15 to 16 (`kind TEXT`, `PRIMARY KEY(kind, ino, generation)` with standard `rowid`) so live and deleted/previous versions of the same inode never collide.
+  - Added `--filter kind:live|deleted|prev` (`state:*` alias), `engine:live`, and `status:LIVE`.
+  - TUI file panel renamed to `"Files:"` / `"파일:"` with a dedicated `Kind` / `구분` column (`LIVE`/`DEL`/`PREV`, `생존`/`삭제`/`이전`), unmistakable footer lifecycle labels, split live/deleted counts in the status bar and `F5` dialog, and `F4` Kind/`ok` filter toggles. `F6` Timeline keeps focusing on deleted/previous-version entries.
+- **Targeted fast single-file / pattern scan and direct extract (`--only <PATH_OR_GLOB>`)**:
+  - Repeatable `--only` on `scan`, `filter`, `dump`, and `plan`, plus `"Find specific file (fast)"` / `"지정 파일 빠르게 찾기"` in the TUI `F2` scan flow.
+  - Skips full-disk SHA-256 hashing (`source_hash`) and free-space/orphan sweeps (`orphan_map`, `free_block_sweep`), makes `--catalog` optional (runs in memory when omitted), matches exact paths, basenames, globs (`*`, `**`, `?`), and NFC/NFD Hangul names consistently via shared `src/match_path.rs`, reports `scan_kind: "targeted"` and `not_examined`, and emits `TARGETED_NO_MATCH` when nothing matches.
 
 - **Selective zero-fill (`necrofs wipe`)**: erases only matched file data blocks/clusters, metadata slots, and matching journal records while keeping all existing commands strictly `O_RDONLY`.
   - Default `--dry-run` prints planned byte ranges, journal blocks, skipped shared ranges, and warnings while writing zero bytes.

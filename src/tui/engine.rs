@@ -340,10 +340,16 @@ impl Engine {
         });
     }
 
-    pub(super) fn scan(&mut self, target: Target, catalog: PathBuf, depth: Depth) {
+    pub(super) fn scan(
+        &mut self,
+        target: Target,
+        catalog: PathBuf,
+        depth: Depth,
+        only: Vec<String>,
+    ) {
         self.start(Task::Scan(depth), move |progress| {
             Reply::Scanned(Box::new(guarded(|| {
-                scan(&target, &catalog, depth, progress)
+                scan(&target, &catalog, depth, only, progress)
             })))
         });
     }
@@ -398,9 +404,23 @@ fn probe(target: Target) -> Result<Probe> {
     })
 }
 
-fn scan(target: &Target, catalog: &Path, depth: Depth, progress: &Progress) -> Result<Findings> {
-    let done = link::scan(&target.path, target.range(), catalog, depth, progress)?;
+fn scan(
+    target: &Target,
+    catalog: &Path,
+    depth: Depth,
+    only: Vec<String>,
+    progress: &Progress,
+) -> Result<Findings> {
+    let done = link::scan(
+        &target.path,
+        target.range(),
+        catalog,
+        depth,
+        &only,
+        progress,
+    )?;
     let mut found = Findings::new(depth, done.rows, done.warnings, done.trace);
+    found.only = only;
     (found.resumed, found.limits) = (done.resumed, done.limits);
     Ok(found)
 }
@@ -481,6 +501,8 @@ pub(super) struct Order {
     pub from: Target,
     pub catalog: PathBuf,
     pub folder: PathBuf,
+    /// Targeted `--only` patterns when recovering directly from a targeted scan.
+    pub only: Vec<String>,
     /// Rewrite names that Windows and exFAT cannot hold.
     pub portable: bool,
     pub all: Arc<Vec<Candidate>>,
@@ -495,7 +517,12 @@ impl Order {
     /// A plain directory with every check left on. This screen never offers a block device.
     fn options(&self) -> cli::Dump {
         cli::Dump {
-            scan: link::everything(&self.from.path, self.from.range(), &self.catalog),
+            scan: link::everything_only(
+                &self.from.path,
+                self.from.range(),
+                &self.catalog,
+                self.only.clone(),
+            ),
             target_kind: cli::TargetKind::Directory,
             dry_run: false,
             size: None,

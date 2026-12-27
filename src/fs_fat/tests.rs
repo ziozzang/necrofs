@@ -115,7 +115,18 @@ fn fat32_deleted_long_name_and_contents_come_back_unverified() {
     f.delete(&s);
     let (v, rows, _) = open(f.img);
     assert_eq!(v.geometry.kind, Kind::Fat32);
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
+    let live = find(&rows, "/Documents/keep me.txt");
+    assert_eq!(live.event.kind, "LIVE");
+    assert_eq!(live.event.status, "LIVE");
+    assert_eq!(
+        live.event.evidence.engine,
+        crate::fs_ext::history::Engine::Live
+    );
+    assert_eq!(live.free_block_ratio, 0.0);
+    assert_eq!(live.content_sha256, sha(&keep));
+    let deleted: Vec<_> = rows.iter().filter(|c| c.event.kind != "LIVE").collect();
+    assert_eq!(deleted.len(), 2);
     let long = find(&rows, "/Documents/R%C3%A9sum%C3%A9 final.docx");
     assert_eq!(long.content_sha256, sha(&gone));
     assert_eq!(long.event.status, "UNVERIFIED");
@@ -130,7 +141,7 @@ fn fat32_deleted_long_name_and_contents_come_back_unverified() {
     assert_eq!(short.content_sha256, sha(&small));
     assert_eq!(short.event.evidence.confidence, "RECORDED_RUN");
     assert_eq!(short.event.evidence.name_status.as_str(), "estimated");
-    assert!(rows.iter().all(|c| c.event.status != "VERIFIED"));
+    assert!(deleted.iter().all(|c| c.event.status != "VERIFIED"));
     assert!(v.live.iter().any(|n| n.path == "/Documents/keep me.txt"));
 }
 

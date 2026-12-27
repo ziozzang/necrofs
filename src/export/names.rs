@@ -307,7 +307,7 @@ impl Mapper {
         let mut changes = Vec::new();
         let mut fitted = Vec::with_capacity(parts.len() + 1);
         fitted.push(
-            if c.event.status == "VERIFIED" {
+            if matches!(c.event.status.as_str(), "VERIFIED" | "LIVE") {
                 "files"
             } else {
                 "files_partial"

@@ -22,7 +22,7 @@ Options:
           Number of bytes to read from --offset. Defaults to the end of the filesystem found there
 
       --catalog <CATALOG>
-          Persistent SQLite catalog bound to the source SHA-256
+          Persistent SQLite catalog bound to the source SHA-256 (optional with --only)
 
           [default: necrofs_catalog.sqlite]
 
@@ -41,8 +41,11 @@ Options:
       --path-prefix <PATH_PREFIX>
           Select paths beginning with this prefix
 
+      --only <PATH_OR_GLOB>
+          Targeted fast scan: inspect only files matching this path, filename, or glob (repeatable). Skips full-source hashing and free-space carving
+
       --filter <EXPR>
-          Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, engine:NAME or status:NAME. Quote comparisons in a shell.
+          Repeat for AND: deleted>=TIME, deleted<TIME, uid:NUMBER, path-prefix:TEXT, kind:live|deleted|prev, engine:NAME or status:NAME. Quote comparisons in a shell.
 
       --max-inferred-files <COUNT>
           Most files a full scan infers from free space (default 4096). When the limit is reached the search stops, the report says LIMIT REACHED and lists it under limits_reached, and more deleted files may remain unlisted. Raise it for a large disk that was in use for a long time, with a new --catalog. An existing catalog and an interrupted scan keep the limit they were made with. Journal-backed files are never limited.

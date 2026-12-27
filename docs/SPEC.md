@@ -253,3 +253,20 @@ Read-only container parsers in `src/disk/container/` expose VHD (Fixed/Dynamic),
 
 - **`necrofs image create --source <S> [--partition N | --offset B [--length B]] --out <IMG> [--map <MAP>] [--resume] [--json]`.** Copies a whole disk (`scope: "whole_disk"`), single partition (`scope: "partition"`), or container image read-only into a raw `.img` file with bad-sector retry, zero-filling, merged `bad_ranges`, atomic checkpoint/resume, streaming SHA-256, and sidecar metadata (`<OUT>.json`). Refuses same-storage output (`UNSAFE_OUTPUT`, exit 20).
 - **`necrofs image write --source <IMG_OR_CONTAINER> --target <DEST> [--target-scope whole_disk|partition] [--allow-scope-mismatch] [--dry-run] [--allow-write] [--i-understand-this-erases] [--no-verify] [--json]`.** Restores raw or container bytes to an unmounted, non-system, non-source target. Refuses `SCOPE_MISMATCH` and oversized images (exit 20). Defaults to `--dry-run`; actual writes require BOTH `--allow-write` and `--i-understand-this-erases`. Unconditionally refused with `--agent` (`HUMAN_REQUIRED`, exit 22). Reads back and verifies SHA-256 by default (`--no-verify` disables verification).
+
+### 6.18 Unified live + deleted inventory and targeted fast scan (`--only`)
+
+- **Unified lifecycle model (all 5 filesystem families: Ext2/3/4, FAT12/16/32 & exFAT, HFS+/HFSX, APFS, NTFS).**
+  - `Event.kind` is `"LIVE"`, `"DELETED"`, or `"PREV_VERSION"`.
+  - Live files use `engine: "live"` (`Engine::Live`), `free_block_ratio: 0.0`, `deleted_at: null`, `deleted_seq: null`, `name_status: "verified"`, `size_known: true`, and `size_exact: true`. Intact live files get `status: "LIVE"` (exported under `files/` with `ok: true`); damaged live files keep `kind: "LIVE"` and `engine: "live"` with `status: "PARTIAL"` (exported under `files_partial/`).
+  - Allocated blocks/clusters of a `LIVE` file are valid/intact rather than reused or damaged.
+  - Catalog schema version is `16` with `kind TEXT` and `PRIMARY KEY(kind, ino, generation)` (standard SQLite `rowid` table, not `WITHOUT ROWID`).
+  - Filters support `kind:live`, `kind:deleted`, `kind:prev` (aliases `state:live`, `state:deleted`, `state:prev`), `engine:live`, and `status:LIVE`.
+  - CLI text output reports split live/deleted counts and prefixes rows with `[LIVE]`, `[DELETED]`, or `[PREV_VERSION]`; JSON output includes `live_files`, `deleted_files`, `previous_versions`, `candidates`, and per-entry `kind`, `status`, and `engine`.
+  - TUI file panels title `"Files:"` / `"파일:"`, show dedicated `Kind` / `구분` (4 cols: `LIVE`/`DEL`/`PREV` or `생존`/`삭제`/`이전`) before `State` / `상태` (6 cols: `ok`/`verif`/`part`/`unver`/`zeros` or `정상`/`검증됨`/`일부`/`미검증`/`0채움`), display `mtime` for `LIVE` and `deleted_at` for `DEL`/`PREV` in wide view, spell out lifecycle meaning in the footer, show split counts in the status bar and `F5` dialog, add `Kind`/`구분` and `ok`/`정상` toggles to `F4` Filter, and exclude `LIVE` entries from `F6` Timeline.
+- **Targeted fast scan and extract (`--only <PATH_OR_GLOB>`).**
+  - Repeatable `--only` on `scan`, `filter`, `dump`, and `plan`, plus TUI `F2` `"Find specific file (fast)"` / `"지정 파일 빠르게 찾기"`.
+  - Matches exact paths (`/a/b.txt`, `a/b.txt`), basenames (`b.txt`), and globs (`*.docx`, `**/secret.*`) with Unicode NFC normalization across macOS NFD and composed NFC names.
+  - `--catalog` is optional when `--only` is passed (runs in memory when omitted). `--full --only` is rejected because targeted mode skips full-disk sweeps.
+  - Skips whole-disk `source_hash`, `orphan_map`, and `free_block_sweep`; reads and hashes only matching files.
+  - Reports `scan_kind: "targeted"`, `only: [...]`, `not_examined: [...]`, and `source_sha256: null`. When nothing matches, emits warning `TARGETED_NO_MATCH` noting that unnamed carved data requires `--full`.

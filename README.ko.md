@@ -54,7 +54,9 @@ sudo ./necrofs                       # 화면: 디스크 고르기, 검사, 파�
 ```sh
 necrofs devices                                   # 어떤 디스크가 있나
 necrofs devices --source /dev/sdb                 # 그 디스크에 무엇이 있나
-necrofs scan --quick --source /dev/sdb --partition 2     # 몇 초: 저널이 기억하는 것
+necrofs scan --only '*.docx' --source /dev/sdb --partition 2   # 빠름: 전체 해시 없이 생존·삭제 파일 찾기
+necrofs dump --only /work/report.pdf --source /dev/sdb --partition 2 --target /other-disk/selected
+necrofs scan --quick --source /dev/sdb --partition 2     # 몇 초: 생존 파일 + 저널이 기억하는 것
 necrofs scan --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite    # 전부
 necrofs dump --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite --target /other-disk/recovered
 ```

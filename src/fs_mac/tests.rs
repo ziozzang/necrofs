@@ -56,7 +56,7 @@ fn hfs_plus_journal_recovery_extents_overflow_hard_link_and_reuse() {
     assert_eq!(link.hard_link_inode, Some(42));
     assert_eq!(link.size, f.hard_link_data.len() as u64);
 
-    let rows = vol.candidates(&mut media, &silent()).unwrap();
+    let rows = vol.candidates_filtered(&mut media, &silent(), &[]).unwrap();
     let del = rows
         .iter()
         .find(|c| c.event.path == "/docs/deleted.txt")
@@ -141,7 +141,7 @@ fn apfs_tiers_decmpfs_clones_and_encryption_refusal() {
     assert!(!c.all_encrypted);
     assert_eq!(c.checkpoints.len(), 2);
 
-    let rows = c.candidates(&mut media, &silent()).unwrap();
+    let rows = c.candidates_filtered(&mut media, &silent(), &[]).unwrap();
     let by_path = |p: &str| rows.iter().find(|r| r.event.path == p).unwrap();
 
     // Tier 1: snapshot
@@ -319,11 +319,11 @@ fn random_corruption_never_panics_or_hangs() {
             if round % 2 == 0 {
                 if let Ok(v) = hfs::volume::Volume::open(&mut media, &silent()) {
                     let _ = v.live_tree(&mut media);
-                    let _ = v.candidates(&mut media, &silent());
+                    let _ = v.candidates_filtered(&mut media, &silent(), &[]);
                 }
             } else if let Ok(c) = apfs::volume::Container::open(&mut media, &silent()) {
                 let _ = c.live_tree(&mut media);
-                let _ = c.candidates(&mut media, &silent());
+                let _ = c.candidates_filtered(&mut media, &silent(), &[]);
             }
         }
         let _ = tx.send(());
@@ -372,7 +372,9 @@ fn mac_nfd_hangul_and_combining_names_are_composed_on_non_macos() {
     let hfs_vol = hfs::volume::Volume::open(&mut hfs_media, &silent()).unwrap();
     let hfs_live = hfs_vol.live_tree(&mut hfs_media).unwrap();
     assert!(hfs_live.iter().any(|e| e.path == expected_live));
-    let hfs_cands = hfs_vol.candidates(&mut hfs_media, &silent()).unwrap();
+    let hfs_cands = hfs_vol
+        .candidates_filtered(&mut hfs_media, &silent(), &[])
+        .unwrap();
     assert!(hfs_cands.iter().any(|c| c.event.path == expected_hfs_del));
 
     let apfs_fix = fx::build_apfs_image(false);
@@ -382,6 +384,8 @@ fn mac_nfd_hangul_and_combining_names_are_composed_on_non_macos() {
     let apfs_con = apfs::volume::Container::open(&mut apfs_media, &silent()).unwrap();
     let apfs_live = apfs_con.live_tree(&mut apfs_media).unwrap();
     assert!(apfs_live.iter().any(|e| e.path == expected_apfs_live));
-    let apfs_cands = apfs_con.candidates(&mut apfs_media, &silent()).unwrap();
+    let apfs_cands = apfs_con
+        .candidates_filtered(&mut apfs_media, &silent(), &[])
+        .unwrap();
     assert!(apfs_cands.iter().any(|c| c.event.path == expected_apfs_del));
 }

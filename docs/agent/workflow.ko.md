@@ -65,3 +65,17 @@ necrofs image write --source backup.img --target dest.img --dry-run
 ```
 
 `image write`는 실제 기록에 `--allow-write`와 `--i-understand-this-erases` 둘 다 필요하고, `whole_disk`와 `partition` 범위 일치(`SCOPE_MISMATCH`)를 검사하며, 기본으로 재읽기 SHA-256 검증을 수행한다. `--agent` 모드에서는 무조건 거부된다.
+
+### 생존·삭제 통합 목록과 지정 파일 빠른 검사 (`--only`)
+
+`scan`, `filter`, `dump`와 두 칸 화면은 Ext2/3/4, FAT12/16/32, exFAT, HFS+/HFSX, APFS, NTFS 모두에서 현재 살아 있는 파일(`LIVE`)과 삭제된 파일(`DELETED`), 이전 판(`PREV_VERSION`)을 함께 보여 준다. `--filter kind:live`, `--filter kind:deleted`, `--filter kind:prev`로 종류별로 바로 거를 수 있다.
+
+찾을 경로·파일 이름·무늬를 알고 있으면 `--only`로 전체 원본 해시와 빈 공간 탐색을 건너뛴다(`--catalog` 생략 가능):
+
+```sh
+necrofs scan --source copy.img --only /work/report.pdf --json
+necrofs dump --source copy.img --only '*.docx' --target /recovery/selected
+necrofs plan --source copy.img --only report.pdf --target /recovery/selected
+```
+
+맞는 파일이 없으면 `TARGETED_NO_MATCH` 경고를 낸다. 이름 없는 빈 공간 데이터는 `--full` 전체 검사가 필요하다.

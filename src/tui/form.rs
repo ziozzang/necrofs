@@ -128,6 +128,7 @@ impl Field {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum FormId {
     Scan,
+    Only,
     Stop,
     QuickDone,
     FullDone,

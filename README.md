@@ -54,7 +54,9 @@ Or with commands:
 ```sh
 necrofs devices                                   # which disks are there
 necrofs devices --source /dev/sdb                 # what is on this one
-necrofs scan --quick --source /dev/sdb --partition 2     # seconds: what the journal remembers
+necrofs scan --only '*.docx' --source /dev/sdb --partition 2   # fast: find live + deleted matches without full-disk hashing
+necrofs dump --only /work/report.pdf --source /dev/sdb --partition 2 --target /other-disk/selected
+necrofs scan --quick --source /dev/sdb --partition 2     # seconds: live files + what the journal remembers
 necrofs scan --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite    # everything
 necrofs dump --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite --target /other-disk/recovered
 ```

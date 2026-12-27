@@ -419,20 +419,31 @@ impl Volume {
         }
     }
 
-    /// Build all candidate rows by streaming each recovered fork once to hash and check reuse.
-    pub(crate) fn candidates(
+    /// Build candidate rows matching `only` (all rows when `only` is empty), avoiding reads of
+    /// non-matching files.
+    pub(crate) fn candidates_filtered(
         &self,
         media: &mut impl Media,
         progress: &Progress,
+        only: &[String],
     ) -> Result<Vec<Candidate>> {
-        let mut phase = progress.phase(
-            "hfs_candidates",
-            "Checking HFS+ journal candidates",
-            self.plans.len() as u64,
-        )?;
-        progress.found(self.plans.len());
-        let mut rows = Vec::with_capacity(self.plans.len());
-        for p in &self.plans {
+        let case_insensitive = !self.catalog.case_sensitive;
+        let live_events = self.live_events(only, case_insensitive);
+        let plans: Vec<&Plan> = self
+            .plans
+            .iter()
+            .filter(|p| crate::match_path::only_matches(only, &p.path, case_insensitive))
+            .collect();
+        let total = (live_events.len() + plans.len()) as u64;
+        let mut phase = progress.phase("hfs_candidates", "Checking HFS+ files", total)?;
+        progress.found(total as usize);
+        let mut rows = Vec::with_capacity(total as usize);
+        for event in live_events {
+            let c = self.stream(media, event, &mut progress.watch(std::io::sink()))?;
+            rows.push(c);
+            phase.advance()?;
+        }
+        for p in plans {
             let event = Event {
                 attributes: None,
                 ino: Some(p.file_id),
@@ -487,6 +498,174 @@ impl Volume {
             phase.advance()?;
         }
         Ok(rows)
+    }
+
+    fn live_events(&self, only: &[String], case_insensitive: bool) -> Vec<Event> {
+        let mut out = Vec::new();
+        let priv_dir_id = self
+            .catalog
+            .folders
+            .values()
+            .find(|f| f.parent_id == L::CNID_ROOT_FOLDER && f.name == L::PRIVATE_DATA_DIR)
+            .map(|f| f.folder_id);
+        let to_runs = |exts: &[(u32, u32)]| -> Vec<Run> {
+            let mut runs = Vec::new();
+            let mut logical = 0u64;
+            for &(start, count) in exts {
+                if count == 0
+                    || start >= self.header.total_blocks
+                    || u64::from(start).saturating_add(u64::from(count))
+                        > u64::from(self.header.total_blocks)
+                {
+                    continue;
+                }
+                runs.push(Run {
+                    logical,
+                    physical: u64::from(start),
+                    length: u64::from(count),
+                    unwritten: false,
+                });
+                logical = logical.saturating_add(u64::from(count));
+            }
+            runs
+        };
+        let make_live = |path: String,
+                         name: String,
+                         file_id: u32,
+                         is_rsrc: bool,
+                         size: u64,
+                         mtime: Option<i64>,
+                         uid: u32,
+                         runs: Vec<Run>,
+                         complete: bool,
+                         missing_target: bool,
+                         hard_link: Option<u32>| {
+            let mut flags = Vec::new();
+            let mut details = vec![format!(
+                "live HFS{} catalog entry (CNID {file_id})",
+                if self.header.kind == crate::fs_mac::MacKind::HfsX {
+                    "X"
+                } else {
+                    "+"
+                }
+            )];
+            if is_rsrc {
+                flags.push("RESOURCE_FORK".into());
+                details.push("live resource fork".into());
+            }
+            if let Some(target_ino) = hard_link {
+                flags.push("HARD_LINK".into());
+                details.push(format!("hard link targeting private iNode{target_ino}"));
+            }
+            if missing_target {
+                flags.push("HARD_LINK_TARGET_MISSING".into());
+            }
+            if !complete {
+                flags.push("EXTENT_TREE_INCOMPLETE".into());
+            }
+            let damaged = missing_target || !complete;
+            Event {
+                attributes: None,
+                ino: Some(file_id),
+                generation: Some(u32::from(is_rsrc)),
+                size,
+                mtime,
+                uid: Some(uid),
+                deleted_at: None,
+                deleted_seq: None,
+                commit_time: None,
+                name,
+                name_evidence: vec![path.clone()],
+                path,
+                runs,
+                kind: "LIVE".into(),
+                status: if damaged { "PARTIAL" } else { "LIVE" }.into(),
+                trusted: !damaged,
+                evidence: Evidence {
+                    engine: Engine::Live,
+                    name_status: NameStatus::Verified,
+                    git_oid: None,
+                    name_hypotheses: Vec::new(),
+                    duplicate_group: None,
+                    orphan_map: None,
+                    confidence: "LIVE".into(),
+                    flags,
+                    size_known: true,
+                    size_exact: complete && !missing_target,
+                    variables: Vec::new(),
+                    details,
+                    reused_by: Vec::new(),
+                },
+            }
+        };
+        for f in &self.catalog.files {
+            if Some(f.parent_id) == priv_dir_id {
+                continue;
+            }
+            let Some(parent) =
+                catalog::folder_path(f.parent_id, &self.catalog.folders, &BTreeMap::new())
+            else {
+                continue;
+            };
+            let full_path = catalog::join_path(&parent, &f.name);
+            let name = crate::fs_mac::sanitize_component(&f.name);
+            let (target, hard_link, missing_target) = if f.is_hard_link() {
+                match self.private_inodes.get(&f.special) {
+                    Some(t) => (t, Some(f.special), false),
+                    None => (f, Some(f.special), true),
+                }
+            } else {
+                (f, None, false)
+            };
+            if crate::match_path::only_matches(only, &full_path, case_insensitive) {
+                let (exts, complete) = if missing_target {
+                    (Vec::new(), false)
+                } else {
+                    self.extents
+                        .resolve(target.file_id, L::FORK_TYPE_DATA, &target.data_fork)
+                };
+                let runs = to_runs(&exts);
+                out.push(make_live(
+                    full_path.clone(),
+                    name.clone(),
+                    f.file_id,
+                    false,
+                    target.data_fork.logical_size,
+                    f.mtime_unix(),
+                    f.owner_id,
+                    runs,
+                    complete || target.data_fork.logical_size == 0,
+                    missing_target,
+                    hard_link,
+                ));
+            }
+            if !missing_target && !target.resource_fork.is_empty() {
+                let rsrc_path = format!("{full_path}.rsrc");
+                if crate::match_path::only_matches(only, &rsrc_path, case_insensitive) {
+                    let (rexts, rcomplete) = self.extents.resolve(
+                        target.file_id,
+                        L::FORK_TYPE_RESOURCE,
+                        &target.resource_fork,
+                    );
+                    let rruns = to_runs(&rexts);
+                    out.push(make_live(
+                        rsrc_path,
+                        format!("{name}.rsrc"),
+                        f.file_id,
+                        true,
+                        target.resource_fork.logical_size,
+                        f.mtime_unix(),
+                        f.owner_id,
+                        rruns,
+                        rcomplete,
+                        false,
+                        hard_link,
+                    ));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out
     }
 
     fn explain_reuse(&self, c: &mut Candidate) {
@@ -547,6 +726,7 @@ impl Volume {
         mut event: Event,
         out: &mut dyn Write,
     ) -> Result<Candidate> {
+        let is_live = event.is_live();
         let bs = u64::from(self.header.block_size);
         let total_blocks = event.size.div_ceil(bs);
         if total_blocks > u64::from(self.header.total_blocks) {
@@ -578,7 +758,15 @@ impl Volume {
             });
             let (read_off, is_damaged) = match mapped {
                 Some(pbn) if pbn < self.header.total_blocks => {
-                    if self.allocation.is_allocated(pbn) {
+                    let allocated = self.allocation.is_allocated(pbn);
+                    if is_live {
+                        if allocated {
+                            (self.header.block_byte_offset(pbn), false)
+                        } else {
+                            free_blocks += 1;
+                            (None, true)
+                        }
+                    } else if allocated {
                         (None, true)
                     } else {
                         free_blocks += 1;
@@ -609,12 +797,18 @@ impl Volume {
             }
             position += take;
         }
-        let incomplete = event
-            .evidence
-            .flags
-            .iter()
-            .any(|f| f == "EXTENT_TREE_INCOMPLETE" || f == "JOURNAL_CHECKSUM_BAD");
-        event.status = if !damage.is_empty() {
+        let incomplete = event.evidence.flags.iter().any(|f| {
+            f == "EXTENT_TREE_INCOMPLETE"
+                || f == "JOURNAL_CHECKSUM_BAD"
+                || f == "HARD_LINK_TARGET_MISSING"
+        });
+        event.status = if is_live {
+            if !damage.is_empty() || media.impaired() || incomplete {
+                "PARTIAL"
+            } else {
+                "LIVE"
+            }
+        } else if !damage.is_empty() {
             "PARTIAL"
         } else if media.impaired() || !event.trusted || incomplete {
             "UNVERIFIED"
@@ -627,7 +821,7 @@ impl Volume {
 
         Ok(Candidate {
             event,
-            free_block_ratio: if mapped_blocks == 0 {
+            free_block_ratio: if is_live || mapped_blocks == 0 {
                 0.0
             } else {
                 free_blocks as f64 / mapped_blocks as f64

@@ -7,8 +7,9 @@ Scan, filter and dump accept the same selectors. Repeat `--filter EXPR` to requi
 | `deleted>=TIME`, `deleted<TIME` | Inclusive lower and exclusive upper bounds. Use a UTC date, RFC 3339 instant, or signed Unix seconds. The deletion time falls back to the journal commit time. An unknown time fails a time predicate. |
 | `uid:NUMBER` | Exact unsigned numeric UID. Unknown owners fail. |
 | `path-prefix:TEXT` | Case-sensitive prefix of the displayed path, including %HH escapes. |
-| `engine:NAME` | journal, orphan, carve, auxiliary, directory (FAT and exFAT), snapshot (APFS), checkpoint (APFS), mft (NTFS). |
-| `status:NAME` | verified, partial, unverified, trimmed_suspect. |
+| `kind:NAME` (`state:NAME`) | `live`, `deleted` (`del`), `prev` (`prev_version`, `previous`). |
+| `engine:NAME` | live, journal, orphan, carve, auxiliary, directory (FAT and exFAT), snapshot (APFS), checkpoint (APFS), mft (NTFS). |
+| `status:NAME` | live, verified, partial, unverified, trimmed_suspect. |
 
 Engine and status values are case-insensitive. Quote time expressions in a shell to preserve comparison characters. Unknown keys and invalid values exit 2 before opening the image.
 
@@ -35,4 +36,11 @@ necrofs filter --source copy.img --filter status:unverified
 necrofs filter --source copy.img --filter status:trimmed_suspect
 necrofs filter --source copy.img --filter engine:journal --filter status:partial
 necrofs filter --source copy.img --uid 1000 --path-prefix /study/
+necrofs filter --source copy.img --filter kind:live
+necrofs filter --source copy.img --filter kind:deleted
+necrofs filter --source copy.img --filter kind:prev
+necrofs filter --source copy.img --filter engine:live
+necrofs filter --source copy.img --filter status:live
+necrofs scan --source copy.img --only '*.docx' --json
+necrofs dump --source copy.img --only /work/report.pdf --target restored
 ```

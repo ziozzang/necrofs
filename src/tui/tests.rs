@@ -1,6 +1,6 @@
 //! Drawing and keys without a terminal, so that they run on every system. Rows are made up.
 use super::{
-    app::{Action, App, Dialog, Place, Side},
+    app::{Action, App, Place, Side},
     engine::{Disk, Exported, Preflight, Probe, Reply, Slice, Target, Task, Trouble},
     lang::Lang,
     link::{DiskRow, Match, Opened, Seen},
@@ -324,18 +324,19 @@ fn folders_filters_and_order() {
         KeyCode::Down,
         KeyCode::Down,
         KeyCode::Down,
+        KeyCode::Down,
         KeyCode::Char(' '),
+        KeyCode::Right,
+        KeyCode::Char(' '),
+        KeyCode::Right,
+        KeyCode::Right,
+        KeyCode::Char(' '),
+        KeyCode::Right,
+        KeyCode::Char(' '),
+        KeyCode::Enter,
     ] {
         press(&mut app, code);
     }
-    for _ in 0..2 {
-        press(&mut app, KeyCode::Right);
-        if let Some(Dialog::Form(_)) = app.dialogs.last() {}
-    }
-    press(&mut app, KeyCode::Char(' '));
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Char(' '));
-    press(&mut app, KeyCode::Enter);
     assert_eq!(list(&app), ["photos/ 1 1"]);
     assert_eq!(app.list.as_ref().unwrap().marked, 3);
     press(&mut app, KeyCode::F(8));
@@ -471,7 +472,7 @@ fn an_older_console_gets_plain_lines_but_keeps_hangul() {
     let mut app = browsing(Lang::KO);
     app.charset = Charset::PlainLines;
     let text = show(&mut app, 80, 24);
-    assert!(text.contains("지워진 파일") && text.contains("+---"));
+    assert!(text.contains("파일: /") && text.contains("+---"));
     assert!(
         !text.contains(['═', '║', '╔', '─', '·', '►', '█']),
         "{text}"
@@ -514,7 +515,7 @@ fn the_mouse_reaches_rows_keys_and_menus() {
     };
     click(&mut app, "work");
     click(&mut app, "work");
-    assert!(show(&mut app, 100, 24).contains("Deleted: /work"));
+    assert!(show(&mut app, 100, 24).contains("Files: /work"));
     click(&mut app, "Time");
     assert_eq!(app.place, Place::Times);
     click(&mut app, "View");
@@ -1004,7 +1005,7 @@ fn an_exfat_volume_is_scanned_previewed_and_explained() {
     let progress = crate::progress::Progress::new(false);
     let catalog = dir.path().join("c.sqlite");
     for depth in [Depth::Quick, Depth::Full] {
-        let scanned = super::link::scan(&image, None, &catalog, depth, &progress).unwrap();
+        let scanned = super::link::scan(&image, None, &catalog, depth, &[], &progress).unwrap();
         assert_eq!(scanned.rows.len(), 1);
         let row = &scanned.rows[0];
         assert_eq!(row.event.status, "UNVERIFIED");
@@ -1055,7 +1056,7 @@ fn an_ntfs_volume_is_scanned_previewed_and_explained() {
     let progress = crate::progress::Progress::new(false);
     let catalog = dir.path().join("ntfs.sqlite");
     for depth in [Depth::Quick, Depth::Full] {
-        let scanned = super::link::scan(&image, None, &catalog, depth, &progress).unwrap();
+        let scanned = super::link::scan(&image, None, &catalog, depth, &[], &progress).unwrap();
         assert_eq!(scanned.rows.len(), 1);
         let row = &scanned.rows[0];
         assert_eq!(row.event.evidence.confidence, "MFT_RESIDENT");

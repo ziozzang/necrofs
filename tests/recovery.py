@@ -22,11 +22,12 @@ def gate(binary, folder, tmp, scenario):
         args = ["--source", img, "--catalog", db]
         if scenario != "S6":
             report = json.loads(run(binary, "scan", *args, "--json"))
-            assert report["candidates"] == len(gold["files"])
+            assert report["deleted_files"] == len(gold["files"])
             if scenario == "S4":
                 assert report["needs_recovery"] and report["replayed_blocks"] > 0
         run(binary, "dump", *args, "--target", target)
-        rows = json.loads((target/"manifest.json").read_text())["files"]
+        all_rows = json.loads((target/"manifest.json").read_text())["files"]
+        rows = [r for r in all_rows if r["kind"] != "LIVE"]
         assert len(rows) == len(gold["files"])
         by_path = {r["path"]: r for r in rows}
         before = json.loads((FIX/gold["variant"]/"expected.json").read_text())
@@ -46,12 +47,12 @@ def gate(binary, folder, tmp, scenario):
             assert sha(path) == r["content_sha256"] == f["sha256"]
             assert path.stat().st_size == f["size"] and int(path.stat().st_mtime)==epoch
         with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
-            assert conn.execute("select count(*) from candidates").fetchone()[0] == len(rows)
+            assert conn.execute("select count(*) from candidates where kind != 'LIVE'").fetchone()[0] == len(rows)
             for table in ("journal_tx","journal_inode_versions","journal_dirents"):
                 assert conn.execute(f"select count(*) from {table}").fetchone()[0] > 0
             if scenario=="S8":
                 live = gold["live_reuse"]
-                assert not conn.execute("select 1 from candidates where ino=? and generation=?",
+                assert not conn.execute("select 1 from candidates where kind != 'LIVE' and ino=? and generation=?",
                                         (live["ino"],live["generation"])).fetchone()
         print(f'{gold["variant"]}/{scenario}: {len(rows)} names, hashes and mtimes match, zero false successes.')
     finally:
