@@ -67,6 +67,7 @@ pub(crate) mod part_format;
 pub mod part_resize;
 mod progress;
 mod recover;
+pub mod report;
 mod safety;
 mod schema;
 pub mod smart;

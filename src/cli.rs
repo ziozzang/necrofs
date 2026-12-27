@@ -170,6 +170,10 @@ pub(crate) enum Cmd {
     Diff(crate::diff::DiffArgs),
     /// Extract forensic OS artifacts (SQLite deleted rows, .lnk, .pf, .evtx, Registry, Zone.Identifier, com.apple.quarantine) strictly read-only.
     Artifacts(crate::artifacts::ArtifactsArgs),
+    /// Carve deleted files from unallocated free space across supported filesystems and raw images (strictly read-only).
+    Carve(crate::forensics::carve_uni::CarveArgs),
+    /// Generate a self-contained offline HTML or Markdown forensic case report (strictly read-only).
+    Report(crate::report::ReportArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -335,6 +339,9 @@ pub(crate) struct Scan {
     /// Perform case-insensitive matching for --grep.
     #[cfg_attr(feature = "cli", arg(long, requires = "grep"))]
     pub grep_ignore_case: bool,
+    /// Apply YARA-lite rule file(s) (repeatable); flags matching files with YARA_MATCH and records matched rule names.
+    #[cfg_attr(feature = "cli", arg(long = "rules", value_name = "PATH"))]
+    pub rules: Vec<PathBuf>,
     /// Require a predicate (repeat for AND). See agent-guide filters for grammar.
     #[cfg_attr(
         feature = "cli",
@@ -803,6 +810,22 @@ const HELP: &[ManualEntry] = &[
         "--source disk.img --json",
         "--source disk.img --partition 1 --kind sqlite --json",
         "--source http://127.0.0.1:8080/disk.img --partition 1 --kind all"
+    ),
+    entry!(
+        "carve",
+        "Carves deleted files across FAT/exFAT, NTFS, HFS+/HFSX, XFS, Ext, and raw unformatted or corrupted images strictly read-only (0 bytes written; permitted in --agent mode). Automatically skips live allocated ranges via allocation bitmaps when available (pass --include-allocated to scan all bytes). Emits honest CARVED / UNVERIFIED status with exact offset, validated size, SHA-256/SHA-1/MD5, and optional --out extraction with manifest.json and SHA256SUMS.",
+        "outputs",
+        "--source disk.img --json",
+        "--source disk.img --partition 1 --types pdf,png,jpg,zip,sqlite --out carved",
+        "--source raw.img --include-allocated --max-files 100 --json"
+    ),
+    entry!(
+        "report",
+        "Generates a single self-contained offline HTML or Markdown forensic case report strictly read-only (0 bytes written; permitted in --agent mode). Inline CSS only, zero external CDN/JS/fonts, print-friendly, and strictly HTML-escapes all filenames, paths, artifact strings, and rule metadata. Optionally includes --before diff & ransomware suspects, --rules YARA-lite matches, --include-artifacts, --include-check, and --include-smart.",
+        "outputs",
+        "--source disk.img --out case.html",
+        "--source after.img --before before.img --out case.html --rules ioc.yar --include-artifacts --include-check",
+        "--source disk.img --out case.md --format markdown --json"
     ),
 ];
 

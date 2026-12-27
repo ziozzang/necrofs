@@ -276,6 +276,7 @@ fn build_scan_args(
         exclude_hashset: None,
         grep: None,
         grep_ignore_case: false,
+        rules: Vec::new(),
         predicates: Vec::new(),
         max_inferred_files: None,
         max_inferred_bytes: None,
@@ -538,6 +539,87 @@ fn collect_candidates(source_path: &Path, req: &CollectRequest<'_>) -> Result<Co
         rows,
         warnings,
         partial,
+    })
+}
+
+/// Collected scan payload handed to `necrofs report`.
+pub(crate) struct ReportScanData {
+    pub filesystem: String,
+    pub container: Option<String>,
+    pub rows: Vec<Candidate>,
+    pub warnings: Vec<String>,
+}
+
+/// Collect candidates for `necrofs report` strictly read-only, optionally applying YARA-lite rules.
+pub(crate) fn scan_for_report(
+    source_path: &Path,
+    partition: Option<u32>,
+    offset: Option<u64>,
+    length: Option<u64>,
+    rules: Option<&crate::forensics::yara::RuleSet>,
+) -> Result<ReportScanData> {
+    let mut collected = collect_candidates(
+        source_path,
+        &CollectRequest {
+            partition,
+            offset,
+            length,
+            only: &[],
+            quick: false,
+            catalog: None,
+            filters: &[],
+        },
+    )?;
+    if let Some(ruleset) = rules
+        && !collected.rows.is_empty()
+    {
+        let region = make_selection(partition, offset, length);
+        let (src, mut reader) = region.open(source_path)?;
+        src.access()?;
+        let progress = silent_progress();
+        let is_fat = crate::fs_fat::app::is_fat(&reader);
+        let is_mac = !is_fat && crate::fs_mac::app::is_mac(&reader);
+        let is_ntfs = !is_fat && !is_mac && crate::fs_ntfs::app::is_ntfs(&reader);
+        let is_xfs = !is_fat && !is_mac && !is_ntfs && crate::fs_xfs::app::is_xfs(&reader);
+        let is_btrfs =
+            !is_fat && !is_mac && !is_ntfs && !is_xfs && crate::fs_btrfs::app::is_btrfs(&reader);
+        let is_f2fs = !is_fat
+            && !is_mac
+            && !is_ntfs
+            && !is_xfs
+            && !is_btrfs
+            && crate::fs_f2fs::app::is_f2fs(&reader);
+        let ext_fs = if !is_fat && !is_mac && !is_ntfs && !is_xfs && !is_btrfs && !is_f2fs {
+            Some(crate::fs_ext::superblock::Superblock::read(&mut reader)?)
+        } else {
+            None
+        };
+        crate::forensics::apply_yara_rules(ruleset, &mut collected.rows, |event, mut out| {
+            if is_fat {
+                crate::fs_fat::app::stream(&mut reader, event, out, &progress).map(|_| ())
+            } else if is_mac {
+                crate::fs_mac::app::stream(&mut reader, event, out, &progress).map(|_| ())
+            } else if is_ntfs {
+                crate::fs_ntfs::app::stream(&mut reader, event, out, &progress).map(|_| ())
+            } else if is_xfs {
+                crate::fs_xfs::app::stream(&mut reader, event, out, &progress).map(|_| ())
+            } else if is_btrfs {
+                crate::fs_btrfs::app::stream(&mut reader, event, out, &progress).map(|_| ())
+            } else if is_f2fs {
+                crate::fs_f2fs::app::stream(&mut reader, event, out, &progress).map(|_| ())
+            } else {
+                let fs = ext_fs.as_ref().expect("ext superblock present");
+                let mut rec =
+                    crate::fs_ext::recovery::Recovery::for_dump(&mut reader, fs, &progress)?;
+                rec.stream(event, &mut out).map(|_| ())
+            }
+        })?;
+    }
+    Ok(ReportScanData {
+        filesystem: collected.filesystem,
+        container: collected.container,
+        rows: collected.rows,
+        warnings: collected.warnings,
     })
 }
 
@@ -1798,4 +1880,22 @@ pub mod artifacts {
         ArtifactKind, ArtifactOptions, ArtifactsReport, evtx, extract_artifacts, lnk, prefetch,
         provenance, registry, sqlite,
     };
+}
+
+/// Pure-Rust YARA-lite rule parsing and bounded-memory streaming matching.
+pub mod yara {
+    pub use crate::forensics::yara::{RuleSet, RuleSetMatcher, YaraMatch, YaraRuleMeta};
+}
+
+/// Universal strictly read-only unallocated-space file carving across supported filesystems and raw images.
+pub mod carve {
+    pub use crate::forensics::carve_uni::{
+        CarveOptions, CarveReport, CarvedFile, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_FILES,
+        SUPPORTED_TYPES, carve_image,
+    };
+}
+
+/// Offline single-file HTML and Markdown forensic case reporting.
+pub mod report {
+    pub use crate::report::{ReportFormat, ReportOptions, ReportSummary, generate_report};
 }

@@ -652,9 +652,9 @@ pub(crate) fn targeted_scan(opts: Scan, output: crate::agent::Output, list: bool
     let (mut input, mut history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(&opts) || crate::forensics::needs_yara_filter(&opts) {
         let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
-        crate::forensics::filter_by_grep(&opts, &mut rows, &mut recovery)?;
+        crate::forensics::apply_content_selectors(&opts, &selectors, &mut rows, &mut recovery)?;
     }
     push_no_match(&rows, &mut history.journal.warnings);
     report_targeted(
@@ -837,9 +837,9 @@ pub(crate) fn quick_scan(opts: Scan, output: crate::agent::Output) -> Result<()>
     let (mut input, history, mut rows) = (quick.input, quick.history, quick.rows);
     rows.retain(|c| catalog::selected(&opts, c));
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(&opts) || crate::forensics::needs_yara_filter(&opts) {
         let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
-        crate::forensics::filter_by_grep(&opts, &mut rows, &mut recovery)?;
+        crate::forensics::apply_content_selectors(&opts, &selectors, &mut rows, &mut recovery)?;
     }
     rows.sort_by(|a, b| {
         b.event
@@ -1039,9 +1039,14 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
     let found = full_inventory(&opts, list, &progress, |_| ())?;
     let (mut input, digest, mut view) = (found.input, found.digest, found.view);
     crate::forensics::apply_post_selectors(&opts, &selectors, &mut view.rows);
-    if opts.grep.is_some() {
+    if crate::forensics::needs_content_scan(&opts) || crate::forensics::needs_yara_filter(&opts) {
         let mut recovery = Recovery::for_dump(&mut input.reader, &input.fs, &progress)?;
-        crate::forensics::filter_by_grep(&opts, &mut view.rows, &mut recovery)?;
+        crate::forensics::apply_content_selectors(
+            &opts,
+            &selectors,
+            &mut view.rows,
+            &mut recovery,
+        )?;
     }
     let limits_reached = found.limits_reached;
     let metadata_view = metadata_view(view.dirty);
@@ -1093,6 +1098,7 @@ pub(crate) fn scan(opts: Scan, output: crate::agent::Output, list: bool) -> Resu
             "inferred_from_free_space":view.rows.iter().filter(|c| !matches!(c.event.evidence.engine, history::Engine::Journal | history::Engine::Live)).count(),
             "needs_recovery":view.dirty,"replayed_blocks":view.replayed,"warnings":view.warnings});
         merge(&mut report, coverage);
+        crate::forensics::attach_yara_summary(&opts, &mut report, &view.rows);
         output.report(&report)
     } else {
         for w in &view.warnings {
@@ -1328,9 +1334,16 @@ pub(crate) fn export_files(
         mark_read_errors(&input.reader, &mut history, &mut rows);
         rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
         crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut rows);
-        if opts.scan.grep.is_some() {
+        if crate::forensics::needs_content_scan(&opts.scan)
+            || crate::forensics::needs_yara_filter(&opts.scan)
+        {
             let mut recovery = Recovery::new(&mut input.reader, &input.fs, &history.journal)?;
-            crate::forensics::filter_by_grep(&opts.scan, &mut rows, &mut recovery)?;
+            crate::forensics::apply_content_selectors(
+                &opts.scan,
+                &selectors,
+                &mut rows,
+                &mut recovery,
+            )?;
         }
         push_no_match(&rows, &mut history.journal.warnings);
         let plan = destination.plan(opts, &mut rows.iter(), &history.journal.warnings, 0)?;
@@ -1401,15 +1414,18 @@ pub(crate) fn export_files(
     })?;
     let (digest, mut view, mut plan) = (found.digest, found.view, found.plan);
     crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut view.rows);
-    let mut recovery = if opts.scan.grep.is_some() || !opts.dry_run {
+    let mut recovery = if crate::forensics::needs_content_scan(&opts.scan) || !opts.dry_run {
         Some(Recovery::for_dump(&mut input.reader, &input.fs, progress)?)
     } else {
         None
     };
     if let Some(ref mut rec) = recovery {
-        crate::forensics::filter_by_grep(&opts.scan, &mut view.rows, rec)?;
+        crate::forensics::apply_content_selectors(&opts.scan, &selectors, &mut view.rows, rec)?;
     }
-    if crate::forensics::needs_hash_filter(&opts.scan) || opts.scan.grep.is_some() {
+    if crate::forensics::needs_hash_filter(&opts.scan)
+        || crate::forensics::needs_content_scan(&opts.scan)
+        || crate::forensics::needs_yara_filter(&opts.scan)
+    {
         plan = destination.plan(
             opts,
             &mut view.rows.iter().filter(|c| wanted(c)),

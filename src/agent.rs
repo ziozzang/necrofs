@@ -119,6 +119,14 @@ impl Output {
                 "outputs",
                 "Review extracted OS artifacts, deleted SQLite record provenance (FREELIST/UNALLOCATED_CELL/WAL_FRAME), Run/RunOnce persistence entries, and Zone.Identifier/quarantine URLs.",
             ),
+            "carve" => (
+                "outputs",
+                "Review carved files (always confidence CARVED and status UNVERIFIED), offsets, validated lengths, hashes, and any allocation-bitmap fallback warnings.",
+            ),
+            "report" => (
+                "outputs",
+                "Review the generated offline HTML or Markdown forensic report path, summary counts, anomalies, YARA matches, and warnings.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -809,6 +817,9 @@ mod tests {
             "artifacts",
             "REMOTE_SOURCE_READONLY",
             "PARTITION_TOO_SMALL",
+            "YARA_MATCH",
+            "carve",
+            "report",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

@@ -395,9 +395,10 @@ pub(crate) fn selected(opts: &Scan, c: &Candidate) -> bool {
         Predicate::Engine(engine) => &e.evidence.engine == engine,
         Predicate::Kind(kind) => &e.kind == kind,
         Predicate::Flag(flag)
-            if flag.eq_ignore_ascii_case(crate::forensics::FLAG_HASHSET_MATCH) =>
+            if flag.eq_ignore_ascii_case(crate::forensics::FLAG_HASHSET_MATCH)
+                || flag.eq_ignore_ascii_case(crate::forensics::FLAG_YARA_MATCH) =>
         {
-            // Evaluated after dynamic hashset matching in forensics::apply_post_selectors.
+            // Evaluated after dynamic hashset/YARA matching in forensics::apply_post_selectors / apply_content_selectors.
             true
         }
         other => crate::forensics::matches_predicate(other, c),

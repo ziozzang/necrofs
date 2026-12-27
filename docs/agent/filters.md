@@ -9,7 +9,7 @@ Scan, filter and dump accept the same selectors. Repeat `--filter EXPR` to requi
 | `size>=BYTES`, `size<=BYTES` | Inclusive logical byte bounds; accepts `KiB`, `MiB`, `GiB`, `TiB`. |
 | `ext:pdf,docx` | Case-insensitive comma-separated extension list (leading dot optional). |
 | `mime:image/*`, `mime:application/pdf` | Case-insensitive MIME filter matching detected magic bytes or extension fallback. |
-| `flag:NAME` | Match a forensic or evidence flag such as `TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`, or `HASHSET_MATCH`. |
+| `flag:NAME` | Match a forensic or evidence flag such as `TIMESTOMP_SUSPECT`, `HIGH_ENTROPY_MISMATCH`, `EXT_MIME_MISMATCH`, `HASHSET_MATCH`, or `YARA_MATCH`. |
 | `uid:NUMBER` | Exact unsigned numeric UID. Unknown owners fail. |
 | `path-prefix:TEXT` | Case-sensitive prefix of the displayed path, including %HH escapes. |
 | `kind:NAME` (`state:NAME`) | `live`, `deleted` (`del`), `prev` (`prev_version`, `previous`). |
@@ -22,6 +22,7 @@ Additional forensic selectors on `scan`, `filter`, and `dump`:
 - `--hashset FILE`: select only files whose SHA-256, SHA-1, or MD5 appears in `FILE` (blank lines and `#` comments ignored) and add `HASHSET_MATCH`.
 - `--exclude-hashset FILE`: exclude known-good hashes (NSRL-style whitelist).
 - `--grep PATTERN` (with optional `--grep-ignore-case`): stream-search candidate file contents without writing files to disk.
+- `--rules PATH` (repeatable): evaluate YARA-lite rules against candidate file contents, flag matching files with `YARA_MATCH`, and record rule names in `yara_matches` (combine with `--filter flag:YARA_MATCH` to select only hits).
 
 ```sh
 necrofs filter --source copy.img --uid 1000
@@ -44,6 +45,7 @@ necrofs filter --source copy.img --filter flag:HIGH_ENTROPY_MISMATCH
 necrofs filter --source copy.img --filter flag:EXT_MIME_MISMATCH
 necrofs filter --source copy.img --hashset iocs.txt --exclude-hashset nsrl.txt
 necrofs filter --source copy.img --grep secret --grep-ignore-case
+necrofs filter --source copy.img --rules ioc.yar --filter flag:YARA_MATCH
 necrofs filter --source copy.img --filter uid:1000
 necrofs filter --source copy.img --filter path-prefix:/study/
 necrofs filter --source copy.img --filter engine:journal
