@@ -413,9 +413,9 @@ fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 #[test]
 fn english_is_the_default_and_results_do_not_depend_on_the_language() {
     let mut results = Vec::new();
-    // A Japanese system has no translation and gets English. --lang wins over the system.
+    // A Swedish system has no translation and gets English. --lang wins over the system.
     for (args, lang, english) in [
-        (&["tui", "--source", "disk.img"][..], "ja_JP.UTF-8", true),
+        (&["tui", "--source", "disk.img"][..], "sv_SE.UTF-8", true),
         (
             &["tui", "--lang", "ko", "--source", "disk.img"],
             "en_US.UTF-8",
