@@ -1400,8 +1400,12 @@ fn real_xfs_interop() {
 
     let dev = devices_json(&img, "xfs devices");
     assert!(
-        dev.to_string().to_ascii_lowercase().contains("xfs"),
-        "xfs devices: {dev}"
+        dev["regions"]
+            .as_array()
+            .is_some_and(|rs| rs.iter().any(|r| r["fs"]
+                .as_str()
+                .is_some_and(|fs| fs.to_ascii_lowercase().contains("xfs")))),
+        "xfs devices did not report an xfs region: {dev}"
     );
     let _ = inspect_json(&img, None, populated, "xfs inspect");
     let _ = check_ok(&img, None, "xfs check");
@@ -1433,8 +1437,12 @@ fn real_btrfs_interop() {
 
     let dev = devices_json(&img, "btrfs devices");
     assert!(
-        dev.to_string().to_ascii_lowercase().contains("btrfs"),
-        "btrfs devices: {dev}"
+        dev["regions"]
+            .as_array()
+            .is_some_and(|rs| rs.iter().any(|r| r["fs"]
+                .as_str()
+                .is_some_and(|fs| fs.to_ascii_lowercase().contains("btrfs")))),
+        "btrfs devices did not report a btrfs region: {dev}"
     );
     let _ = inspect_json(&img, None, true, "btrfs inspect");
     let _ = check_ok(&img, None, "btrfs check");
@@ -1460,8 +1468,12 @@ fn real_f2fs_interop() {
 
     let dev = devices_json(&img, "f2fs devices");
     assert!(
-        dev.to_string().to_ascii_lowercase().contains("f2fs"),
-        "f2fs devices: {dev}"
+        dev["regions"]
+            .as_array()
+            .is_some_and(|rs| rs.iter().any(|r| r["fs"]
+                .as_str()
+                .is_some_and(|fs| fs.to_ascii_lowercase().contains("f2fs")))),
+        "f2fs devices did not report an f2fs region: {dev}"
     );
     let _ = inspect_json(&img, None, false, "f2fs inspect");
     let _ = check_ok(&img, None, "f2fs check");

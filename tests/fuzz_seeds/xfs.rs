@@ -58,7 +58,7 @@ impl XfsBuilder {
         let inodesize = 512u16;
         let inopblock = (blocksize / u32::from(inodesize)) as u16;
         let inopblog = inopblock.trailing_zeros() as u8;
-        let agblklog = (64u32 - (agblocks - 1).leading_zeros()).max(1) as u8;
+        let agblklog = (32u32 - (agblocks - 1).leading_zeros()).max(1) as u8;
         let dblocks = u64::from(agcount) * u64::from(agblocks);
         let total_bytes = (dblocks * u64::from(blocksize)) as usize;
         let uuid = [
