@@ -3,6 +3,25 @@
 
 pub(super) const TABLE: &[(&str, &str)] = &[
     (crate::tui::help::TEXT, HELP),
+    ("PAUSED", "已暂停"),
+    ("STALLED", "停滞"),
+    ("ETA", "剩余"),
+    (
+        "Live scan started. Browse and recover while scanning (z pause, Z stop).",
+        "已开始实时扫描。扫描时可浏览和恢复文件（z 暂停，Z 停止）。",
+    ),
+    ("Scan paused (z to resume).", "扫描已暂停（按 z 继续）。"),
+    ("Scan resumed.", "扫描已继续。"),
+    ("Scan paused briefly for recovery...", "为恢复文件暂缓扫描…"),
+    (
+        "Scan stopped. Found files kept for browsing and recovery.",
+        "扫描已停止。已发现的文件仍可浏览和恢复。",
+    ),
+    (
+        "Scanning... found files will appear here as they are discovered.",
+        "正在扫描…发现的文件会实时显示在这里。",
+    ),
+    ("Stopping scan...", "正在停止扫描…"),
     ("layout notes", "结构说明"),
     (
         "Only the first part of the disk was searched. The last row searches all of it.",

@@ -104,6 +104,9 @@ Options:
       --full
           Full scan (the default): hash the source, read the journal, then search orphan maps and all free space. Builds the catalog and resumes an interrupted scan of the same source
 
+      --stream
+          Stream NDJSON file, progress (rate, elapsed, ETA), and summary events as candidates are discovered. Allowed in --agent mode
+
   -h, --help
           Print help (see a summary with '-h')
 

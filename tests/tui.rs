@@ -581,18 +581,16 @@ fn a_stopped_scan_leaves_nothing_behind() {
     t.see(&["대상 확인과 검사"]);
     t.send(DOWN);
     t.send("\r");
-    t.see(&["원본 전체 해시 계산", "Esc 멈춤"]);
+    t.see(&["실시간 검사", "B/s", "(4K)", "%"]);
     t.shot("14-progress");
-    t.send("\x1b");
-    t.see(&["지금 하는 일을 멈출까요"]);
-    t.send("\x1b[D\r"); // the safe answer is preselected
+    t.send("Z");
     t.see(&["검사를 멈췄습니다"]);
     // Ending during another scan also cleans up.
     t.send(F[2]);
     t.see(&["대상 확인과 검사"]);
     t.send(DOWN);
     t.send("\r");
-    t.see(&["원본 전체 해시 계산"]);
+    t.see(&["실시간 검사", "B/s"]);
     // SAFETY: the process group belongs to the child started above.
     assert_eq!(unsafe { libc::kill(t.child.id() as i32, libc::SIGTERM) }, 0);
     let (code, _) = t.finish();

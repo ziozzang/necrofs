@@ -1299,6 +1299,7 @@ mod tests {
             || Ok(exe.clone()),
             Output {
                 agent: false,
+                stream: false,
                 command: "update",
             },
         )
@@ -1360,6 +1361,7 @@ mod tests {
             || Ok(exe.clone()),
             Output {
                 agent: false,
+                stream: false,
                 command: "update",
             },
         )

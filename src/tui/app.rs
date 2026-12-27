@@ -310,6 +310,13 @@ pub(super) struct App {
     /// Disks plugged in while the screen was open.
     pub fresh: HashMap<PathBuf, Instant>,
     samples: VecDeque<(Instant, usize, u64)>,
+    pub telemetry: crate::progress::Telemetry,
+    manual_pause: bool,
+    paused_for_job: bool,
+    keep_stream_on_stop: bool,
+    pub scan_partial: bool,
+    had_results_before_stream: bool,
+    carried_marks: HashSet<Carried>,
 }
 
 /// How long a newly connected disk is pointed out.
@@ -409,6 +416,13 @@ impl App {
             candidate: None,
             fresh: HashMap::new(),
             samples: VecDeque::new(),
+            telemetry: crate::progress::Telemetry::new(0),
+            manual_pause: false,
+            paused_for_job: false,
+            keep_stream_on_stop: false,
+            scan_partial: false,
+            had_results_before_stream: false,
+            carried_marks: HashSet::new(),
         }
     }
 
@@ -427,7 +441,70 @@ impl App {
     }
 
     pub(super) fn task(&self) -> Option<Task> {
-        self.engine.job.as_ref().map(|j| j.task)
+        self.engine
+            .job
+            .as_ref()
+            .or(self.engine.scan_job.as_ref())
+            .map(|j| j.task)
+    }
+
+    pub(super) fn scan_running(&self) -> bool {
+        self.engine.scan_job.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn scan_paused(&self) -> bool {
+        self.engine
+            .scan_job
+            .as_ref()
+            .is_some_and(|j| j.monitor.is_paused())
+    }
+
+    fn pause_scan_for_job(&mut self) {
+        if let Some(job) = &self.engine.scan_job {
+            self.paused_for_job = true;
+            job.monitor.set_paused(true);
+            self.telemetry.set_paused(true);
+        }
+    }
+
+    fn resume_scan_after_job(&mut self) {
+        if self.paused_for_job {
+            self.paused_for_job = false;
+            if !self.manual_pause
+                && let Some(job) = &self.engine.scan_job
+            {
+                job.monitor.set_paused(false);
+                self.telemetry.set_paused(false);
+                self.say("Scan resumed.");
+            }
+        }
+    }
+
+    pub(super) fn toggle_scan_pause(&mut self) {
+        let Some(job) = &self.engine.scan_job else {
+            return;
+        };
+        self.manual_pause = !self.manual_pause;
+        let paused = self.manual_pause || self.paused_for_job;
+        job.monitor.set_paused(paused);
+        self.telemetry.set_paused(paused);
+        if self.manual_pause {
+            self.say("Scan paused (z to resume).");
+        } else if !self.paused_for_job {
+            self.say("Scan resumed.");
+        }
+    }
+
+    pub(super) fn stop_scan_keep(&mut self) {
+        let Some(job) = &self.engine.scan_job else {
+            return;
+        };
+        self.keep_stream_on_stop = true;
+        self.manual_pause = false;
+        self.paused_for_job = false;
+        job.monitor.stop();
+        self.say("Stopping scan...");
     }
 
     pub(super) fn say(&mut self, text: &'static str) {
@@ -477,11 +554,19 @@ impl App {
     /// Called before every drawing. Measures progress and forgets which disks were new.
     pub(super) fn tick(&mut self) {
         self.fresh.retain(|_, since| since.elapsed() < FRESH);
-        let Some(job) = &self.engine.job else {
+        let active = self.engine.scan_job.as_ref().or(self.engine.job.as_ref());
+        let Some(job) = active else {
             self.samples.clear();
             return;
         };
         let reading = job.monitor.read();
+        self.telemetry.set_paused(reading.paused);
+        self.telemetry.record_with_position(
+            reading.bytes_read,
+            reading.total_bytes,
+            reading.current_offset,
+            reading.block_size,
+        );
         let Some(phase) = reading.phases.last() else {
             return;
         };
@@ -591,6 +676,9 @@ impl App {
     pub(super) fn lose_with(&mut self, resume: Option<Depth>) {
         let l = self.lang;
         if let Some(job) = &self.engine.job {
+            job.monitor.stop();
+        }
+        if let Some(job) = &self.engine.scan_job {
             job.monitor.stop();
         }
         let others = match &self.disks {
@@ -1168,8 +1256,32 @@ impl App {
 
     fn start_scan_only(&mut self, depth: Depth, only: Vec<String>) {
         if let Some(probe) = &self.probe {
+            self.had_results_before_stream = self.found.is_some();
+            if let (Some(old), Some(list)) = (&self.found, &self.list) {
+                self.carried_marks = list
+                    .marked_rows()
+                    .iter()
+                    .map(|&i| carried(&old.rows[i]))
+                    .collect();
+            } else {
+                self.carried_marks.clear();
+            }
+            let mut empty_found = Findings::empty(depth, only.clone());
+            let list = Listing::new(&mut empty_found);
+            self.found = Some(empty_found);
+            self.list = Some(list);
+            self.traced = None;
+            (self.file_cursor, self.time_cursor) = Default::default();
+            self.place = Place::Files;
+            self.side = Side::Left;
+            self.manual_pause = false;
+            self.paused_for_job = false;
+            self.keep_stream_on_stop = false;
+            self.scan_partial = false;
+            self.telemetry = crate::progress::Telemetry::new(probe.target.region.len);
             self.engine
                 .scan(probe.target.clone(), self.catalog.clone(), depth, only);
+            self.say("Live scan started. Browse and recover while scanning (z pause, Z stop).");
         }
     }
 
@@ -1601,12 +1713,17 @@ impl App {
         };
         let folder = PathBuf::from(form.input(0));
         let portable = form.checks(0) == [true];
+        let is_partial = self.scan_running() || self.scan_partial;
         if let Some(order) = &mut self.order {
             order.folder = folder;
             order.portable = portable;
             self.check.ticket += 1;
             self.check.answer = None;
-            self.engine.check(self.check.ticket, order.clone());
+            if is_partial {
+                self.engine.check_partial(self.check.ticket, order.clone());
+            } else {
+                self.engine.check(self.check.ticket, order.clone());
+            }
         }
         self.show_check();
     }
@@ -1718,19 +1835,56 @@ impl App {
         }
     }
 
+    fn append_scan_batch(&mut self, batch: Vec<crate::fs_ext::recovery::Candidate>) {
+        if batch.is_empty() || self.lost.is_some() {
+            return;
+        }
+        let had_rows = self.found.as_ref().is_some_and(|f| !f.rows.is_empty());
+        let prev = self.current();
+        if let (Some(found), Some(list)) = (&mut self.found, &mut self.list) {
+            let offset = found.rows.len();
+            found.append_batch(batch, list);
+            if !self.carried_marks.is_empty() {
+                for i in offset..found.rows.len() {
+                    if self.carried_marks.contains(&carried(&found.rows[i])) {
+                        list.mark(found, i, true);
+                    }
+                }
+            }
+        }
+        if prev.is_some() {
+            self.show(prev);
+        } else if !had_rows && self.list.as_ref().is_some_and(|l| !l.items.is_empty()) {
+            self.file_cursor = Cursor::default();
+        }
+    }
+
     fn receive(&mut self, mut found: Findings) {
-        let kept: HashSet<Carried> = match (&self.found, &self.list) {
-            (Some(old), Some(list)) => list
-                .marked_rows()
-                .iter()
-                .map(|&i| carried(&old.rows[i]))
-                .collect(),
-            _ => HashSet::new(),
-        };
+        let mut kept = std::mem::take(&mut self.carried_marks);
+        if let (Some(old), Some(list)) = (&self.found, &self.list) {
+            kept.extend(list.marked_rows().iter().map(|&i| carried(&old.rows[i])));
+        }
+        let prev_filter = self.list.as_ref().map(|l| l.filter.clone());
+        let prev_sort = self
+            .list
+            .as_ref()
+            .map(|l| (l.sort, l.descending, l.newest_first, l.flat));
         let cursor = self
             .current()
             .and_then(|i| self.found.as_ref().map(|f| carried(&f.rows[i])));
         let mut list = Listing::new(&mut found);
+        if let Some(filter) = prev_filter
+            && filter.active()
+        {
+            list.filter = filter;
+        }
+        if let Some((sort, desc, newest, flat)) = prev_sort {
+            list.sort = sort;
+            list.descending = desc;
+            list.newest_first = newest;
+            list.flat = flat;
+        }
+        list.refilter(&mut found);
         let mut row = None;
         for i in 0..found.rows.len() {
             let id = carried(&found.rows[i]);
@@ -1891,6 +2045,9 @@ impl App {
             start,
             limit: WINDOW,
         };
+        if self.scan_running() {
+            self.pause_scan_for_job();
+        }
         self.engine.read(request);
     }
 
@@ -2144,7 +2301,7 @@ impl App {
             return;
         }
         self.message = None;
-        if let Some(task) = self.task() {
+        if let Some(task) = self.engine.job.as_ref().map(|j| j.task) {
             let asking = matches!(self.dialogs.last(), Some(Dialog::Form(f)) if matches!(f.id, FormId::Stop | FormId::Quit));
             if !asking {
                 if matches!(key.code, KeyCode::Esc | KeyCode::F(10)) {
@@ -2267,6 +2424,14 @@ impl App {
                     'D' if self.place == Place::Pick => Action::Diff,
                     'A' => Action::Artifacts,
                     'i' => Action::Forensic,
+                    'z' if self.scan_running() => {
+                        self.toggle_scan_pause();
+                        return;
+                    }
+                    'Z' if self.scan_running() => {
+                        self.stop_scan_keep();
+                        return;
+                    }
                     'P' if self.place == Place::Files => {
                         self.copy_to_disk_form();
                         return;
@@ -2403,7 +2568,7 @@ impl App {
         self.outcome(outcome);
     }
 
-    fn outcome(&mut self, outcome: Outcome) {
+    pub(super) fn outcome(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Stay => {}
             Outcome::Changed => {
@@ -2510,7 +2675,17 @@ impl App {
             (FormId::Mark, 0) => self.mark_matching(form.input(0), true),
             (FormId::Unmark, 0) => self.mark_matching(form.input(0), false),
             (FormId::Recover, 0) => match (&self.check.answer, self.order.take()) {
-                (Some(Ok(_)), Some(order)) => self.engine.export(order),
+                (Some(Ok(_)), Some(order)) => {
+                    if self.scan_running() {
+                        self.pause_scan_for_job();
+                        self.say("Scan paused briefly for recovery...");
+                        self.engine.export_partial(order);
+                    } else if self.scan_partial {
+                        self.engine.export_partial(order);
+                    } else {
+                        self.engine.export(order);
+                    }
+                }
                 (_, order) => {
                     self.order = order;
                     self.dialogs.push(Dialog::Form(form));
@@ -2601,7 +2776,7 @@ impl App {
             } else {
                 KeyCode::Down
             };
-            if self.task().is_some() {
+            if self.engine.job.is_some() {
                 return;
             }
             if self.preview.is_some() || !self.dialogs.is_empty() {
@@ -2650,12 +2825,12 @@ impl App {
                     self.act(MENUS[column].1[row].0);
                 }
             }
-            Hit::Title(column) if self.task().is_none() => match self.dialogs.last_mut() {
+            Hit::Title(column) if self.engine.job.is_none() => match self.dialogs.last_mut() {
                 Some(Dialog::Menu(c, r)) => (*c, *r) = (column, 0),
                 None if self.preview.is_none() => self.dialogs.push(Dialog::Menu(column, 0)),
                 _ => {}
             },
-            _ if dialog || self.task().is_some() || self.preview.is_some() => {}
+            _ if dialog || self.engine.job.is_some() || self.preview.is_some() => {}
             Hit::Act(action) => self.act(action),
             Hit::Panel(side) => self.side = side,
             Hit::Row(side, row) => {
@@ -2672,13 +2847,39 @@ impl App {
     // ---- replies from the engine ----
 
     pub(super) fn reply(&mut self, reply: Reply) {
-        let task = self.task();
-        let stopped = self
-            .engine
-            .job
-            .as_ref()
-            .is_some_and(|j| j.monitor.stopped());
-        if !matches!(
+        if let Reply::ScanBatch(batch) = reply {
+            self.append_scan_batch(batch);
+            return;
+        }
+        let is_scanned = matches!(reply, Reply::Scanned(_));
+        let from_scan_job = is_scanned && self.engine.scan_job.is_some();
+        let task = if from_scan_job {
+            self.engine.scan_job.as_ref().map(|j| j.task)
+        } else {
+            self.engine.job.as_ref().map(|j| j.task)
+        };
+        let stopped = if from_scan_job {
+            self.engine
+                .scan_job
+                .as_ref()
+                .is_some_and(|j| j.monitor.stopped())
+        } else {
+            self.engine
+                .job
+                .as_ref()
+                .is_some_and(|j| j.monitor.stopped())
+        };
+        if is_scanned {
+            if from_scan_job {
+                self.engine.scan_job = None;
+            } else {
+                self.engine.job = None;
+            }
+            self.manual_pause = false;
+            self.paused_for_job = false;
+            self.dialogs
+                .retain(|d| !matches!(d, Dialog::Form(f) if f.id == FormId::Stop));
+        } else if !matches!(
             reply,
             Reply::Disks(_) | Reply::Checked(..) | Reply::Health(..)
         ) {
@@ -2689,6 +2890,7 @@ impl App {
         }
         let l = self.lang;
         match reply {
+            Reply::ScanBatch(_) => unreachable!(),
             Reply::Disks(rows) => self.update_disks(rows),
             Reply::Health(path, report) => {
                 self.health.insert(path, Some(report));
@@ -2707,11 +2909,20 @@ impl App {
             Reply::Artifacts(result) => self.artifacts_reply(*result),
             Reply::Recognized(path, result) => self.recognized(path, result),
             // A disk that went away while it was being read gives no usable result.
-            Reply::Scanned(_) if self.lost.is_some() => {}
+            Reply::Scanned(_) if self.lost.is_some() => {
+                if !self.had_results_before_stream {
+                    (self.found, self.list, self.traced) = (None, None, None);
+                }
+                self.keep_stream_on_stop = false;
+            }
             Reply::Scanned(result)
                 if result.as_ref().as_ref().is_err_and(Trouble::gone) || self.target_gone() =>
             {
                 drop(result);
+                if !self.had_results_before_stream {
+                    (self.found, self.list, self.traced) = (None, None, None);
+                }
+                self.keep_stream_on_stop = false;
                 self.lose_with(match task {
                     Some(Task::Scan(depth)) => Some(depth),
                     _ => None,
@@ -2722,7 +2933,9 @@ impl App {
             Reply::Opened(path, result) => {
                 self.disk = Some(result.map_err(|t| (path, t)));
                 let slots = self.slots();
-                let usable: Vec<_> = (0..slots.len()).filter(|&i| self.usable(slots[i])).collect();
+                let usable: Vec<_> = (0..slots.len())
+                    .filter(|&i| self.usable(slots[i]))
+                    .collect();
                 self.slot_cursor.at = usable.first().copied().unwrap_or(0);
                 if !slots.is_empty() {
                     self.side = Side::Right;
@@ -2758,16 +2971,43 @@ impl App {
                 Err(t) => self.trouble(l.t("This range cannot be opened"), &t),
             },
             Reply::Scanned(result) => match *result {
-                Ok(found) => self.receive(found),
+                Ok(found) => {
+                    self.keep_stream_on_stop = false;
+                    self.scan_partial = false;
+                    self.receive(found);
+                }
+                Err(_) if stopped && self.keep_stream_on_stop => {
+                    self.keep_stream_on_stop = false;
+                    self.scan_partial = true;
+                    self.say("Scan stopped. Found files kept for browsing and recovery.");
+                }
                 Err(_) if stopped && link::RESUMES && task == Some(Task::Scan(Depth::Full)) => {
+                    if !self.had_results_before_stream {
+                        (self.found, self.list, self.traced) = (None, None, None);
+                    }
                     self.say("The scan was stopped. Progress is kept. Start a full scan to go on.");
                 }
-                Err(_) if stopped => self.say("The scan was stopped. The source is unchanged."),
-                Err(t) => self.trouble(l.t("The scan failed"), &t),
+                Err(_) if stopped => {
+                    if !self.had_results_before_stream {
+                        (self.found, self.list, self.traced) = (None, None, None);
+                    }
+                    self.say("The scan was stopped. The source is unchanged.");
+                }
+                Err(t) => {
+                    if !self.had_results_before_stream {
+                        (self.found, self.list, self.traced) = (None, None, None);
+                    }
+                    self.trouble(l.t("The scan failed"), &t);
+                }
             },
             Reply::Read(result) => {
+                self.resume_scan_after_job();
                 let row = result.as_ref().map(|slice| slice.row).ok();
-                if let Some(p) = self.preview.as_mut().filter(|p| row.is_none_or(|r| r == p.row)) {
+                if let Some(p) = self
+                    .preview
+                    .as_mut()
+                    .filter(|p| row.is_none_or(|r| r == p.row))
+                {
                     if stopped && result.is_err() {
                         if p.is_empty() {
                             self.preview = None;
@@ -2783,15 +3023,18 @@ impl App {
                     self.show_check();
                 }
             }
-            Reply::Exported(result) => match result {
-                Ok(done) => self.exported(&done),
-                Err(_) if stopped => self.say("Recovery was stopped. The unfinished folder was removed and nothing was produced.",
-                ),
-                Err(t) => self.trouble(
-                    l.t("Recovery failed. No result folder was created"),
-                    &t,
-                ),
-            },
+            Reply::Exported(result) => {
+                self.resume_scan_after_job();
+                match result {
+                    Ok(done) => self.exported(&done),
+                    Err(_) if stopped => self.say("Recovery was stopped. The unfinished folder was removed and nothing was produced.",
+                    ),
+                    Err(t) => self.trouble(
+                        l.t("Recovery failed. No result folder was created"),
+                        &t,
+                    ),
+                }
+            }
         }
     }
 }

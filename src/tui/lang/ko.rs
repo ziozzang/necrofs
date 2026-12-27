@@ -2,6 +2,31 @@
 
 pub(super) const TABLE: &[(&str, &str)] = &[
     (crate::tui::help::TEXT, HELP),
+    ("PAUSED", "일시정지"),
+    ("STALLED", "정체됨"),
+    ("ETA", "남음"),
+    (
+        "Live scan started. Browse and recover while scanning (z pause, Z stop).",
+        "실시간 검사를 시작했습니다. 탐색·복구 가능 (z 일시정지, Z 중지).",
+    ),
+    (
+        "Scan paused (z to resume).",
+        "검사를 일시정지했습니다 (z로 재개).",
+    ),
+    ("Scan resumed.", "검사를 재개했습니다."),
+    (
+        "Scan paused briefly for recovery...",
+        "복구를 위해 검사를 잠시 멈추는 중…",
+    ),
+    (
+        "Scan stopped. Found files kept for browsing and recovery.",
+        "검사를 멈췄습니다. 찾은 파일은 계속 탐색·복구할 수 있습니다.",
+    ),
+    (
+        "Scanning... found files will appear here as they are discovered.",
+        "검사 중… 찾은 파일이 발견되는 대로 여기에 나타납니다.",
+    ),
+    ("Stopping scan...", "검사 멈추는 중…"),
     ("layout notes", "구조 참고"),
     (
         "Only the first part of the disk was searched. The last row searches all of it.",

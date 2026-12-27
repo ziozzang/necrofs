@@ -39,6 +39,7 @@ const PROHIBITIONS: [&str; 2] = [
 #[derive(Clone, Copy)]
 pub(crate) struct Output {
     pub agent: bool,
+    pub stream: bool,
     pub command: &'static str,
 }
 
@@ -65,6 +66,30 @@ impl Output {
     }
 
     pub(crate) fn report(self, data: &impl Serialize) -> Result<()> {
+        if self.stream && self.command == "scan" {
+            let val = serde_json::to_value(data)?;
+            if self.agent
+                && let Some(warnings) = val["warnings"].as_array()
+            {
+                for message in warnings.iter().filter_map(Value::as_str) {
+                    self.warning(message)?;
+                }
+            }
+            let mut summary = val.clone();
+            if let Some(obj) = summary.as_object_mut() {
+                obj.insert("event".into(), json!("summary"));
+            }
+            crate::json(&summary)?;
+            if !self.agent {
+                return Ok(());
+            }
+            let mut actions = val["next_actions"].as_array().cloned().unwrap_or_default();
+            actions.push(json!({"why":"Interpret the evidence for each candidate.","command":"necrofs agent-guide status"}));
+            return crate::json(
+                &json!({"event":"result","schema":1,"ok":true,"exit_code":0,"summary":val,
+                "next_actions":actions,"do_not":PROHIBITIONS}),
+            );
+        }
         if !self.agent {
             return crate::json(data);
         }

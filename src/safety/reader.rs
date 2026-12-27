@@ -2,7 +2,14 @@ use super::platform::{Fault, Identify, Input, ReadOnlyInput};
 use crate::disk::remote::RemoteReader;
 use crate::error::{Error, Result};
 use serde::Serialize;
-use std::{io, path::Path, sync::Arc};
+use std::{
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 
 /// Underlying random-access read-only source: either a local OS handle or a remote HTTP/HTTPS range reader.
 pub(crate) enum Backing {
@@ -85,6 +92,10 @@ pub struct BlockReader {
     raw_total: u64,
     pub(crate) length: u64,
     pub(crate) bad_ranges: Vec<BadRange>,
+    /// Optional shared byte counter incremented on reads for live throughput telemetry.
+    read_counter: Option<Arc<AtomicU64>>,
+    /// Optional shared byte offset updated on reads for live block-position telemetry.
+    offset_counter: Option<Arc<AtomicU64>>,
 }
 
 impl BlockReader {
@@ -111,6 +122,26 @@ impl BlockReader {
         }
         .open(path.as_ref())
         .map(|(_, reader)| reader)
+    }
+
+    /// Attach (or detach) an atomic byte counter updated as bytes are read from the source.
+    pub(crate) fn set_read_counter(&mut self, counter: Option<Arc<AtomicU64>>) {
+        self.read_counter = counter;
+    }
+
+    /// Attach (or detach) an atomic offset counter updated to the end of each read range.
+    pub(crate) fn set_offset_counter(&mut self, counter: Option<Arc<AtomicU64>>) {
+        self.offset_counter = counter;
+    }
+
+    #[inline]
+    fn note_read(&self, end_offset: u64, bytes: usize) {
+        if let Some(counter) = &self.read_counter {
+            counter.fetch_add(bytes as u64, Relaxed);
+        }
+        if let Some(offset) = &self.offset_counter {
+            offset.store(end_offset, Relaxed);
+        }
     }
 
     /// Readable length in bytes of the current view.
@@ -153,6 +184,8 @@ impl BlockReader {
             raw_total: total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -176,6 +209,8 @@ impl BlockReader {
             raw_total: total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -194,6 +229,8 @@ impl BlockReader {
             raw_total: length,
             length,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         })
     }
 
@@ -208,6 +245,8 @@ impl BlockReader {
             raw_total: total,
             length: total,
             bad_ranges: Vec::new(),
+            read_counter: None,
+            offset_counter: None,
         }
     }
 
@@ -342,6 +381,7 @@ impl BlockReader {
                 self.bad_ranges = bad_ranges;
                 res?;
                 pos += chunk.len() as u64;
+                self.note_read(pos, chunk.len());
             }
             return Ok(());
         }
@@ -350,6 +390,7 @@ impl BlockReader {
             for chunk in out.chunks_mut(CHUNK) {
                 self.read_backing_at(base + pos, chunk, &mut bad_ranges)?;
                 pos += chunk.len() as u64; // Bounded by the checked end above.
+                self.note_read(pos, chunk.len());
             }
             Ok(())
         })();
@@ -403,12 +444,17 @@ impl BlockReader {
             return Err(Error::Invalid("read beyond source length".into()));
         }
         let abs = self.base + offset;
-        if let Some(overlay) = &self.overlay {
-            return overlay.read_overlay_at(abs, self.raw_total, out, |at, buf| {
+        let result = if let Some(overlay) = &self.overlay {
+            overlay.read_overlay_at(abs, self.raw_total, out, |at, buf| {
                 self.read_shared_raw(at, buf)
-            });
+            })
+        } else {
+            self.read_shared_raw(abs, out)
+        };
+        if result.is_ok() {
+            self.note_read(end, out.len());
         }
-        self.read_shared_raw(abs, out)
+        result
     }
 
     /// Read directly from the un-overlaid backing source at whole-source byte `abs_offset`.
