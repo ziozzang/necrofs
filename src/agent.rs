@@ -90,6 +90,10 @@ impl Output {
                 "workflow",
                 "Review the paths before executing the listed steps.",
             ),
+            "wipe" => (
+                "safety",
+                "Review planned byte ranges, skipped shared blocks, and SSD_WEAR_LEVELING_CAVEAT.",
+            ),
             _ => ("workflow", "Review the recovery workflow."),
         };
         // A report can name the concrete next command. The guide always follows it.
@@ -636,6 +640,8 @@ mod tests {
             "DECMPFS_DECODE_FAILED",
             "JOURNAL_PARTIAL_RING",
             "JOURNAL_CHECKSUM_BAD",
+            "SSD_WEAR_LEVELING_CAVEAT",
+            "APFS_COW_UNSUPPORTED",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

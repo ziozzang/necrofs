@@ -165,3 +165,22 @@ The new ext4 filesystem holds the selected recovered files, their metadata and t
 ## Agent workflow
 
 Run `necrofs agent-guide` for the embedded manual or `necrofs --agent plan --source copy.img --target restored` for a read-only plan with executable argument arrays. In agent mode, each stdout line is a JSON event. Read the final result and check each recovered file in the manifest. List candidates without creating output with `necrofs filter --source copy.img --filter status:partial`.
+
+## Selective zero-fill (`wipe`)
+
+All normal commands stay strictly read-only (`O_RDONLY`). When you intentionally need to erase specific file traces (data blocks, metadata slots, and matching journal records) without disturbing other live or deleted files, use `necrofs wipe`:
+
+```sh
+# Dry run (default): reports exact byte ranges and warnings, writes 0 bytes
+necrofs wipe --source copy.img --match "secret.txt" --json
+
+# Sanitized copy mode: keeps --source strictly O_RDONLY
+necrofs wipe --source copy.img --match "secret.txt" --out-image sanitized.img
+
+# In-place wipe (unmounted source only; requires BOTH flags; refused in --agent mode)
+necrofs wipe --source copy.img --match "secret.txt" --allow-write --i-understand-this-erases
+```
+
+- Supported formats: Ext3/Ext4 (including JBD2 `csum_v2`/`csum_v3` checksum updates), FAT12/16/32 & exFAT, NTFS (with USA fixup resealing and `$UsnJrnl:$J`/`$LogFile` masking), and HFS+/HFSX (including circular journal checksum updates). Add `--clear-journal` to zero the whole journal area.
+- **APFS** is honestly refused (`APFS_COW_UNSUPPORTED`) because copy-on-write snapshots and chained Fletcher-64 checksums cannot be partially zeroed in place safely.
+- **Physical limit (`SSD_WEAR_LEVELING_CAVEAT`)**: zero-filling logical blocks on SSD, NVMe, or USB flash storage cannot guarantee physical flash cell erasure because of FTL wear leveling.

@@ -203,3 +203,16 @@ HFS+, HFSX, APFS 그림 파일은 모두 Apple TN1150, Apple File System Referen
 `cargo test --locked --test ntfs`(3개)는 PATH를 비운 채 실제 실행 파일로 MBR NTFS(`devices`, `inspect --live-tree`, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, `dump` 해시 대조 및 원본 불변), 예비 부트 섹터 대체·BitLocker 거부, GPT NTFS 파티션 인식을 확인한다. `cargo test --locked --bin necrofs tui::tests::an_ntfs`는 영어·한국어 화면 경로를 확인한다.
 
 하지 않은 것: Windows나 `mkntfs`가 실제로 포맷한 볼륨 시험.
+
+## 선택 제로필 (`wipe`)
+
+- `cargo test --locked --bin necrofs wipe::`(3개)는 모드 결정(기본 `--dry-run`, 한쪽 확인 옵션만 줬을 때 거부, `--agent` 거부, `--out-image` 충돌 거부), 읽기 전용 마운트까지 포함한 원본 직접 쓰기 거부(`LIVE_SOURCE`, 종료 코드 22), `**/`를 포함한 `O(p * t)` glob 일치를 확인한다.
+- `cargo test --locked --test wipe`(7개)는 PATH를 비운 채 실제 `necrofs` 실행 파일로 합성 이미지(`tests/common/{ext,fat,mac,ntfs}.rs`)와 실제 커널이 만든 Ext4 `F1/deleted.img.zst`의 임시 사본을 시험한다(`/dev`, `mount`, `losetup`, `mkfs`, `sudo` 미사용):
+  - 안전장치: 기본·명시 `--dry-run`(원본 SHA-256 무변경, 대상·저널 범위와 `SSD_WEAR_LEVELING_CAVEAT`), 한쪽 옵션만 줬을 때 거부, `--agent` NDJSON 거부(`HUMAN_REQUIRED`, 종료 코드 22) 및 `--agent --dry-run` 허용, `--out-image` 기존 파일·원본 별칭 거부.
+  - Ext4(`csum_v3`·`csum_v2` 및 실제 커널 `F1/deleted.img.zst` 사본): `--out-image`·원본 직접 소거, 공유 블록 건너뛰기로 `/live.txt` 보존, JBD2 `csum_ok: true` 유지, 다른 삭제 파일 SHA-256 보존, `--clear-journal`(슈퍼블록 `s_start = 0` 재설정, 링 블록 0 초기화).
+  - FAT32(VFAT LFN, 디렉터리 중간 연속 삭제 파일) 및 exFAT(`NoFatChain`+FAT 연결, 디렉터리 중간 `SetChecksum`): 클러스터 0 채우기, `scan`에서 대상 소멸, 다른 살아 있는·삭제된 파일 SHA-256 100% 보존.
+  - NTFS: 삭제된 resident 파일+ADS, non-resident 파일, 재사용 클러스터 건너뛰기, `$UsnJrnl:$J`·`$LogFile` 마스킹(`FIXUP_MISMATCH` 없음), 다른 살아 있는·삭제된 파일 SHA-256 100% 보존, `--clear-journal`.
+  - HFS+(저널 사용): `deleted.txt` 데이터·리소스 포크 블록 0 채우기, `reused.bin`의 공유 블록 16 건너뛰기 및 31번 0 채우기, 저널 `checksum_ok: true` 유지, 살아 있는·다른 삭제 파일(`live.txt`, `frag.bin`, `보고서.txt`) SHA-256 100% 보존, `--clear-journal`.
+  - APFS: `APFS_COW_UNSUPPORTED` 정직한 거부 및 원본 SHA-256 무변경.
+
+하지 않은 것: 실제 SSD·NVMe·USB 플래시 물리 셀 소거 검증(FTL 웨어 레벨링 때문에 보장 불가, `SSD_WEAR_LEVELING_CAVEAT`로 고지), 실제 `/dev` 블록 장치, FAT 체인이 이미 지워진 조각난 삭제 파일의 뒤쪽 클러스터 위치 복원.

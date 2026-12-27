@@ -47,7 +47,7 @@ pub(crate) struct Node {
     pub name_note: String,
 }
 
-pub(super) struct Tree {
+pub(crate) struct Tree {
     pub live: Vec<Node>,
     pub deleted: Vec<Node>,
     pub label: Option<String>,
@@ -104,7 +104,7 @@ impl Read {
 /// Where each piece of a buffer was read: (index in the buffer, byte offset, length).
 pub(super) type Pieces = Vec<(usize, u64, usize)>;
 
-pub(super) fn read_clusters(
+pub(crate) fn read_clusters(
     media: &mut impl Media,
     g: &Geometry,
     runs: &[(u32, u32)],
@@ -234,7 +234,7 @@ fn soft<T>(r: Result<T>) -> Result<std::result::Result<T, String>> {
 
 /// Walk from the root. `upcase` checks exFAT name hashes; it is read by the caller from
 /// the root directory first.
-pub(super) fn walk(
+pub(crate) fn walk(
     media: &mut impl Media,
     g: &Geometry,
     table: &Table,

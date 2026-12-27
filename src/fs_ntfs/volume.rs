@@ -61,28 +61,28 @@ pub(crate) struct LiveNode {
 
 /// Internal plan for one recoverable deleted MFT data stream (default or ADS).
 #[derive(Clone)]
-struct DeletedPlan {
-    mft_rec: u64,
-    seq: u16,
-    name: String,
-    path: String,
-    stream_name: String,
-    size: u64,
-    mtime: Option<i64>,
-    deleted_at: Option<u32>,
-    non_resident: bool,
-    compressed: bool,
-    encrypted: bool,
-    compression_unit: u16,
-    runs: Vec<DataRun>,
-    ext_runs: Vec<Run>,
-    confidence: &'static str,
-    flags: Vec<String>,
-    details: Vec<String>,
-    reused_by: Vec<String>,
-    name_status: NameStatus,
-    incomplete: bool,
-    all_sparse: bool,
+pub(crate) struct DeletedPlan {
+    pub mft_rec: u64,
+    pub seq: u16,
+    pub name: String,
+    pub path: String,
+    pub stream_name: String,
+    pub size: u64,
+    pub mtime: Option<i64>,
+    pub deleted_at: Option<u32>,
+    pub non_resident: bool,
+    pub compressed: bool,
+    pub encrypted: bool,
+    pub compression_unit: u16,
+    pub runs: Vec<DataRun>,
+    pub ext_runs: Vec<Run>,
+    pub confidence: &'static str,
+    pub flags: Vec<String>,
+    pub details: Vec<String>,
+    pub reused_by: Vec<String>,
+    pub name_status: NameStatus,
+    pub incomplete: bool,
+    pub all_sparse: bool,
 }
 
 /// An opened NTFS volume with parsed MFT metadata, cluster map, logs, live tree, and deleted plans.
@@ -101,11 +101,11 @@ pub(crate) struct Volume {
     pub usn: UsnSummary,
     pub logfile: LogFileSummary,
     pub live: Vec<LiveNode>,
-    plans: Vec<DeletedPlan>,
-    bitmap: Option<Bitmap>,
+    pub plans: Vec<DeletedPlan>,
+    pub bitmap: Option<Bitmap>,
     owners: HashMap<u64, usize>,
     owner_paths: Vec<String>,
-    records: BTreeMap<u64, MftRecord>,
+    pub records: BTreeMap<u64, MftRecord>,
     /// Keyed by `(path, mft_rec, stream_name)` for reliable streaming re-reads.
     plan_index: HashMap<(String, Option<u32>, String), usize>,
 }
@@ -801,7 +801,7 @@ impl Volume {
     }
 
     /// Find `$Extend\$UsnJrnl`'s `$J` data stream.
-    fn find_usn_j_stream(&mut self, media: &mut impl Media) -> Option<DataStream> {
+    pub(crate) fn find_usn_j_stream(&mut self, media: &mut impl Media) -> Option<DataStream> {
         let extend_children = self.read_directory_entries(media, MFT_REC_EXTEND);
         let (_, usn_rec_id, usn_seq) = extend_children
             .into_iter()
@@ -1127,7 +1127,7 @@ impl Volume {
         Ok(())
     }
 
-    fn is_cluster_used(&self, lcn: u64) -> bool {
+    pub(crate) fn is_cluster_used(&self, lcn: u64) -> bool {
         if lcn >= self.geometry.total_clusters {
             return true;
         }

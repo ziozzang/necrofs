@@ -346,6 +346,7 @@ fn execute(cmd: Cmd, output: Output) -> Result<()> {
         ),
         Cmd::Schema { name } => output.report(&schema::get(&name)?),
         Cmd::Update(args) => crate::update::run(args, output),
+        Cmd::Wipe(args) => crate::wipe::run(args, output),
     }
 }
 
@@ -382,6 +383,7 @@ pub(crate) fn run() -> ExitCode {
                             | b"--allow-same-device"
                             | b"--no-verify-hash"
                             | b"--i-understand-this-erases"
+                            | b"--allow-write"
                     )
                 )
             })

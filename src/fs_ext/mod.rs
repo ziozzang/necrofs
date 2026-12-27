@@ -1,16 +1,16 @@
 pub(crate) mod attributes;
 mod content;
-mod dirent;
+pub(crate) mod dirent;
 pub(crate) use dirent::escaped;
 pub(crate) mod history;
 pub(crate) mod jbd2;
 pub(crate) mod layout;
 pub(crate) mod live;
-mod mapping;
+pub(crate) mod mapping;
 pub(crate) use mapping::Run;
 pub(crate) mod recovery;
 pub(crate) mod superblock;
-mod volume;
+pub(crate) mod volume;
 
 mod carve;
 pub(crate) use carve::{Boundary, Earlier, Limits, QuietBlocks, SweepState};
@@ -22,7 +22,7 @@ mod naming;
 pub(crate) use naming::NameStatus;
 
 /// Continue a CRC32C the way the kernel does: no inversion before or after.
-fn kernel_crc32c(previous: u32, data: &[u8]) -> u32 {
+pub(crate) fn kernel_crc32c(previous: u32, data: &[u8]) -> u32 {
     !crc32c::crc32c_append(!previous, data)
 }
 

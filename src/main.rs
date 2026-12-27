@@ -17,6 +17,7 @@ mod safety;
 mod schema;
 mod tui;
 mod update;
+mod wipe;
 pub(crate) use linux_app::json;
 
 fn main() -> std::process::ExitCode {

@@ -157,12 +157,12 @@ impl Map<'_, '_, '_> {
 }
 
 /// Read ordered logical-to-physical runs from an extent tree or an indirect block map.
-pub(super) fn runs(vol: &mut Volume<'_>, inode: &[u8], size: u64, flags: u32) -> Result<Vec<Run>> {
+pub(crate) fn runs(vol: &mut Volume<'_>, inode: &[u8], size: u64, flags: u32) -> Result<Vec<Run>> {
     Ok(mapped(vol, inode, size, flags, None)?.0)
 }
 
 /// Resolve historical mapping nodes at the inode version's transaction.
-pub(super) fn mapped<'a>(
+pub(crate) fn mapped<'a>(
     vol: &mut Volume<'_>,
     inode: &[u8],
     size: u64,

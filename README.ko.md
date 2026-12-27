@@ -165,3 +165,22 @@ necrofs dump --source copy.img --target restored.img --target-kind image
 ## 자동 복구 절차
 
 `necrofs agent-guide --ko`로 내장 안내를 읽는다. `necrofs --agent plan --source copy.img --target restored`는 파일을 만들지 않고 실행할 명령과 인자를 보여 준다. 에이전트는 표준 출력의 마지막 result와 복구 파일별 manifest 판정을 확인한다. `necrofs filter --source copy.img --filter status:partial`로 부분 복구 후보를 볼 수 있다.
+
+## 선택 제로필 (`wipe`)
+
+일반 명령은 모두 끝까지 원본 읽기 전용(`O_RDONLY`)이다. 다른 살아 있는 파일이나 삭제 파일은 건드리지 않고 특정 파일의 데이터 영역·메타데이터·저널 기록만 0으로 채워야 할 때는 전용 `necrofs wipe` 명령을 쓴다:
+
+```sh
+# 기본 드라이런: 덮어쓸 바이트 구간과 경고만 출력하고 0바이트도 쓰지 않음
+necrofs wipe --source copy.img --match "secret.txt" --json
+
+# 사본 정제 모드: 원본은 읽기 전용(O_RDONLY)으로만 읽고 새 이미지 작성
+necrofs wipe --source copy.img --match "secret.txt" --out-image sanitized.img
+
+# 원본 직접 소거(언마운트 필수, 두 옵션 모두 필수, --agent 모드에서는 무조건 거부)
+necrofs wipe --source copy.img --match "secret.txt" --allow-write --i-understand-this-erases
+```
+
+- 지원 형식: Ext3/Ext4(JBD2 `csum_v2`/`csum_v3` 체크섬 재계산 포함), FAT12/16/32·exFAT, NTFS(USA 픽스업 재봉인 및 `$UsnJrnl:$J`/`$LogFile` 마스킹), HFS+/HFSX(원형 저널 체크섬 재계산 포함). `--clear-journal`을 주면 저널 영역 전체를 0으로 초기화한다.
+- **APFS**는 CoW 스냅샷과 연쇄 Fletcher-64 체크섬 때문에 컨테이너를 깨뜨릴 수 있어 정직하게 거부한다(`APFS_COW_UNSUPPORTED`).
+- **물리적 한계(`SSD_WEAR_LEVELING_CAVEAT`)**: SSD·NVMe·USB 플래시에서는 논리 블록을 0으로 덮어도 FTL 웨어 레벨링 때문에 기존 물리 셀에 잔존 데이터가 남을 수 있다.

@@ -86,3 +86,4 @@ HARD_LINK	HFS+: resolved through an indirect node in HFS+ Private Data.
 RESOURCE_FORK	HFS+: recovered resource fork stored alongside the data fork with a .rsrc suffix.
 JOURNAL_PARTIAL_RING	HFS+: the journal ring had overwritten or damaged entries, so older records may be missing.
 JOURNAL_CHECKSUM_BAD	HFS+: the journal block list failed TN1150 checksum verification; its records cannot be verified.
+wipe	Plans or performs selective zero-fill of matched file data, metadata and journal records. Default is read-only --dry-run; in-place writes require both --allow-write and --i-understand-this-erases and are refused in --agent mode and on mounted sources (exit 22). --out-image writes a sanitized copy while keeping --source O_RDONLY.

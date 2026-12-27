@@ -30,21 +30,21 @@ const MAX_UPCASE: u64 = 256 << 10;
 pub(crate) const RECORDED_RUN: &str = "RECORDED_RUN";
 pub(crate) const HEURISTIC: &str = "HEURISTIC";
 
-struct Plan {
-    node: Node,
-    runs: Vec<Run>,
-    confidence: &'static str,
-    flags: Vec<String>,
+pub(crate) struct Plan {
+    pub node: Node,
+    pub runs: Vec<Run>,
+    pub confidence: &'static str,
+    pub flags: Vec<String>,
 }
 
 pub(crate) struct Volume {
     pub geometry: Geometry,
-    table: Table,
-    bitmap: Option<Bitmap>,
+    pub table: Table,
+    pub bitmap: Option<Bitmap>,
     claimed: Bits,
     pub warnings: Vec<String>,
     pub live: Vec<Node>,
-    plans: Vec<Plan>,
+    pub plans: Vec<Plan>,
     owners: HashMap<u32, u32>,
     owner_paths: Vec<String>,
     /// Folders read during the walk.
@@ -165,7 +165,7 @@ impl Volume {
     }
 
     /// Clusters a live entry occupies, following the FAT or its recorded run.
-    pub(super) fn live_runs(&self, n: &Node) -> (Vec<(u32, u32)>, Option<Stop>, bool) {
+    pub(crate) fn live_runs(&self, n: &Node) -> (Vec<(u32, u32)>, Option<Stop>, bool) {
         let g = &self.geometry;
         let cluster = u64::from(g.cluster_bytes);
         let needed = n.size.div_ceil(cluster);
@@ -673,7 +673,7 @@ impl Volume {
 }
 
 /// Read the exFAT up-case table and allocation bitmap named in the root directory.
-fn exfat_tables(
+pub(crate) fn exfat_tables(
     media: &mut impl Media,
     g: &Geometry,
     table: &Table,

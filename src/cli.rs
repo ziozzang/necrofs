@@ -129,6 +129,41 @@ pub(crate) enum Cmd {
     /// Replace this executable with a newer GitHub release verified against SHA256SUMS.
     #[command(visible_alias = "self-update")]
     Update(crate::update::UpdateArgs),
+    /// Selectively zero-fill matched file data, metadata and journal records (dry-run by default).
+    Wipe(WipeArgs),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct WipeArgs {
+    /// Unmounted disk, partition or image. Opened read-only unless both --allow-write and --i-understand-this-erases are passed.
+    #[arg(long)]
+    pub source: PathBuf,
+    #[command(flatten)]
+    pub region: Selection,
+    /// Path or glob pattern of files to selectively zero-fill (repeatable).
+    #[arg(long = "match", alias = "target-path", value_name = "PATH_OR_GLOB")]
+    pub matches: Vec<String>,
+    /// Repeatable alias for --match.
+    #[arg(long = "path", value_name = "PATH_OR_GLOB")]
+    pub paths: Vec<String>,
+    /// Read-only sanitized copy mode: keep --source O_RDONLY and write a new image with matched records zeroed.
+    #[arg(long, value_name = "NEW_FILE")]
+    pub out_image: Option<PathBuf>,
+    /// Zero the entire journal area cleanly (JBD2 on Ext3/Ext4, circular buffer on HFS+, $LogFile/$UsnJrnl:$J data on NTFS).
+    #[arg(long)]
+    pub clear_journal: bool,
+    /// Report planned byte ranges and warnings without writing any bytes (default unless --allow-write or --out-image is given).
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Human mode only: explicitly permit read-write selective zero-fill of --source. Requires --i-understand-this-erases.
+    #[arg(long, hide_short_help = true)]
+    pub allow_write: bool,
+    /// Human mode only: acknowledge that matched data, metadata and journal records will be permanently zeroed.
+    #[arg(long, hide_short_help = true)]
+    pub i_understand_this_erases: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(clap::Args)]
@@ -506,6 +541,14 @@ const HELP: &[ManualEntry] = &[
         "--check",
         "",
         "--version v0.4.0 --force"
+    ),
+    entry!(
+        "wipe",
+        "Plans or performs selective zero-fill of matched file data, metadata and journal records (Ext3/Ext4, FAT12/16/32, exFAT, NTFS, HFS+/HFSX; APFS is honestly refused with APFS_COW_UNSUPPORTED). Default mode is read-only --dry-run. In-place writes require BOTH --allow-write and --i-understand-this-erases, refuse any mounted source (exit 22), and are unconditionally refused in --agent mode (exit 22, HUMAN_REQUIRED). Pass --out-image NEW_FILE to keep --source strictly O_RDONLY and produce a sanitized copy. Always emits SSD_WEAR_LEVELING_CAVEAT.",
+        "safety",
+        "--source copy.img --match /secret.txt --dry-run",
+        "--source copy.img --match /secret.txt --out-image sanitized.img",
+        "--source copy.img --match /secret.txt --allow-write --i-understand-this-erases"
     ),
 ];
 

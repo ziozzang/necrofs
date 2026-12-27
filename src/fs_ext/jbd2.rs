@@ -32,7 +32,7 @@ pub(crate) struct Transaction {
 #[derive(Default, Serialize)]
 pub(crate) struct Journal {
     #[serde(skip)]
-    pub(super) map: Vec<mapping::Run>,
+    pub(crate) map: Vec<mapping::Run>,
     pub first: u32,
     pub start: u32,
     pub sequence: u32,
@@ -63,10 +63,10 @@ struct Ring {
     features: u32,
     seed: u32,
 }
-fn journal_crc(previous: u32, data: &[u8]) -> u32 {
+pub(crate) fn journal_crc(previous: u32, data: &[u8]) -> u32 {
     super::kernel_crc32c(previous, data)
 }
-fn valid_control(data: &[u8], offset: usize, seed: u32) -> Result<bool> {
+pub(crate) fn valid_control(data: &[u8], offset: usize, seed: u32) -> Result<bool> {
     let expected = be32(data, offset)?;
     let mut bytes = data.to_vec();
     bytes
@@ -75,7 +75,7 @@ fn valid_control(data: &[u8], offset: usize, seed: u32) -> Result<bool> {
         .fill(0);
     Ok(journal_crc(seed, &bytes) == expected)
 }
-fn physical(map: &[mapping::Run], logical: u32) -> Result<u64> {
+pub(crate) fn physical(map: &[mapping::Run], logical: u32) -> Result<u64> {
     let n = u64::from(logical);
     let i = map.partition_point(|r| r.logical + r.length <= n);
     let r = map
@@ -313,8 +313,120 @@ fn locate(
     Err(invalid("internal journal not found"))
 }
 
+/// Parsed descriptor tag position inside a JBD2 descriptor block, for checksum updates.
+pub(crate) struct DescriptorTag {
+    pub home: u64,
+    pub flags: u32,
+    pub sum_off: usize,
+    pub sum_width: usize,
+}
+
+/// Geometry and checksum seed of a validated internal JBD2 journal ring.
+pub(crate) struct RingInfo {
+    pub map: Vec<mapping::Run>,
+    pub first: u32,
+    pub end: u32,
+    pub features: u32,
+    pub seed: u32,
+}
+
+impl RingInfo {
+    /// Next logical block index inside the circular `[first, end)` window.
+    pub(crate) fn next(&self, n: u32) -> u32 {
+        if n + 1 == self.end { self.first } else { n + 1 }
+    }
+}
+
+/// Locate the internal JBD2 ring and decode its bounds and CRC32C seed.
+pub(crate) fn locate_ring(vol: &mut Volume<'_>) -> Result<RingInfo> {
+    if vol.fs.compat & 4 == 0 {
+        return Err(invalid("filesystem has no journal"));
+    }
+    let mut warnings = Vec::new();
+    let map = locate(vol, &mut warnings, super::Effort::Full)?;
+    let sb = vol.block(physical(&map, 0)?)?;
+    if be32(&sb, 0)? != J_MAGIC
+        || !matches!(be32(&sb, J_KIND)?, 3 | 4)
+        || be32(&sb, J_BLOCK_SIZE)? != vol.fs.block_size
+    {
+        return Err(invalid("invalid journal superblock"));
+    }
+    let max = be32(&sb, J_MAXLEN)?;
+    let first = be32(&sb, J_FIRST)?;
+    let features = be32(&sb, J_FEATURES)?;
+    if features & !63 != 0 || features & 24 == 24 {
+        return Err(invalid("unsupported journal features"));
+    }
+    let mut end = max;
+    if features & 32 != 0 {
+        end = max
+            .checked_sub(be32(&sb, J_FC_BLOCKS)?)
+            .ok_or_else(|| invalid("invalid fast commit region"))?;
+    }
+    if first == 0 || first >= end {
+        return Err(invalid("invalid journal bounds"));
+    }
+    physical(&map, max - 1)?;
+    let uuid = field::<16>(&sb, J_UUID)?;
+    Ok(RingInfo {
+        map,
+        first,
+        end,
+        features,
+        seed: journal_crc(u32::MAX, &uuid),
+    })
+}
+
+/// Parse descriptor tags with exact byte offsets of each tag's checksum field.
+pub(crate) fn descriptor_tags(features: u32, block: &[u8]) -> Result<Vec<DescriptorTag>> {
+    let v3 = features & 16 != 0;
+    let wide = features & 2 != 0;
+    let v2 = features & 8 != 0;
+    let width = if v3 {
+        16
+    } else {
+        8 + 4 * usize::from(wide) + 2 * usize::from(v2)
+    };
+    let end = block
+        .len()
+        .checked_sub(4 * usize::from(v3 || v2))
+        .ok_or_else(|| invalid("short descriptor block"))?;
+    let mut tags = Vec::new();
+    let mut pos = J_HEADER;
+    while pos + width <= end {
+        let flags = if v3 {
+            be32(block, pos + 4)?
+        } else {
+            u32::from(be16(block, pos + 6)?)
+        };
+        if flags & !15 != 0 {
+            return Err(invalid("unknown journal tag flags"));
+        }
+        let hi = if wide { be32(block, pos + 8)? } else { 0 };
+        let home = (u64::from(hi) << 32) | u64::from(be32(block, pos)?);
+        let (sum_off, sum_width) = if v3 { (pos + 12, 4) } else { (pos + 4, 2) };
+        pos += width;
+        if flags & 2 == 0 {
+            if pos + 16 > end {
+                return Err(invalid("truncated journal tag UUID"));
+            }
+            pos += 16;
+        }
+        tags.push(DescriptorTag {
+            home,
+            flags,
+            sum_off,
+            sum_width,
+        });
+        if flags & 8 != 0 {
+            return Ok(tags);
+        }
+    }
+    Err(invalid("descriptor lacks LAST_TAG"))
+}
+
 /// Scan all journal slots, retaining checksum failures as untrusted evidence.
-pub(super) fn scan(
+pub(crate) fn scan(
     vol: &mut Volume<'_>,
     effort: super::Effort,
     progress: &crate::progress::Progress,
@@ -493,7 +605,7 @@ impl Journal {
     }
 
     /// Replay only the contiguous, committed active chain; honor revokes across transactions.
-    pub(super) fn overlay(&self, dirty: bool) -> Result<BTreeMap<u64, Vec<u8>>> {
+    pub(crate) fn overlay(&self, dirty: bool) -> Result<BTreeMap<u64, Vec<u8>>> {
         let mut blocks = BTreeMap::new();
         if !dirty {
             return Ok(blocks);

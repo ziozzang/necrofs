@@ -234,3 +234,13 @@ D116. `$UsnJrnl:$J`는 앞쪽 sparse 빈 구간을 읽지 않고 건너뛰며 `U
 D117. NTFS 압축 해제(LZNT1, MS-XCA §2.5.1)는 새 외부 크레이트 없이 안전한 순수 Rust(`src/fs_ntfs/lznt1.rs`)로 구현하며 청크 4 KiB·압축 단위 32 MiB 상한을 강제한다. BitLocker(`-FVE-FS-`) 볼륨은 정직하게 거부한다(`devices`에서 `FsKind::Encrypted`, 직접 열면 `BITLOCKER_ENCRYPTED`). EFS 암호화 속성(`FILE_ATTRIBUTE_ENCRYPTED`, `ATTR_FLAG_ENCRYPTED`, `$LOGGED_UTILITY_STREAM "$EFS"`)은 암호문을 평문인 것처럼 내놓지 않고 `NTFS_EFS_ENCRYPTED`·`ENCRYPT`·`EFS_ENCRYPTED`(그리고 `inspect --live-tree`의 `problem: "EFS_ENCRYPTED"`)로 알린다.
 
 D118. 모든 NTFS 해석 코드는 `src/fs_ntfs/`(위치 값은 `src/fs_ntfs/layout.rs`)에 두고 상한을 건다: MFT 기록 1,048,576개, 속성당 run 131,072개, 기록당 속성 256개, `$ATTRIBUTE_LIST` 확장 기록 1,024개(스트림 16 MiB), `$Bitmap` 64 MiB, 폴더 깊이 128단, 항목 1,000,000개, `INDX` 블록 65,536개, `$LogFile` 64 MiB, `$UsnJrnl:$J` 64 MiB·262,144개. 공개 NTFS 문서만 사용했고 GPL 소스(`ntfs`, `ntfs3`, `ntfs-3g`, `sleuthkit`)와 새 의존성은 쓰지 않았다. 기존 파일에는 연결 줄만 두고 `recover::stage`·`recover::publish`를 그대로 재사용한다.
+
+## 선택 제로필 (`wipe`)
+
+D119. 기존 명령(`devices`, `inspect`, `journal`, `timeline`, `scan`, `filter`, `dump`, `plan`, `tui`, `doctor`)의 `BlockReader`는 계속 엄격한 읽기 전용(`O_RDONLY`)으로 유지한다. 선택 소거는 전용 `necrofs wipe` 명령(`src/wipe/`)에만 둔다. `--out-image`나 두 쓰기 확인 옵션이 모두 없으면 기본으로 `--dry-run`(덮어쓸 바이트 구간, 저널 블록, 공유로 건너뛴 구간, 경고만 출력하고 0바이트도 쓰지 않음)으로 동작한다. 원본에 직접 쓰려면 `--dry-run` 없이 `--allow-write`와 `--i-understand-this-erases`를 모두 적어야 하며, 읽기 전용 마운트를 포함해 마운트된 모든 볼륨은 즉시 거부(`LIVE_SOURCE`, 종료 코드 22)하고 `read(true).write(true)`로 열기 직전 언마운트 상태를 다시 확인한다. `--agent` 모드에서는 `--allow-write`와 `--i-understand-this-erases`를 무조건 거부(`HUMAN_REQUIRED`, 종료 코드 22)한다.
+
+D120. `--out-image <새 파일>` 모드는 원본을 읽기 전용(`O_RDONLY`)으로만 열어 임시 사본을 만든 뒤, 선택 범위 안으로 경계 검증된 패치만 적용하고 `sync_all()` 및 `persist_noclobber`로 기존 파일을 덮어쓰지 않고 새 이미지를 만든다. 대상 경로가 이미 있거나 원본과 같은 장치·별칭이면 거부한다.
+
+D121. 모든 `wipe` 실행은 SSD·NVMe·USB 플래시의 FTL 웨어 레벨링 때문에 논리 블록을 0으로 덮어도 기존 물리 셀 잔존 데이터 완전 소거를 보장할 수 없다는 경고(`SSD_WEAR_LEVELING_CAVEAT`)를 낸다. APFS는 Copy-on-Write 스냅샷과 연쇄 Fletcher-64 체크섬 때문에 부분 제로필이 컨테이너 전체를 깨뜨릴 수 있으므로 `APFS_COW_UNSUPPORTED`로 정직하게 거부한다.
+
+D122. 다른 살아 있는 파일이나 지우지 않은 다른 삭제 파일이 공유·재사용하는 블록·클러스터는 절대 0으로 덮지 않고 `skipped`에 사유와 함께 기록한다. 살아남은 항목이 깨지지 않도록 파일시스템별 구조를 유지한다: Ext3/Ext4는 디렉터리 `rec_len`을 보존하고 `metadata_csum` 꼬리와 JBD2 `csum_v2`/`csum_v3` 태그·descriptor CRC32C를 재계산한다. FAT/exFAT은 디렉터리 중간 자리를 `0xE5`+0(FAT) 또는 `InUse=0` `0x05`/`0x40`/`0x41`+0 및 재계산된 `SetChecksum`(exFAT)으로 표시해 뒤 항목이 계속 읽히게 한다. NTFS는 MFT/`$INDEX_ROOT`/`INDX`/`$LogFile` 편집 전후에 USA 픽스업을 풀고 다시 봉인하며 `$UsnJrnl:$J`의 일치 기록을 8바이트 정렬을 유지해 0으로 채운다. HFS+/HFSX는 뒤쪽 오프셋 표를 남긴 채 카탈로그 리프 내용을 비우고 `block_list_header`와 `journal_header` 체크섬을 재계산한다. `--clear-journal`을 주면 저널 영역 전체를 명시적으로 0으로 초기화한다. 새 외부 크레이트는 추가하지 않았다.

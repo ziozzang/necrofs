@@ -20,6 +20,7 @@ Commands:
   schema       Print a JSON Schema for a report or protocol message
   doctor       Inspect source access, mount state, target space and optional export tools
   update       Replace this executable with a newer GitHub release verified against SHA256SUMS [alias: self-update]
+  wipe         Selectively zero-fill matched file data, metadata and journal records (dry-run by default)
   help         Print this message or the help of the given subcommand(s)
 
 Options:

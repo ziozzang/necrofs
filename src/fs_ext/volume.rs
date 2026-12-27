@@ -5,20 +5,20 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-pub(super) fn invalid(message: &str) -> Error {
+pub(crate) fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Group {
+pub(crate) struct Group {
     pub number: u64,
     pub inode_table: u64,
     pub inode_bitmap: u64,
     pub block_bitmap: u64,
-    flags: u16,
+    pub flags: u16,
 }
 
-pub(super) struct Volume<'a> {
+pub(crate) struct Volume<'a> {
     reader: &'a mut BlockReader,
     pub fs: &'a Superblock,
     overlay: BTreeMap<u64, Vec<u8>>,
@@ -41,7 +41,7 @@ impl<'a> Volume<'a> {
         Self::bootstrap(reader, fs)
     }
     /// Open validated base geometry before decoding a possibly active journal.
-    pub(super) fn bootstrap(reader: &'a mut BlockReader, fs: &'a Superblock) -> Result<Self> {
+    pub(crate) fn bootstrap(reader: &'a mut BlockReader, fs: &'a Superblock) -> Result<Self> {
         if fs.bigalloc
             || fs.meta_bg
             || fs.external_journal
@@ -75,7 +75,7 @@ impl<'a> Volume<'a> {
     }
 
     /// Install committed block replacements and discard caches built before replay.
-    pub(super) fn install(&mut self, overlay: BTreeMap<u64, Vec<u8>>) {
+    pub(crate) fn install(&mut self, overlay: BTreeMap<u64, Vec<u8>>) {
         self.overlay = overlay;
         self.group = None;
         self.bitmap = None;
@@ -218,7 +218,7 @@ impl<'a> Volume<'a> {
         }
         Ok(())
     }
-    pub(super) fn group(&mut self, number: u64) -> Result<Group> {
+    pub(crate) fn group(&mut self, number: u64) -> Result<Group> {
         if !self.doubtful.is_empty() && self.doubtful.contains(&number) {
             self.consulted_doubtful = true;
         }
@@ -313,7 +313,7 @@ impl<'a> Volume<'a> {
         self.bit(g.block_bitmap, index % per)
     }
     /// Test a validated inode number against its initialized allocation bitmap.
-    pub(super) fn inode_free(&mut self, ino: u32) -> Result<bool> {
+    pub(crate) fn inode_free(&mut self, ino: u32) -> Result<bool> {
         if ino == 0 || ino > self.fs.inodes {
             return Err(invalid("inode out of range"));
         }
@@ -331,7 +331,7 @@ impl<'a> Volume<'a> {
     }
 
     /// Read a current inode slot, optionally requiring its allocation bit.
-    pub(super) fn inode_record(&mut self, ino: u32, allocated: bool) -> Result<Vec<u8>> {
+    pub(crate) fn inode_record(&mut self, ino: u32, allocated: bool) -> Result<Vec<u8>> {
         if ino == 0 || ino > self.fs.inodes {
             return Err(invalid("inode outside filesystem"));
         }

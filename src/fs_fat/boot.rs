@@ -314,7 +314,7 @@ fn read_upto(media: &mut impl Media, at: u64, len: u64) -> Result<Option<Vec<u8>
 /// FAT32 keeps a backup boot sector (normally sector 6) and exFAT a whole backup boot
 /// region at sector 12 with a checksum. FAT12 and FAT16 have no backup. Fails when no
 /// copy describes a usable volume.
-pub(super) fn open(media: &mut impl Media, notes: &mut Vec<String>) -> Result<Geometry> {
+pub(crate) fn open(media: &mut impl Media, notes: &mut Vec<String>) -> Result<Geometry> {
     let head = read_upto(media, 0, 4096.min(media.len()))?.unwrap_or_default();
     let primary = recognize(&head);
     let mut geometry = match primary {

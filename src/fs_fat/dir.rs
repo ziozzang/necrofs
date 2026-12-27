@@ -2,7 +2,7 @@
 use super::{byte, layout::*, le16, le32};
 
 /// One short entry and the long name in front of it, live or deleted.
-pub(super) struct Entry {
+pub(crate) struct Entry {
     /// Byte offset of the short entry within the selected range, when known.
     pub at: Option<u64>,
     /// Escaped path component (see `component`).
@@ -21,7 +21,7 @@ pub(super) struct Entry {
 
 /// What a directory held besides files.
 #[derive(Default)]
-pub(super) struct Listing {
+pub(crate) struct Listing {
     pub entries: Vec<Entry>,
     pub label: Option<String>,
     /// Long-name entries that matched no short entry.
@@ -52,7 +52,7 @@ pub(super) fn component(bytes: &[u8]) -> String {
 }
 
 /// fatgen103 section 7: the checksum of an 11-byte short name kept in each long entry.
-pub(super) fn short_checksum(name: &[u8; 11]) -> u8 {
+pub(crate) fn short_checksum(name: &[u8; 11]) -> u8 {
     name.iter()
         .fold(0u8, |sum, &b| sum.rotate_right(1).wrapping_add(b))
 }
@@ -144,7 +144,7 @@ fn utf8(units: &[u16]) -> Vec<u8> {
 
 /// Parse a directory held in `buf`. `offset` maps an index into `buf` to its byte
 /// offset in the selected range. Stops at the end marker (first name byte 0).
-pub(super) fn parse(buf: &[u8], offset: &dyn Fn(usize) -> Option<u64>) -> Listing {
+pub(crate) fn parse(buf: &[u8], offset: &dyn Fn(usize) -> Option<u64>) -> Listing {
     let mut listing = Listing::default();
     let mut longs: Vec<Long> = Vec::new();
     for (index, e) in buf.as_chunks::<DIR_ENTRY>().0.iter().enumerate() {

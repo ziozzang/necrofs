@@ -171,3 +171,16 @@ Every NTFS image is built in Rust code strictly from public format documentation
 `cargo test --locked --test ntfs` (3 tests) runs the real binary with an empty `PATH` on MBR-wrapped NTFS (listing via `devices`, `inspect --live-tree` with SHA-256 and ADS/EFS, `journal`, `timeline`, `plan`, `scan --quick`/`--full`, `filter engine:mft`, and `dump` SHA-256 comparison with unchanged source image), backup boot sector fallback + BitLocker refusal, and GPT NTFS partition detection. `cargo test --locked --bin necrofs tui::tests::an_ntfs` checks the TUI open/scan/preview/trace path in English and Korean.
 
 Not done: volumes formatted by Windows or `mkntfs`.
+
+## Selective Zero-Fill (`wipe`)
+
+- `cargo test --locked --bin necrofs wipe::` (3 tests) covers CLI mode resolution (`--dry-run` default, missing confirmation flag refusals, `--agent` override refusals, `--out-image` conflicts), refusal of even read-only mounts for in-place wipes (`LIVE_SOURCE`, exit 22), and exact `O(p * t)` glob matching including `**/`.
+- `cargo test --locked --test wipe` (7 tests) runs the real `necrofs` binary with an empty `PATH` on synthetic images (`tests/common/{ext,fat,mac,ntfs}.rs`) and a disposable unpacked copy of the real kernel-created Ext4 fixture `F1/deleted.img.zst` (no `/dev`, `mount`, `losetup`, `mkfs`, or `sudo`):
+  - Safety gates: default and explicit `--dry-run` (source SHA-256 unchanged, target & journal ranges + `SSD_WEAR_LEVELING_CAVEAT`), single-flag refusals, `--agent` NDJSON refusal (`HUMAN_REQUIRED`, exit 22) and `--agent --dry-run` allowance, and `--out-image` refusal of existing files or source aliases.
+  - Ext4 (`csum_v3` and `csum_v2` plus real kernel `F1/deleted.img.zst` copy): `--out-image` and in-place wipes, shared block skip protecting `/live.txt`, JBD2 `csum_ok: true` preservation, other deleted file SHA-256 integrity, and `--clear-journal` (superblock reset with `s_start = 0`, ring blocks zeroed).
+  - FAT32 (VFAT LFN, mid-directory contiguous deleted file) and exFAT (`NoFatChain` + FAT-chained, mid-directory `SetChecksum`): clusters zeroed, target gone from `scan`, surviving live and deleted files 100% SHA-256 intact.
+  - NTFS: deleted resident file + ADS, deleted non-resident file, reused cluster skipped, `$UsnJrnl:$J` and `$LogFile` scrubbed with no `FIXUP_MISMATCH`, live and other deleted files 100% SHA-256 intact, and `--clear-journal`.
+  - HFS+ (journaled): `deleted.txt` data and resource fork blocks zeroed, `reused.bin` skips live block 16 and zeroes block 31, journal checksums remain `checksum_ok: true`, surviving live and deleted files (`live.txt`, `frag.bin`, `보고서.txt`) 100% SHA-256 intact, and `--clear-journal`.
+  - APFS: honest refusal containing `APFS_COW_UNSUPPORTED` with source SHA-256 unchanged.
+
+Not done: physical SSD/NVMe/USB flash hardware erasure checks (impossible to guarantee due to FTL wear leveling; reported via `SSD_WEAR_LEVELING_CAVEAT`), real `/dev` block devices, and fragmented already-deleted FAT files (whose cleared FAT chains cannot locate non-contiguous trailing clusters).

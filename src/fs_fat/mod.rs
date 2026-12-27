@@ -12,13 +12,13 @@
 //! and each deleted entry becomes a candidate in the same form as the Ext engines produce.
 //! Every length and offset taken from the disk is checked before it is used.
 
-mod boot;
-mod content;
-mod dir;
-mod exfat;
+pub(crate) mod boot;
+pub(crate) mod content;
+pub(crate) mod dir;
+pub(crate) mod exfat;
 pub(crate) mod layout;
-mod table;
-mod walk;
+pub(crate) mod table;
+pub(crate) mod walk;
 
 pub(crate) mod app;
 #[cfg(test)]

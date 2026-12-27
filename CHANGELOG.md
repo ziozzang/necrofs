@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased
+
+### New
+
+- **Selective zero-fill (`necrofs wipe`)**: erases only matched file data blocks/clusters, metadata slots, and matching journal records while keeping all existing commands strictly `O_RDONLY`.
+  - Default `--dry-run` prints planned byte ranges, journal blocks, skipped shared ranges, and warnings while writing zero bytes.
+  - In-place modification requires both `--allow-write` and `--i-understand-this-erases`, refuses mounted volumes including read-only mounts (`LIVE_SOURCE`, exit 22), and is unconditionally refused in `--agent` mode (`HUMAN_REQUIRED`, exit 22).
+  - `--out-image <NEW_FILE>` keeps `--source` strictly `O_RDONLY` and writes a sanitized copy without clobbering existing files.
+  - Supports Ext3/Ext4 (preserving `rec_len`, updating `metadata_csum` tails, recomputing JBD2 `csum_v2`/`csum_v3` tag and descriptor CRC32C), FAT12/16/32 & exFAT (including LFN/Stream+FileName slots and exFAT `SetChecksum`), NTFS (USA fixup resealing for MFT/`$INDEX_ROOT`/`INDX`/`$LogFile` and 8-byte-aligned `$UsnJrnl:$J` zeroing), and HFS+/HFSX (catalog leaf zeroing and circular journal checksum updates). Optional `--clear-journal` zeroes the entire journal area.
+  - Shared/reused blocks are skipped and reported rather than corrupting surviving live or unmatched deleted files.
+  - Emits `SSD_WEAR_LEVELING_CAVEAT` on every run and refuses APFS honestly with `APFS_COW_UNSUPPORTED`.
+
 ## 0.5.0
 
 Adds read-only support (without mounting) for macOS disks (HFS+, HFSX with journal recovery, and unencrypted APFS with snapshots, checkpoints, orphan nodes, clones, and `decmpfs` decompression) and Windows NTFS volumes (MFT, backup boot sector, data runs, sparse, LZNT1, ADS, `$UsnJrnl`/`$LogFile`, and honest encryption refusal), alongside Ext and FAT/exFAT.

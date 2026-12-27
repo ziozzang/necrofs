@@ -2,7 +2,7 @@
 use super::{byte, dir::component, layout::*, le16, le32, le64};
 
 /// One file or directory entry set, live or deleted.
-pub(super) struct Entry {
+pub(crate) struct Entry {
     pub at: Option<u64>,
     pub name: String,
     /// SetChecksum and NameHash both match (InUse bits restored for a deleted set).
@@ -24,14 +24,14 @@ pub(super) struct Entry {
 
 /// Where the allocation bitmap or up-case table is kept (root directory only).
 #[derive(Clone, Copy, Default)]
-pub(super) struct Stream {
+pub(crate) struct Stream {
     pub first_cluster: u32,
     pub length: u64,
     pub checksum: u32,
 }
 
 #[derive(Default)]
-pub(super) struct Listing {
+pub(crate) struct Listing {
     pub entries: Vec<Entry>,
     pub label: Option<String>,
     pub bitmaps: Vec<Stream>,
@@ -41,10 +41,10 @@ pub(super) struct Listing {
 }
 
 /// The volume's up-case table, or the ASCII rule when it cannot be read.
-pub(super) struct Upcase(Option<Vec<u16>>);
+pub(crate) struct Upcase(Option<Vec<u16>>);
 
 impl Upcase {
-    pub(super) fn ascii() -> Self {
+    pub(crate) fn ascii() -> Self {
         Self(None)
     }
 
@@ -109,7 +109,7 @@ pub(super) fn table_checksum(raw: &[u8]) -> u32 {
 }
 
 /// Section 6.3.3: SetChecksum over every entry of the set, skipping its own two bytes.
-fn set_checksum(set: &[u8]) -> u16 {
+pub(crate) fn set_checksum(set: &[u8]) -> u16 {
     set.iter().enumerate().fold(0u16, |sum, (i, &b)| {
         if i == 2 || i == 3 {
             sum
@@ -142,7 +142,7 @@ pub(super) fn timestamp(stamp: u32, ten_ms: u8, offset: u8) -> (Option<i64>, boo
 }
 
 /// Parse an exFAT directory held in `buf`. Stops at an end-of-directory entry.
-pub(super) fn parse(buf: &[u8], offset: &dyn Fn(usize) -> Option<u64>, upcase: &Upcase) -> Listing {
+pub(crate) fn parse(buf: &[u8], offset: &dyn Fn(usize) -> Option<u64>, upcase: &Upcase) -> Listing {
     let mut listing = Listing::default();
     let count = buf.len() / DIR_ENTRY;
     let entry = |i: usize| buf.get(i * DIR_ENTRY..(i + 1) * DIR_ENTRY);

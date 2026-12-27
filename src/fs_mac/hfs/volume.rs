@@ -68,9 +68,9 @@ pub(crate) struct Volume {
     owners: HashMap<u32, String>,
     plans: Vec<Plan>,
     /// Live `iNode<N>` records inside `\0\0\0\0HFS+ Private Data` keyed by `N`.
-    private_inodes: BTreeMap<u32, FileRecord>,
+    pub private_inodes: BTreeMap<u32, FileRecord>,
     /// Journal `iNode<N>` records keyed by `N` (for recovering deleted hard-linked files).
-    journal_private_inodes: BTreeMap<u32, FileRecord>,
+    pub journal_private_inodes: BTreeMap<u32, FileRecord>,
 }
 
 impl Volume {

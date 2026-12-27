@@ -90,3 +90,5 @@ NTFS_USN_UNREADABLE	Part of $UsnJrnl:$J could not be read.
 NTFS_USN_LIMITED	$UsnJrnl:$J scanning reached the safety cap; older entries were skipped.
 NTFS_LOGFILE_LIMITED	$LogFile exceeded the scan cap; later pages were not inspected.
 NTFS_LOGFILE_NO_RESTART	No valid RSTR restart page was found in $LogFile.
+SSD_WEAR_LEVELING_CAVEAT	Zero-filling logical blocks on SSD, NVMe, or USB flash storage cannot guarantee physical cell erasure because of FTL wear leveling, spare blocks, and controller remapping.
+APFS_COW_UNSUPPORTED	APFS uses copy-on-write snapshots and chained Fletcher-64 checksums across container objects; partial zero-filling is honestly refused to avoid breaking container integrity.

@@ -15,7 +15,7 @@ pub(super) fn entries(
 }
 
 /// Read valid directory entries together with their stored type.
-pub(super) fn typed_entries(
+pub(crate) fn typed_entries(
     mut bytes: &[u8],
     block_size: u32,
     typed: bool,
@@ -134,7 +134,7 @@ pub(super) fn slack(mut bytes: &[u8], typed: bool, max_ino: u32) -> Vec<(u32, St
     out
 }
 
-fn shape(bytes: &[u8], typed: bool) -> Option<(u32, usize, usize)> {
+pub(crate) fn shape(bytes: &[u8], typed: bool) -> Option<(u32, usize, usize)> {
     let ino = le32(bytes, DE_INODE).ok()?;
     let raw = le16(bytes, DE_RECORD).ok()?;
     let length = if bytes.len() == 65536 && raw == u16::MAX {
