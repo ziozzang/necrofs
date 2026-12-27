@@ -10,9 +10,12 @@
 //! - Refuses BitLocker, dirty `$Volume`, a `$LogFile` restart area that is not clean
 //!   (`DIRTY_FILESYSTEM`), EFS-encrypted targets/parents, attribute-list records, reparse points,
 //!   and hard-linked targets (`UNSUPPORTED_FEATURE`).
-//! - Never grows `$MFT` (`NTFS_MFT_FULL`) and never splits or merges `$I30` index nodes
-//!   (`NTFS_INDEX_SPLIT_UNSUPPORTED`). A small (resident) directory index that outgrows its MFT
-//!   record is promoted to a single `INDX` leaf block, which is a well-defined NTFS layout.
+//! - Grows `$MFT` in place (consuming allocated tail slots first, then appending contiguous or
+//!   free clusters and extending `$MFT:$BITMAP` as needed), refusing with `NTFS_MFT_FULL` when no
+//!   space remains or record 0 cannot fit the updated runlist/bitmap without an `$ATTRIBUTE_LIST`.
+//!   Never splits or merges `$I30` index nodes (`NTFS_INDEX_SPLIT_UNSUPPORTED`). A small (resident)
+//!   directory index that outgrows its MFT record is promoted to a single `INDX` leaf block, which
+//!   is a well-defined NTFS layout.
 //! - Records 0..`$MFTMirr` size that change are mirrored to `$MFTMirr`.
 
 use super::{FsOp, FsWritePlan, format_fs_path};
@@ -594,17 +597,63 @@ enum Loc {
     Insert(NodeId, usize),
 }
 
+fn runs_to_extents(runs_list: &[DataRun]) -> Result<Vec<(u64, u64)>> {
+    let mut out = Vec::with_capacity(runs_list.len());
+    for r in runs_list {
+        let lcn = r
+            .lcn
+            .ok_or_else(|| inv("NTFS_MFT_FULL: sparse $MFT stream cannot be grown safely"))?;
+        out.push((lcn, r.length));
+    }
+    Ok(out)
+}
+
+fn append_runs(runs_list: &mut Vec<DataRun>, extents: &[(u64, u64)]) -> Result<()> {
+    let mut next_vcn = runs_list
+        .last()
+        .map_or(0, |r| r.vcn.saturating_add(r.length));
+    for &(lcn, len) in extents {
+        if len == 0 {
+            continue;
+        }
+        if let Some(last) = runs_list.last_mut()
+            && let Some(prev) = last.lcn
+            && prev.checked_add(last.length) == Some(lcn)
+        {
+            last.length = last
+                .length
+                .checked_add(len)
+                .ok_or_else(|| inv("NTFS run length overflow"))?;
+        } else {
+            runs_list.push(DataRun {
+                vcn: next_vcn,
+                lcn: Some(lcn),
+                length: len,
+            });
+        }
+        next_vcn = next_vcn
+            .checked_add(len)
+            .ok_or_else(|| inv("NTFS VCN overflow"))?;
+    }
+    Ok(())
+}
+
 /// Mutable state for one NTFS write transaction (nothing reaches disk until `flush`).
 struct Ntfs {
     geom: BootGeometry,
     rec_size: usize,
     cluster: u64,
     mft_runs: Vec<DataRun>,
+    mft_alloc_bytes: u64,
+    mft_data_bytes: u64,
+    mft_init_bytes: u64,
     mft_records: u64,
+    initial_mft_records: u64,
     mirr_runs: Vec<DataRun>,
     mirr_records: u64,
     mftbm: Vec<u8>,
     mftbm_runs: Option<Vec<DataRun>>,
+    mftbm_alloc_bytes: u64,
     mftbm_dirty: bool,
     lcnbm: Vec<u8>,
     lcnbm_runs: Vec<DataRun>,
@@ -612,6 +661,7 @@ struct Ntfs {
     upcase: Vec<u16>,
     records: BTreeMap<u64, Vec<u8>>,
     dirty_recs: BTreeSet<u64>,
+    mft_zero_writes: Vec<(u64, Vec<u8>)>,
     data_writes: Vec<(u64, Vec<u8>)>,
     allocated: u64,
     freed: u64,
@@ -659,20 +709,33 @@ impl Ntfs {
             .filter(|a| a.nonres)
             .ok_or_else(|| inv("$MFT record 0 lacks a non-resident $DATA attribute"))?;
         let mft = nr_info(&rec0, data)?;
+        let mft_alloc_bytes = mft
+            .runs
+            .iter()
+            .try_fold(0u64, |acc, r| acc.checked_add(r.length))
+            .and_then(|c| c.checked_mul(cluster))
+            .ok_or_else(trunc)?;
         let mft_bytes = mft.data_size.min(mft.init_size);
         let bm_attr =
             find(&attrs, AT_BITMAP, &[]).ok_or_else(|| inv("$MFT record 0 lacks $BITMAP"))?;
-        let (mftbm, mftbm_runs) = if bm_attr.nonres {
+        let (mftbm, mftbm_runs, mftbm_alloc_bytes) = if bm_attr.nonres {
             let info = nr_info(&rec0, bm_attr)?;
             if info.data_size > MAX_BITMAP_BYTES {
                 return Err(inv("$MFT:$BITMAP is too large"));
             }
+            let bm_alloc = info
+                .runs
+                .iter()
+                .try_fold(0u64, |acc, r| acc.checked_add(r.length))
+                .and_then(|c| c.checked_mul(cluster))
+                .ok_or_else(trunc)?;
             (
                 read_stream(io, &info.runs, cluster, 0, info.data_size)?,
                 Some(info.runs),
+                bm_alloc,
             )
         } else {
-            (res_value(&rec0, bm_attr)?.to_vec(), None)
+            (res_value(&rec0, bm_attr)?.to_vec(), None, 0)
         };
         let mft_records = (mft_bytes / rec_size as u64).min(mftbm.len() as u64 * 8);
         let mut me = Self {
@@ -680,11 +743,16 @@ impl Ntfs {
             rec_size,
             cluster,
             mft_runs: mft.runs,
+            mft_alloc_bytes,
+            mft_data_bytes: mft.data_size,
+            mft_init_bytes: mft.init_size,
             mft_records,
+            initial_mft_records: mft_records,
             mirr_runs: Vec::new(),
             mirr_records: 0,
             mftbm,
             mftbm_runs,
+            mftbm_alloc_bytes,
             mftbm_dirty: false,
             lcnbm: Vec::new(),
             lcnbm_runs: Vec::new(),
@@ -692,6 +760,7 @@ impl Ntfs {
             upcase: Vec::new(),
             records: BTreeMap::new(),
             dirty_recs: BTreeSet::new(),
+            mft_zero_writes: Vec::new(),
             data_writes: Vec::new(),
             allocated: 0,
             freed: 0,
@@ -1004,24 +1073,309 @@ impl Ntfs {
         Ok(())
     }
 
-    /// Allocate a free MFT record (never grows `$MFT`) and return `(record, sequence, usn base)`.
-    fn alloc_record(&mut self, io: &mut SliceIo) -> Result<(u64, Vec<u8>)> {
-        let n = (FIRST_USER_REC..self.mft_records)
-            .find(|&n| !self.mftbm_get(n))
-            .ok_or_else(|| {
-                inv(format!(
-                    "NTFS_MFT_FULL: all {} initialized $MFT records are in use; growing $MFT is not supported",
-                    self.mft_records
-                ))
-            })?;
-        let raw = self.read_raw_rec(io, n)?;
-        let mut old = raw.clone();
-        let (seq, usn) = if raw.get(0..4) == Some(b"FILE".as_slice())
-            && unseal(&mut old, "free MFT record").is_ok()
+    /// Prefer allocating `n` contiguous clusters immediately after `last_lcn + last_len`.
+    fn alloc_preferred_after(&mut self, runs_list: &[DataRun], n: u64) -> Result<Vec<(u64, u64)>> {
+        if let Some(last) = runs_list.last()
+            && let Some(prev) = last.lcn
+            && let Some(start) = prev.checked_add(last.length)
+            && let Some(end) = start.checked_add(n)
+            && end <= self.geom.total_clusters
+            && (start..end).all(|c| !self.lcn_used(c))
         {
-            let s = g16(&old, 0x10)?;
-            let usa = usize::from(g16(&old, 4)?);
-            (if s == 0 { 1 } else { s }, g16(&old, usa).unwrap_or(0))
+            for c in start..end {
+                self.lcn_set(c, true)?;
+            }
+            self.allocated = self.allocated.saturating_add(n);
+            return Ok(vec![(start, n)]);
+        }
+        self.alloc_clusters(n)
+    }
+
+    /// Grow `$MFT` (and `$MFT:$BITMAP` if needed) when all initialized user records are in use.
+    fn grow_mft(&mut self) -> Result<()> {
+        let rs = self.rec_size as u64;
+        if self.mft_data_bytes != self.mft_init_bytes
+            || !self.mft_data_bytes.is_multiple_of(rs)
+            || self.mft_data_bytes > self.mft_alloc_bytes
+        {
+            return Err(inv(
+                "NTFS_MFT_FULL: $MFT has an unsupported partially initialized layout",
+            ));
+        }
+        let rec0_snap = self
+            .records
+            .get(&REC_MFT)
+            .cloned()
+            .ok_or_else(|| inv("NTFS_MFT_FULL: $MFT record 0 is not loaded"))?;
+        let mft_runs_snap = self.mft_runs.clone();
+        let mft_alloc_snap = self.mft_alloc_bytes;
+        let mft_data_snap = self.mft_data_bytes;
+        let mft_init_snap = self.mft_init_bytes;
+        let mft_records_snap = self.mft_records;
+        let mftbm_snap = self.mftbm.clone();
+        let mftbm_runs_snap = self.mftbm_runs.clone();
+        let mftbm_alloc_snap = self.mftbm_alloc_bytes;
+        let mftbm_dirty_snap = self.mftbm_dirty;
+        let lcnbm_snap = self.lcnbm.clone();
+        let lcnbm_dirty_snap = self.lcnbm_dirty.clone();
+        let allocated_snap = self.allocated;
+        let zero_writes_len = self.mft_zero_writes.len();
+
+        let rollback = |me: &mut Self| {
+            me.mft_runs = mft_runs_snap;
+            me.mft_alloc_bytes = mft_alloc_snap;
+            me.mft_data_bytes = mft_data_snap;
+            me.mft_init_bytes = mft_init_snap;
+            me.mft_records = mft_records_snap;
+            me.mftbm = mftbm_snap;
+            me.mftbm_runs = mftbm_runs_snap;
+            me.mftbm_alloc_bytes = mftbm_alloc_snap;
+            me.mftbm_dirty = mftbm_dirty_snap;
+            me.lcnbm = lcnbm_snap;
+            me.lcnbm_dirty = lcnbm_dirty_snap;
+            me.allocated = allocated_snap;
+            me.mft_zero_writes.truncate(zero_writes_len);
+        };
+
+        let old_bytes = self.mft_data_bytes;
+        let mut new_bytes = self.mft_alloc_bytes;
+        let cur_rec_cap = old_bytes / rs;
+        let bm_rec_cap = (self.mftbm.len() as u64).saturating_mul(8);
+        if self.mft_records < cur_rec_cap && self.mft_records < bm_rec_cap {
+            // Unexpected truncation by bitmap; extend bitmap below without growing $MFT:$DATA.
+            new_bytes = old_bytes;
+        } else if new_bytes.saturating_sub(old_bytes) < rs {
+            // Need new cluster(s) for $MFT:$DATA (grow by 4 clusters when free, else 1).
+            let mft_ext_check = runs_to_extents(&self.mft_runs);
+            if let Err(e) = mft_ext_check {
+                rollback(self);
+                return Err(e);
+            }
+            let added = self
+                .alloc_preferred_after(&self.mft_runs.clone(), 4)
+                .or_else(|_| self.alloc_preferred_after(&self.mft_runs.clone(), 1));
+            let extents = match added {
+                Ok(ext) => ext,
+                Err(_) => {
+                    rollback(self);
+                    return Err(inv(format!(
+                        "NTFS_MFT_FULL: all {} initialized $MFT records are in use and no free clusters remain to grow $MFT",
+                        self.mft_records
+                    )));
+                }
+            };
+            if let Err(e) = append_runs(&mut self.mft_runs, &extents) {
+                rollback(self);
+                return Err(e);
+            }
+            let Some(new_alloc) = self
+                .mft_runs
+                .iter()
+                .try_fold(0u64, |acc, r| acc.checked_add(r.length))
+                .and_then(|c| c.checked_mul(self.cluster))
+            else {
+                rollback(self);
+                return Err(inv("NTFS_MFT_FULL: $MFT size overflow"));
+            };
+            self.mft_alloc_bytes = new_alloc;
+            new_bytes = new_alloc;
+        }
+
+        let new_records = (new_bytes / rs).min(u32::MAX as u64);
+        if new_records <= self.mft_records {
+            rollback(self);
+            return Err(inv(format!(
+                "NTFS_MFT_FULL: all {} initialized $MFT records are in use and $MFT cannot grow further",
+                self.mft_records
+            )));
+        }
+        let aligned_new_bytes = new_records.saturating_mul(rs);
+
+        let needed_bm_bytes = new_records.div_ceil(64).saturating_mul(8);
+        let mut bm_resized = false;
+        let mut bm_runs_changed = false;
+        if needed_bm_bytes > self.mftbm.len() as u64 {
+            if needed_bm_bytes > MAX_BITMAP_BYTES {
+                rollback(self);
+                return Err(inv("NTFS_MFT_FULL: $MFT:$BITMAP exceeds maximum size"));
+            }
+            if let Some(mut bm_runs) = self.mftbm_runs.clone() {
+                if needed_bm_bytes > self.mftbm_alloc_bytes {
+                    let extra_bytes = needed_bm_bytes - self.mftbm_alloc_bytes;
+                    let extra_clusters = extra_bytes.div_ceil(self.cluster);
+                    let ext = match self.alloc_preferred_after(&bm_runs, extra_clusters) {
+                        Ok(ext) => ext,
+                        Err(_) => {
+                            rollback(self);
+                            return Err(inv(
+                                "NTFS_MFT_FULL: no free clusters remain to grow $MFT:$BITMAP",
+                            ));
+                        }
+                    };
+                    if let Err(e) = append_runs(&mut bm_runs, &ext) {
+                        rollback(self);
+                        return Err(e);
+                    }
+                    self.mftbm_alloc_bytes = bm_runs
+                        .iter()
+                        .map(|r| r.length)
+                        .sum::<u64>()
+                        .saturating_mul(self.cluster);
+                    bm_runs_changed = true;
+                }
+                self.mftbm_runs = Some(bm_runs);
+            }
+            self.mftbm.resize(needed_bm_bytes as usize, 0);
+            self.mftbm_dirty = true;
+            bm_resized = true;
+        }
+
+        let mft_extents = match runs_to_extents(&self.mft_runs) {
+            Ok(ext) => ext,
+            Err(e) => {
+                rollback(self);
+                return Err(e);
+            }
+        };
+        let attrs = match parse_attrs(&rec0_snap) {
+            Ok(a) => a,
+            Err(e) => {
+                rollback(self);
+                return Err(e);
+            }
+        };
+        let mut blobs = Vec::with_capacity(attrs.len());
+        for a in &attrs {
+            let raw = match attr_bytes(&rec0_snap, a) {
+                Ok(b) => b.to_vec(),
+                Err(e) => {
+                    rollback(self);
+                    return Err(e);
+                }
+            };
+            if a.ty == AT_DATA && a.name.is_empty() && a.nonres {
+                let data_id = match g16(&raw, 0x0E) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        rollback(self);
+                        return Err(e);
+                    }
+                };
+                let rebuilt = match attr_nonresident(
+                    AT_DATA,
+                    &[],
+                    data_id,
+                    &mft_extents,
+                    self.cluster,
+                    aligned_new_bytes,
+                ) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        rollback(self);
+                        return Err(e);
+                    }
+                };
+                blobs.push(rebuilt);
+            } else if a.ty == AT_BITMAP && a.name.is_empty() && (bm_resized || bm_runs_changed) {
+                let bm_id = match g16(&raw, 0x0E) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        rollback(self);
+                        return Err(e);
+                    }
+                };
+                let rebuilt = match &self.mftbm_runs {
+                    Some(bm_runs) => {
+                        let bm_ext = match runs_to_extents(bm_runs) {
+                            Ok(ext) => ext,
+                            Err(e) => {
+                                rollback(self);
+                                return Err(e);
+                            }
+                        };
+                        match attr_nonresident(
+                            AT_BITMAP,
+                            &[],
+                            bm_id,
+                            &bm_ext,
+                            self.cluster,
+                            self.mftbm.len() as u64,
+                        ) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                rollback(self);
+                                return Err(e);
+                            }
+                        }
+                    }
+                    None => attr_resident(AT_BITMAP, &[], bm_id, false, &self.mftbm),
+                };
+                blobs.push(rebuilt);
+            } else {
+                blobs.push(raw);
+            }
+        }
+        let rebuilt_rec0 = match self.rebuild(&rec0_snap, blobs) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                rollback(self);
+                return Err(inv(
+                    "NTFS_MFT_FULL: $MFT record 0 cannot fit the extended runlist or bitmap without an $ATTRIBUTE_LIST",
+                ));
+            }
+            Err(e) => {
+                rollback(self);
+                return Err(e);
+            }
+        };
+
+        if aligned_new_bytes > old_bytes {
+            let zero_len = match usize::try_from(aligned_new_bytes - old_bytes) {
+                Ok(n) => n,
+                Err(_) => {
+                    rollback(self);
+                    return Err(inv("NTFS_MFT_FULL: $MFT growth chunk overflow"));
+                }
+            };
+            let zeros = vec![0u8; zero_len];
+            if let Err(e) = stream_writes(
+                &self.mft_runs,
+                self.cluster,
+                old_bytes,
+                &zeros,
+                &mut self.mft_zero_writes,
+            ) {
+                rollback(self);
+                return Err(e);
+            }
+        }
+        self.mft_data_bytes = aligned_new_bytes;
+        self.mft_init_bytes = aligned_new_bytes;
+        self.mft_records = new_records;
+        self.store_rec(REC_MFT, rebuilt_rec0);
+        Ok(())
+    }
+
+    /// Allocate a free MFT record (growing `$MFT` if needed) and return `(record, fresh buffer)`.
+    fn alloc_record(&mut self, io: &mut SliceIo) -> Result<(u64, Vec<u8>)> {
+        let n = loop {
+            if let Some(found) = (FIRST_USER_REC..self.mft_records).find(|&n| !self.mftbm_get(n)) {
+                break found;
+            }
+            self.grow_mft()?;
+        };
+        let (seq, usn) = if n < self.initial_mft_records {
+            let raw = self.read_raw_rec(io, n)?;
+            let mut old = raw.clone();
+            if raw.get(0..4) == Some(b"FILE".as_slice())
+                && unseal(&mut old, "free MFT record").is_ok()
+            {
+                let s = g16(&old, 0x10)?;
+                let usa = usize::from(g16(&old, 4)?);
+                (if s == 0 { 1 } else { s }, g16(&old, usa).unwrap_or(0))
+            } else {
+                (1, 0)
+            }
         } else {
             (1, 0)
         };
@@ -1642,6 +1996,8 @@ impl Ntfs {
 
     fn flush(&mut self) -> Result<Vec<(u64, Vec<u8>)>> {
         let mut writes = Vec::new();
+        // Zero-fill freshly extended $MFT space BEFORE writing newly allocated dirty records.
+        writes.append(&mut self.mft_zero_writes);
         if self.mftbm_dirty {
             match self.mftbm_runs.clone() {
                 Some(r) => {

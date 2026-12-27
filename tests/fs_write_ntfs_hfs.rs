@@ -1200,9 +1200,10 @@ fn refusals_leave_zero_bytes_written() {
         ],
     );
 
-    // 4. NTFS_MFT_FULL.
+    // 4. NTFS_MFT_FULL (all MFT records marked used and no free clusters left to grow $MFT).
     let o = ntfs_fmt::NtfsFmt {
         fill_mft_bitmap: true,
+        fill_lcn_bitmap: true,
         ..Default::default()
     };
     let p_full = dir.path().join("ntfs_mft_full.img");
