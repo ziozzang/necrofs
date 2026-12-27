@@ -21,7 +21,10 @@ pub(crate) struct FileRecord {
     pub parent_id: u32,
     pub name: String,
     pub file_id: u32,
+    pub create_date: u32,
     pub mod_date: u32,
+    pub attr_mod_date: u32,
+    pub access_date: u32,
     pub owner_id: u32,
     /// `permissions.special` — holds `iNodeNum` for hard link proxy records.
     pub special: u32,
@@ -39,9 +42,24 @@ impl FileRecord {
             && self.special != 0
     }
 
+    /// Creation time as Unix seconds (if nonzero).
+    pub(crate) fn crtime_unix(&self) -> Option<i64> {
+        hfs_time_to_unix(self.create_date)
+    }
+
     /// Modification time as Unix seconds (if nonzero).
     pub(crate) fn mtime_unix(&self) -> Option<i64> {
         hfs_time_to_unix(self.mod_date)
+    }
+
+    /// Attribute modification (change) time as Unix seconds (if nonzero).
+    pub(crate) fn ctime_unix(&self) -> Option<i64> {
+        hfs_time_to_unix(self.attr_mod_date)
+    }
+
+    /// Access time as Unix seconds (if nonzero).
+    pub(crate) fn atime_unix(&self) -> Option<i64> {
+        hfs_time_to_unix(self.access_date)
     }
 }
 
@@ -179,7 +197,10 @@ pub(crate) fn parse_catalog_record(rec: &[u8]) -> Option<CatalogEntry> {
                 parent_id,
                 name,
                 file_id: be32(data, L::FILE_ID)?,
+                create_date: be32(data, L::FILE_CREATE_DATE)?,
                 mod_date: be32(data, L::FILE_CONTENT_MOD_DATE)?,
+                attr_mod_date: be32(data, L::FILE_ATTR_MOD_DATE)?,
+                access_date: be32(data, L::FILE_ACCESS_DATE)?,
                 owner_id: be32(data, L::FILE_OWNER_ID)?,
                 special: be32(data, L::FILE_SPECIAL)?,
                 user_type,

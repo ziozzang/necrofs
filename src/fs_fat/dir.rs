@@ -15,8 +15,10 @@ pub(crate) struct Entry {
     pub directory: bool,
     pub first_cluster: u32,
     pub size: u64,
+    pub atime: Option<i64>,
     /// Last write time as stored (local time of the writer, zone unknown), as if it were UTC.
     pub mtime: Option<i64>,
+    pub crtime: Option<i64>,
 }
 
 /// What a directory held besides files.
@@ -273,6 +275,9 @@ pub(crate) fn parse(buf: &[u8], offset: &dyn Fn(usize) -> Option<u64>) -> Listin
         let cluster_lo = u32::from(le16(e, DIR_CLUSTER_LO).unwrap_or(0));
         let date = le16(e, DIR_WRITE_DATE).unwrap_or(0);
         let time = le16(e, DIR_WRITE_TIME).unwrap_or(0);
+        let access_date = le16(e, DIR_ACCESS_DATE).unwrap_or(0);
+        let create_date = le16(e, DIR_CREATE_DATE).unwrap_or(0);
+        let create_time = le16(e, DIR_CREATE_TIME).unwrap_or(0);
         listing.entries.push(Entry {
             at: offset(index * DIR_ENTRY),
             name: component(&name),
@@ -282,7 +287,9 @@ pub(crate) fn parse(buf: &[u8], offset: &dyn Fn(usize) -> Option<u64>) -> Listin
             directory: attr & ATTR_DIRECTORY != 0,
             first_cluster: (cluster_hi << 16) | cluster_lo,
             size: u64::from(le32(e, DIR_SIZE).unwrap_or(0)),
+            atime: dos_time(access_date, 0),
             mtime: dos_time(date, time),
+            crtime: dos_time(create_date, create_time),
         });
     }
     listing

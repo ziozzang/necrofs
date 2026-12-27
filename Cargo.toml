@@ -22,6 +22,9 @@ unicode-normalization = "=0.1.26"
 unicode-segmentation = "=1.13.3"
 unicode-width = "=0.2.2"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+# Bundled libzstd under BSD-3-Clause (pinned below 2.2.0 to keep BSD-3-Clause SPDX expression).
+zstd = { version = "=0.14.3", default-features = false }
+zstd-sys = { version = "=2.1.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

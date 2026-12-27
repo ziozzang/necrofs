@@ -64,7 +64,52 @@ pub(crate) fn check_file_destination(path: &Path, kind: TargetKind) -> Result<()
 impl Destination {
     /// Resolve and check all user-selected write paths before opening the catalog.
     pub fn check(opts: &Dump, src: &Source) -> Result<Self> {
-        let path = std::path::absolute(&opts.target)?;
+        if let Some(archive) = &opts.archive {
+            if opts.target_kind != TargetKind::Directory
+                || opts.size.is_some()
+                || !opts.mkfs_option.is_empty()
+                || opts.fs_type.is_some()
+                || opts.i_understand_this_erases.is_some()
+            {
+                return Err(Error::Output(
+                    "--archive cannot be combined with disk/image target options".into(),
+                ));
+            }
+            if crate::forensics::archive::ArchiveKind::from_path(archive).is_none() {
+                return Err(Error::Usage(format!(
+                    "unsupported archive extension for {}: expected .tar.zst, .tar.gz, .tgz, .tzst, or .tar",
+                    archive.display()
+                )));
+            }
+            let path = std::path::absolute(archive)?;
+            src.assert_not_on_source(&path)?;
+            if fs::symlink_metadata(&path).is_ok() {
+                return Err(Error::Output(format!(
+                    "archive destination {} already exists",
+                    path.display()
+                )));
+            }
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or_else(|| Error::Output("missing archive parent directory".into()))?
+                .canonicalize()?;
+            let anchor = output::Anchor::open(&parent)?;
+            let anchored = anchor.path().to_path_buf();
+            src.guard_image_parent(&anchored)?;
+            return Ok(Self {
+                path,
+                parent: anchored,
+                anchor,
+                block: None,
+                mkfs_args: Vec::new(),
+            });
+        }
+        let target_arg = opts
+            .target
+            .as_deref()
+            .ok_or_else(|| Error::Usage("dump requires either --target or --archive".into()))?;
+        let path = std::path::absolute(target_arg)?;
         let kind = opts.target_kind;
         if kind == TargetKind::Directory
             && (opts.size.is_some() || !opts.mkfs_option.is_empty() || opts.fs_type.is_some())
@@ -82,7 +127,7 @@ impl Destination {
                 .as_deref()
                 .map(Path::as_os_str);
             if (!opts.dry_run || confirmation.is_some())
-                && confirmation != Some(opts.target.as_os_str())
+                && confirmation != Some(target_arg.as_os_str())
             {
                 return Err(Error::Output(
                     "repeat the exact target path with --i-understand-this-erases".into(),

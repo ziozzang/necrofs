@@ -13,6 +13,7 @@ use super::{
     read_block, verify_fletcher64,
 };
 use crate::error::Result;
+use crate::forensics;
 use crate::fs_ext::{
     NameStatus, Run,
     history::{Engine, Event, Evidence},
@@ -68,7 +69,10 @@ struct Plan {
     file_id: u64,
     private_id: u64,
     size: u64,
+    atime: Option<i64>,
     mtime: Option<i64>,
+    ctime: Option<i64>,
+    crtime: Option<i64>,
     uid: u32,
     source_xid: u64,
     engine: Engine,
@@ -707,7 +711,10 @@ impl Container {
             file_id: inode.id,
             private_id: inode.private_id,
             size,
+            atime: inode.atime_unix(),
             mtime: inode.mtime_unix(),
+            ctime: inode.ctime_unix(),
+            crtime: inode.crtime_unix(),
             uid: inode.owner,
             source_xid,
             engine,
@@ -750,7 +757,10 @@ impl Container {
                 ino: u32::try_from(p.file_id).ok(),
                 generation: u32::try_from(p.source_xid & 0xFFFF_FFFF).ok(),
                 size: p.size,
+                atime: p.atime,
                 mtime: p.mtime,
+                ctime: p.ctime,
+                crtime: p.crtime,
                 uid: Some(p.uid),
                 deleted_at: None,
                 deleted_seq: (!is_live)
@@ -836,7 +846,7 @@ impl Container {
             match decmpfs::decompress(xattr, rsrc.as_deref()) {
                 Ok(bytes) => {
                     let nonzero = bytes.iter().any(|&b| b != 0);
-                    let mut hash = Sha256::new();
+                    let mut hash = forensics::hashes::MultiHasher::new();
                     hash.update(&bytes);
                     out.write_all(&bytes)?;
                     event.status = if is_live {
@@ -851,12 +861,19 @@ impl Container {
                         "UNVERIFIED"
                     }
                     .into();
-                    return Ok(Candidate {
+                    let digests = hash.finalize();
+                    let mut candidate = Candidate {
                         event,
                         free_block_ratio: if is_live { 0.0 } else { 1.0 },
                         damaged_ranges: Vec::new(),
-                        content_sha256: format!("{:x}", hash.finalize()),
-                    });
+                        content_sha256: digests.sha256.clone(),
+                        content_sha1: None,
+                        content_md5: None,
+                        entropy: None,
+                        mime: None,
+                    };
+                    forensics::enrich_candidate(&mut candidate, digests);
+                    return Ok(candidate);
                 }
                 Err(e) => {
                     event.evidence.flags.push("DECMPFS_DECODE_FAILED".into());
@@ -871,6 +888,10 @@ impl Container {
                         free_block_ratio: 0.0,
                         damaged_ranges: vec![[0, size]],
                         content_sha256: format!("{:x}", Sha256::digest([])),
+                        content_sha1: None,
+                        content_md5: None,
+                        entropy: None,
+                        mime: None,
                     });
                 }
             }
@@ -891,7 +912,7 @@ impl Container {
         if total_blocks > bc {
             return Err(invalid("APFS candidate size exceeds container size"));
         }
-        let mut hash = Sha256::new();
+        let mut hash = forensics::hashes::MultiHasher::new();
         let mut damage: Vec<[u64; 2]> = Vec::new();
         let mut reused_by: Vec<String> = Vec::new();
         let mut nonzero = false;
@@ -1000,7 +1021,8 @@ impl Container {
         }
         .into();
 
-        Ok(Candidate {
+        let digests = hash.finalize();
+        let mut candidate = Candidate {
             event,
             free_block_ratio: if is_live || mapped_blocks == 0 {
                 0.0
@@ -1008,8 +1030,14 @@ impl Container {
                 free_blocks as f64 / mapped_blocks as f64
             },
             damaged_ranges: damage,
-            content_sha256: format!("{:x}", hash.finalize()),
-        })
+            content_sha256: digests.sha256.clone(),
+            content_sha1: None,
+            content_md5: None,
+            entropy: None,
+            mime: None,
+        };
+        forensics::enrich_candidate(&mut candidate, digests);
+        Ok(candidate)
     }
 
     /// List live files across all unencrypted volumes (decompressing `com.apple.decmpfs` files

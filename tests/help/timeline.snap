@@ -27,15 +27,20 @@ Options:
       --csv
           Print deletion events as CSV with a header
 
+      --format <FORMAT>
+          Output format: text, json, csv, or Sleuth Kit 11-field mactime bodyfile
+
+          [possible values: text, json, csv, bodyfile]
+
   -h, --help
           Print help (see a summary with '-h')
 
-Reads journal history and candidate blocks from an unmounted source. Prints recorded deletions in transaction order. Default JSON includes provenance. CSV times are Unix seconds and sizes are bytes.
+Reads journal history and candidate blocks from an unmounted source. Prints recorded deletions in transaction order. Supports --format text|json|csv|bodyfile (Sleuth Kit 11-field mactime bodyfile with MD5 and MACB timestamps). CSV includes atime, mtime, ctime and crtime Unix seconds.
 
 Examples
   necrofs timeline --source copy.img
+  necrofs timeline --source copy.img --format bodyfile
   necrofs timeline --source copy.img --csv
-  necrofs timeline --source copy.img --agent
 
 Exit codes
   0 Completed   1 I/O, format or verification error   2 Usage

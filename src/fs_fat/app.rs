@@ -163,10 +163,23 @@ pub(crate) fn quick_scan(
     output: Output,
     (source, mut reader): (Source, BlockReader),
 ) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
     let progress = Progress::new(output.agent);
     let (mut rows, warnings, kind) = quick_rows(&source, &mut reader, &progress)?;
     rows.retain(|c| catalog::selected(opts, c));
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
+    if opts.grep.is_some() {
+        let volume = Volume::open(&mut reader, &progress)?;
+        crate::forensics::filter_by_grep(
+            opts,
+            &mut rows,
+            &mut FatFiles {
+                volume: &volume,
+                reader: &mut reader,
+            },
+        )?;
+    }
     rows.sort_by(|a, b| {
         b.event
             .size
@@ -380,6 +393,7 @@ pub(crate) fn targeted_scan(
     list: bool,
     (source, mut reader): (Source, BlockReader),
 ) -> Result<()> {
+    let selectors = crate::forensics::validate_scan_options(opts)?;
     let access = source.access()?;
     let progress = Progress::new(output.agent);
     let sentinel = watch(&source, &mut reader)?;
@@ -392,6 +406,15 @@ pub(crate) fn targeted_scan(
     warnings.extend(source.warnings());
     mark_read_errors(&reader, &mut rows, &mut warnings);
     rows.retain(|c| catalog::selected(opts, c));
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut rows);
+    crate::forensics::filter_by_grep(
+        opts,
+        &mut rows,
+        &mut FatFiles {
+            volume: &volume,
+            reader: &mut reader,
+        },
+    )?;
     recover::push_no_match(&rows, &mut warnings);
     recover::report_targeted(
         opts,
@@ -416,7 +439,21 @@ pub(crate) fn scan(
     list: bool,
     opened: (Source, BlockReader),
 ) -> Result<()> {
-    let mut found = inventory(opts, list, &Progress::new(output.agent), opened)?;
+    let selectors = crate::forensics::validate_scan_options(opts)?;
+    let progress = Progress::new(output.agent);
+    let mut found = inventory(opts, list, &progress, opened)?;
+    crate::forensics::apply_post_selectors(opts, &selectors, &mut found.view.rows);
+    if opts.grep.is_some() {
+        let volume = Volume::open(&mut found.reader, &progress)?;
+        crate::forensics::filter_by_grep(
+            opts,
+            &mut found.view.rows,
+            &mut FatFiles {
+                volume: &volume,
+                reader: &mut found.reader,
+            },
+        )?;
+    }
     let count = |status: &str| {
         found
             .view
@@ -489,6 +526,7 @@ pub(crate) fn export(
     destination: Destination,
 ) -> Result<Option<Exported>> {
     let wanted = |c: &Candidate| picked.is_none_or(|p| p.contains(&Pick::of(c)));
+    let selectors = crate::forensics::validate_scan_options(&opts.scan)?;
     if opts.scan.is_targeted() {
         let (source, mut reader) = opened;
         source.access()?;
@@ -501,6 +539,15 @@ pub(crate) fn export(
         warnings.extend(source.warnings());
         mark_read_errors(&reader, &mut rows, &mut warnings);
         rows.retain(|c| catalog::selected(&opts.scan, c) && wanted(c));
+        crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut rows);
+        crate::forensics::filter_by_grep(
+            &opts.scan,
+            &mut rows,
+            &mut FatFiles {
+                volume: &volume,
+                reader: &mut reader,
+            },
+        )?;
         recover::push_no_match(&rows, &mut warnings);
         let plan = destination.plan(opts, &mut rows.iter(), &warnings, 0)?;
         if opts.dry_run {
@@ -549,13 +596,26 @@ pub(crate) fn export(
     }
     let catalog_existed = opts.scan.catalog.try_exists()?;
     let found = inventory(&opts.scan, opts.dry_run, progress, opened)?;
-    let Full {
-        source,
-        mut reader,
-        digest,
-        mut view,
-        ..
-    } = found;
+    let mut reader = found.reader;
+    let source = found.source;
+    let digest = found.digest;
+    let mut view = found.view;
+    crate::forensics::apply_post_selectors(&opts.scan, &selectors, &mut view.rows);
+    let volume = if opts.scan.grep.is_some() || !opts.dry_run {
+        Some(Volume::open(&mut reader, progress)?)
+    } else {
+        None
+    };
+    if let Some(ref vol) = volume {
+        crate::forensics::filter_by_grep(
+            &opts.scan,
+            &mut view.rows,
+            &mut FatFiles {
+                volume: vol,
+                reader: &mut reader,
+            },
+        )?;
+    }
     let catalog_bytes = if opts.dry_run && !catalog_existed {
         catalog::estimated_bytes(&empty_history(&view.warnings), &view.rows)?
     } else {
@@ -582,13 +642,13 @@ pub(crate) fn export(
             ));
         }
     }
-    if opts.target_kind != TargetKind::Directory {
+    if opts.target_kind != TargetKind::Directory && opts.archive.is_none() {
         eprintln!(
             "Writing {files} files to {} in a {size_bytes}-byte filesystem",
             destination.path.display()
         );
     }
-    let volume = Volume::open(&mut reader, progress)?;
+    let volume = volume.expect("opened when not dry_run");
     let staged = recover::stage(
         opts,
         &destination,
