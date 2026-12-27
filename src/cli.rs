@@ -45,6 +45,17 @@ pub(crate) struct Cli {
         )
     )]
     pub agent: bool,
+    /// Language of the screen. auto follows the system language and falls back to English. Reports and files do not change.
+    #[cfg(feature = "tui")]
+    #[cfg_attr(
+        feature = "cli",
+        arg(
+            long,
+            default_value = "auto",
+            value_parser = clap::builder::PossibleValuesParser::new(crate::tui::languages())
+        )
+    )]
+    pub lang: String,
     #[cfg_attr(feature = "cli", command(subcommand))]
     pub command: Cmd,
 }

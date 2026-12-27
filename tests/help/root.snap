@@ -36,6 +36,12 @@ Options:
       --agent
           Write one JSON event per stdout line. Read the final result on both success and failure. Diagnostics go to stderr. Agent mode refuses safety overrides.
 
+      --lang <LANG>
+          Language of the screen. auto follows the system language and falls back to English. Reports and files do not change
+
+          [default: auto]
+          [possible values: auto, en, ko, fr, de, pt, es]
+
   -h, --help
           Print help (see a summary with '-h')
 

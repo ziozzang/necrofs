@@ -1,6 +1,8 @@
 # necrofs
 
-Cross-platform, mount-free disk recovery, forensic analysis, S.M.A.R.T. health inspection, smart imaging/cloning, two-image diff, OS artifact extraction, encrypted-volume unlocking (with user-supplied keys), integrity checking, and partition management — as a single static binary, an embeddable Rust library crate, **and** C/Python bindings. necrofs reads physical drives, raw `.img` files, virtual disk containers (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), forensic images (`.E01`, `.aff4`), and remote HTTP/HTTPS byte-range URLs directly and **read-only by default** — with zero kernel mounts required on Linux, macOS, and Windows. [한국어](README.ko.md)
+**English** · [한국어](README.ko.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · [Español](README.es.md)
+
+Cross-platform, mount-free disk recovery, forensic analysis, S.M.A.R.T. health inspection, smart imaging/cloning, two-image diff, OS artifact extraction, encrypted-volume unlocking (with user-supplied keys), integrity checking, and partition management — as a single static binary, an embeddable Rust library crate, **and** C/Python bindings. necrofs reads physical drives, raw `.img` files, virtual disk containers (`.vhd`, `.vhdx`, `.qcow2`, `.vmdk`, `.vdi`, `.dmg`), forensic images (`.E01`, `.aff4`), and remote HTTP/HTTPS byte-range URLs directly and **read-only by default** — with zero kernel mounts required on Linux, macOS, and Windows.
 
 ![Deleted files on the left, the recovery folder on the right](docs/images/files.png)
 

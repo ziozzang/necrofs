@@ -1987,3 +1987,25 @@ fn forensic_columns_multi_hashes_and_f4_flag_and_macb_filters() {
     let normal = show(&mut a, 130, 24);
     assert!(!normal.contains("Ent."), "{normal}");
 }
+
+#[test]
+fn language_key_cycles_all_languages_and_reports_active_name() {
+    let mut a = picking(Lang::EN);
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        press(&mut a, KeyCode::Char('L'));
+        seen.push(a.lang.name());
+        assert_eq!(a.message.as_deref(), Some(a.lang.name()));
+    }
+    assert_eq!(
+        seen,
+        [
+            "한국어",
+            "Français",
+            "Deutsch",
+            "Português",
+            "Español",
+            "English"
+        ]
+    );
+}

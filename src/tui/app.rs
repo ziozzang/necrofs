@@ -2010,6 +2010,7 @@ impl App {
                 if self.lang != Lang::EN && self.charset == Charset::Ascii {
                     self.charset = Charset::PlainLines;
                 }
+                self.message = Some(self.lang.name().to_owned());
             }
             Action::Lines => {
                 self.charset = match self.charset {
