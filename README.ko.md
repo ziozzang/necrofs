@@ -1,6 +1,6 @@
 # necrofs
 
-Ext3·Ext4 디스크에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 Ext를 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
+Ext3·Ext4 디스크, 그리고 USB 메모리와 메모리 카드에 흔한 exFAT·FAT32·FAT16에서 지워진 파일을 이름과 함께 되살린다. 디스크나 디스크 이미지를 읽기 전용으로 직접 읽는다. 아무것도 마운트하지 않고 운영체제가 그 파일시스템을 몰라도 되므로 Linux, macOS, Windows에서 쓸 수 있다. [English](README.md)
 
 ![왼쪽은 지워진 파일, 오른쪽은 복구할 폴더](docs/images/files.ko.png)
 
@@ -50,10 +50,29 @@ necrofs dump --source /dev/sdb --partition 2 --catalog /other-disk/case.sqlite -
 - 덮어쓴 자료, 그리고 SSD가 삭제 뒤 곧 하는 TRIM으로 지워진 자료를 되살리는 것.
 - 모든 파일의 이름을 찾는 것. 빈 공간에서만 찾은 것은 이름이 없거나, 추정한 이름이라고 표시된다.
 - LVM 볼륨, 소프트웨어 RAID 구성원, 암호화 볼륨을 읽는 것. 알아보고 그렇다고 알린다.
-- Ext2, Ext3, Ext4가 아닌 파일시스템을 읽는 것.
+- Ext2, Ext3, Ext4, exFAT, FAT32, FAT16, FAT12가 아닌 파일시스템을 읽는 것.
+- exFAT·FAT에서 꺼낸 파일이 온전하다고 장담하는 것. 이 형식들은 삭제 기록을 남기지 않아서 이런 파일은 기껏해야 「확인 안 됨」이다. 이름, 크기, 첫 클러스터는 남지만, 큰 파일의 나머지 자리는 짐작하는 경우가 많다. 자리를 다른 파일이 다시 쓴 파일은 손상으로 표시하고 지금 그 자리를 쓰는 파일 이름을 알려 준다. [FAT와 exFAT](#fat와-exfat) 참고.
 - Linux가 아닌 곳에서 새 Ext 이미지나 블록 장치로 내보내는 것.
 
 새 소프트웨어다. 할 수 있으면 디스크의 이미지를 만들어 작업한다. 진짜 기계에서 무엇을 해 봤고 무엇을 안 해 봤는지는 [docs/PLATFORMS.ko.md](docs/PLATFORMS.ko.md)에 있다. 실제 USB 디스크로는 아직 해 보지 않았다.
+
+## FAT와 exFAT
+
+USB 메모리, SD 카드, 카메라는 대개 exFAT나 FAT32를 쓴다. necrofs는 부트 섹터를 보고 이를 찾는다. 메모리 전체로 포맷됐든, 파티션 안에 있든, 첫 섹터가 망가져 예비 사본만 남았든 같다. 같은 명령과 같은 화면으로 읽는다.
+
+- 지운 파일은 삭제 뒤에도 남는 디렉터리 항목에서 긴 이름과 함께 찾는다. 지운 폴더도 첫 클러스터가 아직 폴더 모양이면 들어가 본다.
+- 저널이 없으므로 「확인됨」은 하나도 없다. 항목에 모든 클러스터가 적혀 있으면(클러스터 하나짜리 파일, 한 덩어리로 저장된 exFAT 파일) `confidence`가 `RECORDED_RUN`, 첫 클러스터 뒤를 이어진 것으로 가정했으면 `HEURISTIC`이다. 파일마다 `flags`와 `details`를 읽는다.
+- 망가진 표는 사본끼리 견준다(FAT 두 벌, exFAT 예비 부트 영역). 무엇을 썼는지 보고서에 적는다. 클러스터 연결이 돌거나 범위를 벗어나면 멈추고 알린다.
+- `journal`과 `timeline`은 보여 줄 것이 없다고 답한다. 삭제 시각은 기록되지 않는다.
+
+```sh
+necrofs devices --source /dev/sdc                                  # exfat이나 fat32와 --partition 번호가 보임
+necrofs scan --source /dev/sdc --partition 1 --catalog /다른디스크/stick.sqlite
+necrofs filter --source /dev/sdc --partition 1 --catalog /다른디스크/stick.sqlite --filter engine:directory
+necrofs dump --source /dev/sdc --partition 1 --catalog /다른디스크/stick.sqlite --target /다른디스크/recovered
+```
+
+지금까지는 시험이 만든 그림 파일만 읽어 봤다. Windows, Mac, 카메라가 쓴 실제 메모리는 아직 읽어 보지 않았다.
 
 ## 화면으로 쓰기
 

@@ -174,3 +174,13 @@ F1은 리눅스에서 실제 rm으로 삭제한 고정 이미지다. 파일 9개
 ## 두 칸 화면
 
 `cargo test --bin necrofs tui`는 터미널 없이 모든 화면을 그리고 키와 마우스를 넣어 보므로 리눅스·맥·윈도에서 돈다. 주요 화면을 `src/tui/snapshots`에 글로 남기고, 어느 언어에서나 80×24에서 잘리는 글이 없는지, 시스템 언어의 경우마다 맞게 켜지는지 확인한다. `cargo test --test tui`는 가상 터미널로 실제 실행 파일을 띄워(유닉스만) 전체 디스크 이미지에서 복구한 파일의 해시까지 대조한다. 고정 이미지로 MBR·GPT 디스크를 바이트 단위로 만들고, 표를 지우고, 검사를 멈추고, 신호를 보내고, 비정상 종료를 일으킨다. 장치는 열지 않는다. `NECROFS_SHOTS`에 폴더를 주면 화면을 글과 색으로 남긴다.
+
+## FAT와 exFAT
+
+FAT·exFAT 그림 파일은 모두 코드가 fatgen103과 exFAT 규격대로 한 바이트씩 만든다(`tests/common/fat.rs`). mkfs, mount, 루프 장치, sudo, 진짜 장치는 쓰지 않는다. 같은 만드는 코드를 단위 시험과 프로그램 시험이 함께 쓴다.
+
+`cargo test --bin necrofs fs_fat::`(19개)은 클러스터 수에 따른 종류 판별, FAT12·FAT16·FAT32의 긴 이름·짧은 이름 지운 파일, 연결을 따라 읽는 조각난 살아 있는 파일, 가정한 클러스터를 지금 살아 있는 파일이 가진 지운 파일(PARTIAL, 그 파일 이름을 적음), 두 번째 FAT로 고친 첫 번째 FAT, 고리와 범위 밖 연결, 서로를 가리키는 폴더, 지운 폴더 안의 파일과 클러스터가 다시 쓰인 지운 폴더, FAT32 예비 부트 섹터, exFAT NoFatChain 파일, 남아 있는 exFAT 연결, 다시 쓰인 exFAT 클러스터, exFAT 예비 부트 영역, 망가진 항목 묶음, 그리고 체크섬·시각 공식을 규격과 대조한다. `random_damage_never_panics_or_hangs`는 FAT12, FAT16, FAT32, exFAT 그림 파일의 바이트와 섹터를 무작위로 망가뜨려(490개) 끝까지 읽는다. `hostile_tables_are_bounded`는 FAT32 볼륨의 모든 클러스터를 하나의 고리로 잇는다. 각각 따로 실행되며 60초가 넘으면 실패한다.
+
+`cargo test --test fat`은 PATH를 비운 채 실제 프로그램을 돌린다. exFAT 파티션이 있는 MBR 디스크를 `devices`로 나열하고, 살아 있는 파일 목록과 함께 살피고, 빠른 검사와 전체 검사를 하고, `engine:directory`로 거르고, 꺼내서 바이트 단위로 비교하고, `journal`이 NO_JOURNAL로 답하는지와 `plan`에 timeline 단계가 없는지 본다. 그림 파일은 바뀌지 않는다. FAT32와 FAT16 그림 파일도 같은 식으로 검사하고 꺼낸다. `cargo test --bin necrofs tui::tests::an_exfat`은 화면이 쓰는 문으로 exFAT 볼륨을 열고, 검사하고, 미리 보고, 영어와 한국어로 설명한다.
+
+하지 않은 것: Windows, macOS, 카메라, mkfs.fat, mkexfatfs가 만든 볼륨. 그 도구를 돌리려면 root나 컨테이너가 필요해서 사람에게 남긴다(Ext의 방법은 TESTING 7.2에 있다).

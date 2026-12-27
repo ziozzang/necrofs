@@ -13,7 +13,7 @@ JOURNAL_BACKUP	The journal was located using its superblock backup mapping.
 JOURNAL_LOCATION_INFERRED	The journal location was inferred from signatures. Treat its evidence conservatively.
 UNSUPPORTED_JOURNAL_COMPAT	The journal has unsupported features. Review the journal report before relying on an event.
 INVALID_TRANSACTION	A journal transaction failed structural validation. Its copies cannot establish reliable history.
-NO_JOURNAL	The source has no usable internal journal. Review free-space candidates.
+NO_JOURNAL	The source has no usable internal journal. FAT and exFAT never have one: their deleted files come from surviving directory entries, and none is VERIFIED. On Ext, review free-space candidates.
 UNREADABLE_NAME_TRACE	The name evidence could not be read. Review remaining name hypotheses and their sources.
 UNSUPPORTED_INODE	The historical inode uses unsupported features. Its file mapping may be unavailable.
 EXTENT_TREE_INCOMPLETE	Only part of the extent map survived. Check the damaged ranges before using the output.
@@ -28,7 +28,7 @@ PARTITION_TRUNCATED	A partition or filesystem extends past the end of the disk o
 PARTITION_OVERLAP	Two table entries share bytes. The table is inconsistent. Inspect each region before trusting either.
 EXTENDED_CHAIN_DAMAGED	The chain of logical partitions stops early or loops. Later logical partitions may be missing from the list.
 SECTOR_SIZE_ASSUMED	An MBR does not record its sector size. The size that matches the partition contents was used.
-WHOLE_DISK_SIGNATURE	An Ext superblock sits at the start of the disk although a partition table exists. Both readings are listed.
+WHOLE_DISK_SIGNATURE	An Ext superblock, or a FAT or exFAT boot sector, sits at the start of the disk although a partition table exists. Both readings are listed.
 SUPERBLOCK_UNCONFIRMED	An Ext superblock claims a filesystem start, but nothing confirms it: its first backup copy does not agree, or the filesystem has a single block group and so no backup at all. It may be a leftover, a copy of a superblock kept inside a journal, or an image stored in a file. Inspect the region before trusting it.
 PRIMARY_SUPERBLOCK_MISSING	Only backup superblocks remain. The start of the filesystem was traced from them. Select it with the --offset and --length shown: it is then read from a backup superblock (see BACKUP_SUPERBLOCK). Whatever lay in the lost part cannot be recovered.
 SEARCH_LIMITED	The search for filesystems stopped before the end of the disk. Run devices --source with --deep-search to cover the rest.
@@ -41,3 +41,30 @@ BACKUP_SUPERBLOCK	The primary superblock was damaged. Geometry came from a backu
 BACKUP_GROUP_DESCRIPTOR	A group descriptor was damaged and read from a backup copy. Backups hold stale allocation flags, so no file is reported as verified.
 GROUP_DESCRIPTOR_CHECKSUM	A group descriptor is damaged and has no valid backup. Its locations were used as stored, and no file is reported as verified.
 FREE_SPACE_LIMIT_REACHED	The free-space search stopped at a limit (see limits_reached). More deleted files may exist than are listed. Scan again with a higher --max-inferred-files or --max-inferred-bytes and another --catalog.
+FAT_COPIES_DIFFER	The FAT copies disagree for some clusters. A value naming no valid cluster yielded to a plausible one, and a used entry to a free one, so no cluster any copy claims is offered as free. Files whose chain passes such an entry carry FAT_COPIES_DISAGREE.
+FAT_COPIES_DISAGREE	The FAT copies differ along this file's or folder's cluster chain. The merged value was used. Compare the recovered bytes with an independent copy.
+FAT_COPY_UNREADABLE	A FAT copy lies outside the selected range and was not compared. Check --partition, --offset and --length.
+FAT_VOLUME_DIRTY	The FAT or exFAT volume was not unmounted cleanly. Its tables may be half-written; deleted files are judged against them as they are.
+FAT_VOLUME_HARD_ERROR	The volume recorded a disk error when it was last used. Expect unreadable or damaged clusters.
+FAT_BOOT_COPIES_DIFFER	The FAT32 backup boot sector differs from the primary. The primary was used.
+FAT_BACKUP_BOOT_SECTOR	The FAT32 boot sector is unusable. Its backup copy (normally sector 6) supplied the geometry.
+FAT_FSINFO_DAMAGED	The FAT32 FSInfo sector lacks its signatures. It only holds hints and was ignored.
+EXFAT_BACKUP_BOOT_REGION	The main exFAT boot region is unusable or fails its checksum. The backup boot region at sector 12 passed and supplied the geometry.
+EXFAT_BOOT_CHECKSUM_BAD	The exFAT boot region fails its checksum and no intact backup was found. The geometry may be wrong; check the results against other evidence.
+EXFAT_UPCASE_UNREADABLE	The exFAT up-case table is missing or fails its checksum. Name hashes were checked with the ASCII rule, so names with other letters may be marked estimated.
+EXFAT_BITMAP_UNREADABLE	The exFAT allocation bitmap is missing or unreadable. Clusters were judged by the FAT and by live files, which can show reused clusters as free.
+EXFAT_BITMAP_DISAGREES	Clusters of live files are marked free in the exFAT allocation bitmap. They were treated as used.
+EXFAT_ENTRY_SET_BROKEN	An exFAT file entry announces secondary entries that are missing or of the wrong kind. That entry was skipped.
+FAT_WALK_LIMIT	The folder walk reached a bound (folders, entries or depth). Folders not read remain unlisted. Narrow the source or report the volume.
+FAT_DIRECTORY_UNREADABLE	A folder could not be read, for example because it lies past the selected range. Its files are missing from the list.
+FAT_DIRECTORY_TRUNCATED	A folder is larger than the bound or runs past the volume. Only its first part was read.
+FAT_DIRECTORY_LOOP	A folder starts at a cluster another folder already uses. It was read once only.
+FAT_DELETED_FOLDER_REUSED	The first cluster of a deleted folder is in use again or no longer looks like a folder. Its entries were not used.
+FAT_CHAIN_CUT	A cluster chain reaches a free entry before its end. Only the reachable part was used.
+FAT_CHAIN_BAD_CLUSTER	A cluster chain reaches a cluster marked bad. Only the part before it was used.
+FAT_CHAIN_OUT_OF_RANGE	A cluster chain, or a directory entry, names a cluster outside the volume. Only the part before it was used.
+FAT_CHAIN_CYCLE	A cluster chain points back into itself. It was followed once and stopped.
+FAT_CHAIN_TOO_LONG	A cluster chain is longer than its file or folder allows. The rest was not read.
+FAT_CROSS_LINKED	Some clusters are claimed by more than one live file or folder. At most one of them holds its own bytes there.
+FAT_LIVE_CHAIN_DAMAGED	More live files have damaged cluster chains than were listed one by one.
+FAT_DELETED_WITHOUT_DATA	Deleted entries with a size of zero, no valid first cluster or an impossible size were not listed. Nothing of their contents can be located.

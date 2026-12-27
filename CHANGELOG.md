@@ -1,5 +1,21 @@
 # Changes
 
+## Unreleased
+
+### New
+
+- exFAT, FAT32, FAT16 and FAT12 are read, the formats of USB sticks, memory cards and cameras. They are found by their boot sector in a partition, on a whole stick, or from the backup copy when the first sector is damaged, and `devices`, `inspect`, `scan`, `filter`, `dump`, `plan` and the screen work on them as on Ext.
+- Deleted files are found from the directory entries that survive deletion, with long names (VFAT long names checked by their checksum; exFAT names by the entry set checksum and the name hash). Files listed in a deleted folder are found when its first cluster still looks like a folder.
+- Fragmented live files and folders are followed through the FAT. exFAT files stored in one piece are read from the run their entry records.
+- Damaged tables are compared copy against copy: the two FATs, the FAT32 backup boot sector, the exFAT backup boot region and its checksum. Loops, cuts and out-of-range links in cluster chains are stopped and reported.
+- A new confidence level, `RECORDED_RUN`, and a new engine, `directory` (`--filter engine:directory`). Files whose space a live file now uses are partial, and `reused_by` names that file.
+
+### Known limits
+
+- No FAT or exFAT file is ever verified: these formats keep no journal and no deletion time. Where the clusters of a larger deleted FAT file were is assumed (`CONTIG_ASSUMED`), so a fragmented file can come back with wrong parts.
+- A FAT or exFAT volume whose partition table is gone is not searched for; only Ext superblocks are. Volumes of more than 67,108,864 clusters are refused.
+- Only images built by the tests have been read, not a volume written by Windows, macOS or a camera.
+
 ## 0.3.0
 
 The first version with downloads for Linux, macOS and Windows.
