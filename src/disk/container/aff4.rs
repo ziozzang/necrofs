@@ -1392,14 +1392,14 @@ pub(crate) struct Aff4WriteResult {
     pub compression: &'static str,
 }
 
-/// Write a spec-valid AFF4 v1.0 ZIP64 forensic container.
-pub(crate) fn write_aff4(
-    reader: &mut BlockReader,
+/// Write a spec-valid AFF4 v1.0 ZIP64 forensic container from a custom chunk reader.
+pub(crate) fn write_aff4_from(
+    total: u64,
     out_path: &Path,
     meta: &ForensicWriteMeta,
     codec: Aff4Codec,
+    mut read_chunk: impl FnMut(u64, &mut [u8]) -> Result<()>,
 ) -> Result<Aff4WriteResult> {
-    let total = reader.length;
     if total == 0 {
         return Err(Error::Invalid("source image is empty".into()));
     }
@@ -1454,7 +1454,7 @@ pub(crate) fn write_aff4(
             let byte_off = (seg_start_chunk + local_c) * chunk_size as u64;
             let take = total.saturating_sub(byte_off).min(chunk_size as u64) as usize;
             let slice = &mut raw_buf[..take];
-            reader.read(byte_off, slice)?;
+            read_chunk(byte_off, slice)?;
             md5_h.update(&*slice);
             sha256_h.update(&*slice);
 
@@ -1512,6 +1512,20 @@ pub(crate) fn write_aff4(
         sha256: sha256_hex,
         md5: md5_hex,
         compression: codec.as_str(),
+    })
+}
+
+/// Write a spec-valid AFF4 v1.0 ZIP64 forensic container.
+#[allow(dead_code)]
+pub(crate) fn write_aff4(
+    reader: &mut BlockReader,
+    out_path: &Path,
+    meta: &ForensicWriteMeta,
+    codec: Aff4Codec,
+) -> Result<Aff4WriteResult> {
+    let total = reader.length;
+    write_aff4_from(total, out_path, meta, codec, |off, buf| {
+        reader.read(off, buf)
     })
 }
 

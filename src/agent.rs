@@ -733,6 +733,9 @@ mod tests {
             "NOT_A_PHYSICAL_DISK",
             "SMART_UNSUPPORTED_BY_BRIDGE",
             "SMART_CHECKSUM_BAD",
+            "BITMAP_UNAVAILABLE_FULL_COPY",
+            "AUTO_EXPAND_SKIPPED",
+            "clone",
         ] {
             assert!(explanation(key).is_some(), "{key}");
         }

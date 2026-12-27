@@ -2,6 +2,7 @@ mod agent;
 mod catalog;
 mod check;
 mod cli;
+mod clone;
 mod disk;
 mod error;
 mod export;

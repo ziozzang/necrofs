@@ -1505,7 +1505,7 @@ pub(crate) fn apply_writes(
     })
 }
 
-fn read_table(
+pub(crate) fn read_table(
     read_at: &impl Fn(u64, &mut [u8]) -> Result<()>,
     disk_size: u64,
     sector_sizes: &[u32],
