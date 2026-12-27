@@ -209,6 +209,8 @@ pub(crate) enum Cmd {
     Report(crate::report::ReportArgs),
     /// Serve a disk, partition, raw image, or container strictly read-only over HTTP/1.1 byte ranges.
     Serve(crate::serve::ServeArgs),
+    /// Inspect or safely repair UEFI/BIOS bootloaders, Windows BCD, Linux loader/fstab UUIDs, and MBR flags (dry-run by default).
+    Boot(crate::boot::BootArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]
@@ -869,6 +871,14 @@ const HELP: &[ManualEntry] = &[
         "--source disk.img --bind 127.0.0.1:8787 --read-only",
         "--source disk.img --bind 127.0.0.1:0 --token-file token.txt --json",
         "--source disk.img --bind 0.0.0.0:8787 --token-file token.txt"
+    ),
+    entry!(
+        "boot",
+        "Diagnoses and safely repairs mount-free UEFI/BIOS boot issues across Windows (ESP + BCD regf hive) and Linux (ESP + systemd-boot + GRUB + /etc/fstab UUID/PARTUUID mismatches + MBR boot flags). `boot check` is strictly read-only and permitted in --agent mode (supports raw images and read-only containers). `boot repair` defaults to --dry-run (0 bytes written), saves a .nfpart backup before in-place writes, writes strictly to disk without notifying the OS kernel (kernel_notified: false), requires BOTH --allow-write and --i-understand-this-erases <EXACT_SOURCE> (or --out-image NEW_FILE), refuses mounted/system disks and --agent writes (exit 22), and refuses container repair (READONLY_CONTAINER, exit 20).",
+        "safety",
+        "check --source disk.img --json",
+        "repair --source disk.img --dry-run",
+        "repair --source disk.img --out-image repaired.img --json"
     ),
 ];
 

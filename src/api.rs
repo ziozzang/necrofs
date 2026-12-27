@@ -1974,3 +1974,11 @@ pub mod carve {
 pub mod report {
     pub use crate::report::{ReportFormat, ReportOptions, ReportSummary, generate_report};
 }
+
+/// Mount-free UEFI/BIOS boot diagnostics and safe offline repair planning.
+pub mod boot {
+    pub use crate::boot::{
+        BootIssue, BootPartitionInfo, BootRepairAction, BootRepairOutcome, BootRepairPlan,
+        BootReport, BootSeverity, BootloaderEntry, check_boot, plan_boot_repair,
+    };
+}

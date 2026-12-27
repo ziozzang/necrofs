@@ -549,6 +549,7 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
         Cmd::Carve(args) => crate::forensics::carve_uni::run(args, output),
         Cmd::Report(args) => crate::report::run(args, output),
         Cmd::Serve(args) => crate::serve::run(args, output),
+        Cmd::Boot(args) => crate::boot::run(args, output),
     }
 }
 

@@ -33,6 +33,7 @@
 mod agent;
 pub mod api;
 pub mod artifacts;
+pub mod boot;
 mod catalog;
 pub mod check;
 mod cli;
