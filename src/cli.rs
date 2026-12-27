@@ -219,6 +219,8 @@ pub(crate) enum Cmd {
     Boot(crate::boot::BootArgs),
     /// Inspect, safely apply, or roll back NFOVL001 Copy-on-Write shadow repair overlays.
     Overlay(crate::overlay::OverlayArgs),
+    /// Render a Norton Disk Doctor-style 2D visual sector map and optional Hex+ASCII sector dump (strictly read-only).
+    Map(crate::sectormap::MapArgs),
 }
 
 #[cfg_attr(feature = "cli", derive(clap::Args))]

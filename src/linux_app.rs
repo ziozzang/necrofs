@@ -564,6 +564,7 @@ fn execute(cmd: Cmd, #[cfg(feature = "tui")] lang: &str, output: Output) -> Resu
         Cmd::Serve(args) => crate::serve::run(args, output),
         Cmd::Boot(args) => crate::boot::run(args, output),
         Cmd::Overlay(args) => crate::overlay::run(args, output),
+        Cmd::Map(args) => crate::sectormap::run(args, output),
     }
 }
 

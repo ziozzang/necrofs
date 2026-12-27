@@ -5,11 +5,12 @@ source: src/tui/tests.rs
  T╔═══════════════════════════════╗an image file.
 ╔═║ Choose target               c ║════╗╔═══════ Recover to: /recovery ════════╗
 ║ ║ Partition editor            p ║ate ║║ ..                                 up║
-║ ║ Disk health                 h ║rif ║║                                      ║
-║ ║ Check integrity             k ║rt  ║║                                      ║
-║ ║ Image or clone              g ║rif ║║                                      ║
-║ ║ Unlock encrypted volume     U ║ros ║║                                      ║
-║ ║ Diff against image          D ║ver ║║                                      ║
+║ ║ Disk sector map             M ║rif ║║                                      ║
+║ ║ Disk health                 h ║rt  ║║                                      ║
+║ ║ Check integrity             k ║rif ║║                                      ║
+║ ║ Image or clone              g ║ros ║║                                      ║
+║ ║ Unlock encrypted volume     U ║ver ║║                                      ║
+║ ║ Diff against image          D ║    ║║                                      ║
 ║ ║ Forensic artifacts          A ║    ║║                                      ║
 ╟─║ Scan                       F2 ║────╢╟──────────────────────────────────────╢
 ║ ║ Recover                    F5 ║    ║║ F5 creates a new folder here         ║

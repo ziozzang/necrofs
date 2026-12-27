@@ -2064,3 +2064,11 @@ pub mod overlay {
         crate::overlay::rollback_overlay(source_path.as_ref(), backup_path.as_ref(), opts)
     }
 }
+
+/// Norton Disk Doctor (NDD)-style 2D visual sector map and read-only Hex+ASCII sector inspector.
+pub mod sectormap {
+    pub use crate::sectormap::{
+        CellKind, HexDump, HexRow, KindSummary, SectorCell, SectorMapOptions, SectorMapReport,
+        SectorMapSummary, build_sector_map, read_sector_hex,
+    };
+}

@@ -73,6 +73,7 @@ pub mod report;
 pub(crate) mod rescue;
 mod safety;
 mod schema;
+pub(crate) mod sectormap;
 mod serve;
 pub mod smart;
 #[cfg(feature = "tui")]

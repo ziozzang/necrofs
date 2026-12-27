@@ -1370,6 +1370,23 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "Zone.Identifier（下载来源标记）",
     ),
     ("macOS com.apple.quarantine", "macOS com.apple.quarantine"),
+    ("Disk sector map", "磁盘扇区图"),
+    ("Cannot open sector map", "无法打开扇区图"),
+    ("Meta", "元数"),
+    ("Jrnl", "日志"),
+    ("Used", "已用"),
+    ("Bad", "坏道"),
+    ("Metadata", "元数据"),
+    ("Journal", "日志"),
+    ("Move", "移动"),
+    ("Zoom", "缩放"),
+    ("Reset", "重置"),
+    ("Hex", "十六进制"),
+    ("Back", "返回"),
+    ("Scroll", "滚动"),
+    ("Sector Hex Viewer", "扇区十六进制查看器"),
+    ("Unreadable sector (I/O error)", "无法读取的扇区 (I/O 错误)"),
+    ("Raw sector data", "原始扇区数据"),
 ];
 
 const HELP: &str = "\

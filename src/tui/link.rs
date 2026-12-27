@@ -100,6 +100,25 @@ pub(super) fn load_part_plan(path: &Path) -> Result<crate::part::PartPlan> {
     crate::part::PartPlan::load(path)
 }
 
+/// Open a strictly read-only [`BlockReader`] for the TUI sector map, optionally narrowed to a
+/// partition/region byte range and/or layered through already-entered unlock credentials.
+pub(super) fn open_sector_reader(
+    path: &Path,
+    range: Option<(u64, u64)>,
+    unlock: Option<&crate::disk::volmgr::UnlockOptions>,
+) -> Result<std::sync::Arc<crate::BlockReader>> {
+    let (_source, mut reader) = crate::disk::Selection::open_all(path)?;
+    if let Some((start, len)) = range {
+        reader.narrow(start, len)?;
+    }
+    let reader = if let Some(u) = unlock {
+        crate::disk::volmgr::try_open_layers(reader, u)?
+    } else {
+        reader
+    };
+    Ok(std::sync::Arc::new(reader))
+}
+
 /// Ask the engine whether a range is free to scan, looking at every use of the whole disk.
 fn allowed(disk: &Path, range: Range) -> Result<()> {
     let mut source = Source::resolve(disk)?;
