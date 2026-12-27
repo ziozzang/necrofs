@@ -162,6 +162,64 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Full scan needed", "전체 검사가 필요합니다"),
     ("Git/Vim trace", "Git·Vim 흔적"),
     ("FAT/exFAT directory entry", "FAT·exFAT 디렉터리 항목"),
+    ("NTFS MFT record", "NTFS MFT 기록"),
+    ("Read MFT records", "MFT 기록 읽기"),
+    ("Check deleted MFT records", "지워진 MFT 기록 검사"),
+    (
+        "Payload bytes are stored directly inside the MFT record.",
+        "파일 내용이 MFT 기록 안에 바로 들어 있습니다.",
+    ),
+    (
+        "The runlist is intact and corroborated by $UsnJrnl or $LogFile.",
+        "데이터 구간 목록이 온전하고 $UsnJrnl 또는 $LogFile 기록과 맞습니다.",
+    ),
+    (
+        "Only the MFT runlist survived without $UsnJrnl or $LogFile corroboration.",
+        "$UsnJrnl·$LogFile 뒷받침 없이 MFT 구간 목록만 남아 있습니다.",
+    ),
+    (
+        "NTFS candidates are reported honestly with their evidence and are never marked Ext-verified.",
+        "NTFS 후보는 근거를 그대로 적으며 Ext 방식 검증됨으로 표시하지 않습니다.",
+    ),
+    (
+        "stored inline inside the MFT record",
+        "MFT 기록 안에 직접 저장됨",
+    ),
+    (
+        "corroborated by $UsnJrnl:$J",
+        "$UsnJrnl:$J 기록으로 뒷받침됨",
+    ),
+    ("referenced by $LogFile", "$LogFile 기록에서 참조됨"),
+    (
+        "MFT LSN predates the oldest $LogFile entry",
+        "MFT LSN이 가장 오래된 $LogFile 기록보다 이전임",
+    ),
+    (
+        "no $UsnJrnl or $LogFile corroboration",
+        "$UsnJrnl·$LogFile 뒷받침 없음",
+    ),
+    ("LZNT1 compressed stream", "LZNT1 압축 스트림"),
+    (
+        "sparse stream with zero-filled holes",
+        "빈 구간이 0인 sparse 스트림",
+    ),
+    (
+        "named Alternate Data Stream",
+        "이름 있는 대체 데이터 스트림(ADS)",
+    ),
+    ("EFS encrypted; key required", "EFS로 암호화됨(키 필요)"),
+    (
+        "parent folder MFT record was reused",
+        "부모 폴더 MFT 기록이 재사용됨",
+    ),
+    (
+        "some $ATTRIBUTE_LIST extents were missing",
+        "일부 $ATTRIBUTE_LIST 확장 기록이 빠짐",
+    ),
+    (
+        "no surviving $FILE_NAME attribute",
+        "남아 있는 $FILE_NAME 속성 없음",
+    ),
     ("Read folders", "폴더 읽기"),
     ("Check deleted files", "지워진 파일 검사"),
     ("Hash the whole source", "원본 전체 해시 계산"),

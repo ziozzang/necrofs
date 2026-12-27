@@ -222,6 +222,17 @@ pub(super) fn open(path: &Path, range: Range) -> Result<Opened> {
             warnings,
         });
     }
+    if crate::fs_ntfs::app::is_ntfs(&reader) {
+        let (block_size, mut warnings) = crate::fs_ntfs::app::opened(&source, &mut reader)?;
+        warnings.extend(source.warnings());
+        if !reader.bad_ranges.is_empty() {
+            warnings.push("BAD_RANGES".into());
+        }
+        return Ok(Opened {
+            block_size,
+            warnings,
+        });
+    }
     let e = Evidence::open(source, reader)?;
     let mut warnings: Vec<String> = e.fs.warnings().into_iter().map(Into::into).collect();
     warnings.extend(e.source.warnings());
@@ -271,6 +282,26 @@ pub(super) fn scan(
             });
         }
         let full = crate::fs_fat::app::inventory(&options, false, progress, (source, reader))?;
+        return Ok(Scanned {
+            rows: full.view.rows,
+            warnings: full.view.warnings,
+            trace: Trace::default(),
+            resumed: false,
+            limits: Vec::new(),
+        });
+    }
+    if crate::fs_ntfs::app::is_ntfs(&reader) {
+        if depth == Depth::Quick {
+            let (rows, warnings) = crate::fs_ntfs::app::quick_rows(&source, &mut reader, progress)?;
+            return Ok(Scanned {
+                rows,
+                warnings,
+                trace: Trace::default(),
+                resumed: false,
+                limits: Vec::new(),
+            });
+        }
+        let full = crate::fs_ntfs::app::inventory(&options, false, progress, (source, reader))?;
         return Ok(Scanned {
             rows: full.view.rows,
             warnings: full.view.warnings,
@@ -332,6 +363,9 @@ pub(super) fn stream(
     let (source, mut reader) = selection(range).open(path)?;
     if crate::fs_fat::app::is_fat(&reader) {
         return crate::fs_fat::app::stream(&mut reader, event, &mut progress.watch(out), progress);
+    }
+    if crate::fs_ntfs::app::is_ntfs(&reader) {
+        return crate::fs_ntfs::app::stream(&mut reader, event, &mut progress.watch(out), progress);
     }
     let mut e = Evidence::open(source, reader)?;
     let mut recovery = Recovery::for_dump(&mut e.reader, &e.fs, progress)?;

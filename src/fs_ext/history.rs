@@ -61,6 +61,8 @@ pub(crate) enum Engine {
     Auxiliary,
     /// A surviving FAT or exFAT directory entry (crate::fs_fat). No journal is involved.
     Directory,
+    /// An NTFS MFT record (crate::fs_ntfs), optionally corroborated by $UsnJrnl or $LogFile.
+    Mft,
 }
 
 #[derive(Clone, Serialize, serde::Deserialize)]

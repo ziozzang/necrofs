@@ -55,7 +55,9 @@ pub enum FsKind {
     Encrypted,
     /// FAT12, FAT16, FAT32 or exFAT with a usable boot sector (read by crate::fs_fat).
     Fat(crate::fs_fat::Kind),
-    /// Recognized, but not readable here (for example "ntfs" or "swap").
+    /// NTFS with a usable primary or backup boot sector (read by crate::fs_ntfs).
+    Ntfs,
+    /// Recognized, but not readable here (for example "xfs" or "swap").
     Other(&'static str),
     Unknown,
 }
@@ -71,6 +73,7 @@ impl FsKind {
             Self::Raid => "raid",
             Self::Encrypted => "encrypted",
             Self::Fat(kind) => kind.name(),
+            Self::Ntfs => "ntfs",
             Self::Other(name) => name,
             Self::Unknown => "unknown",
         }
@@ -78,7 +81,10 @@ impl FsKind {
 
     /// True when the recovery engines can read this content today.
     pub fn readable(self) -> bool {
-        matches!(self, Self::Ext2 | Self::Ext3 | Self::Ext4 | Self::Fat(_))
+        matches!(
+            self,
+            Self::Ext2 | Self::Ext3 | Self::Ext4 | Self::Fat(_) | Self::Ntfs
+        )
     }
 }
 
@@ -293,6 +299,10 @@ pub fn layout<R: ReadAt + ?Sized>(
     if tabled && matches!(whole.fs, FsKind::Fat(_)) {
         ctx.note(
             "WHOLE_DISK_SIGNATURE a FAT or exFAT boot sector, or its backup copy, sits at the start of the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
+        );
+    } else if tabled && whole.fs == FsKind::Ntfs {
+        ctx.note(
+            "WHOLE_DISK_SIGNATURE an NTFS boot sector, or its backup copy, sits on the disk although a partition table exists. The disk may once have been formatted without partitions. Both readings are listed.".into(),
         );
     } else if tabled && whole.fs.readable() {
         ctx.note(

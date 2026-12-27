@@ -215,6 +215,8 @@ pub(super) fn describe(
     names(&mut r, found, row, l);
     if e.evidence.engine == Engine::Directory {
         directory_entry(&mut r, e, l);
+    } else if e.evidence.engine == Engine::Mft {
+        ntfs_entry(&mut r, e, l);
     }
     damage(&mut r, found, row, block_size, l);
 
@@ -347,6 +349,62 @@ fn directory_entry(r: &mut Report, e: &crate::fs_ext::history::Event, l: Lang) {
     }
 }
 
+/// NTFS: what the surviving MFT record, `$UsnJrnl:$J`, and `$LogFile` show.
+fn ntfs_entry(r: &mut Report, e: &crate::fs_ext::history::Event, l: Lang) {
+    r.heading(l.t("■ How the file was found"));
+    let (tone, summary) = match e.evidence.confidence.as_str() {
+        "MFT_RESIDENT" => (
+            Tone::Good,
+            l.t("Payload bytes are stored directly inside the MFT record."),
+        ),
+        "RECORDED_RUN" => (
+            Tone::Plain,
+            l.t("The runlist is intact and corroborated by $UsnJrnl or $LogFile."),
+        ),
+        _ => (
+            Tone::Bad,
+            l.t("Only the MFT runlist survived without $UsnJrnl or $LogFile corroboration."),
+        ),
+    };
+    r.add(tone, summary);
+    r.add(
+        Tone::Plain,
+        l.t("NTFS candidates are reported honestly with their evidence and are never marked Ext-verified."),
+    );
+    for flag in &e.evidence.flags {
+        let text = match flag.as_str() {
+            "RESIDENT_DATA" => l.t("stored inline inside the MFT record"),
+            "USN_CORROBORATED" => l.t("corroborated by $UsnJrnl:$J"),
+            "LOGFILE_CORROBORATED" => l.t("referenced by $LogFile"),
+            "JOURNAL_WRAPPED" => l.t("MFT LSN predates the oldest $LogFile entry"),
+            "UNCORROBORATED_RUN" => l.t("no $UsnJrnl or $LogFile corroboration"),
+            "COMPRESSED_LZNT1" => l.t("LZNT1 compressed stream"),
+            "SPARSE" => l.t("sparse stream with zero-filled holes"),
+            "ALTERNATE_DATA_STREAM" => l.t("named Alternate Data Stream"),
+            "EFS_ENCRYPTED" => l.t("EFS encrypted; key required"),
+            "PARENT_REUSED" => l.t("parent folder MFT record was reused"),
+            "ATTR_LIST_INCOMPLETE" => l.t("some $ATTRIBUTE_LIST extents were missing"),
+            "MISSING_FILE_NAME" => l.t("no surviving $FILE_NAME attribute"),
+            "IN_DELETED_FOLDER" => l.t("listed in a deleted folder"),
+            "REUSED_BY_LIVE_FILE" => l.t("some clusters now belong to a live file"),
+            "CLUSTERS_IN_USE" => l.t("some clusters are marked in use"),
+            "RUN_PAST_VOLUME_END" => l.t("the clusters run past the end of the volume"),
+            "LOW_CONFIDENCE" | "ENCRYPT" => continue,
+            other => other,
+        };
+        r.add(Tone::Plain, &format!("· {}", text::show(text.as_bytes())));
+    }
+    if !e.evidence.reused_by.is_empty() {
+        r.add(Tone::Bad, l.t("Now used by:"));
+        for path in e.evidence.reused_by.iter().take(MOST) {
+            r.add(Tone::Bad, &format!("  {}", text::name(path)));
+        }
+    }
+    for detail in e.evidence.details.iter().take(MOST) {
+        r.add(Tone::Plain, &text::show(detail.as_bytes()));
+    }
+}
+
 fn damage(r: &mut Report, found: &Findings, row: usize, block_size: u64, l: Lang) {
     let c = &found.rows[row];
     let holes = holes(c, block_size);
@@ -383,7 +441,7 @@ fn damage(r: &mut Report, found: &Findings, row: usize, block_size: u64, l: Lang
     let runs = &c.event.runs;
     r.heading(&format!(
         "{} ({})",
-        if c.event.evidence.engine == Engine::Directory {
+        if matches!(c.event.evidence.engine, Engine::Directory | Engine::Mft) {
             l.t("■ Location: file cluster → disk cluster")
         } else {
             l.t("■ Location: file block → disk block")

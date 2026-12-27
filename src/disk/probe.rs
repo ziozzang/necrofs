@@ -159,6 +159,9 @@ pub(super) fn boot_sector(first: &[u8]) -> Option<&'static str> {
     if let Some((fat, _)) = crate::fs_fat::probe(first) {
         return Some(fat.name());
     }
+    if crate::fs_ntfs::probe(first).is_some() {
+        return Some("ntfs");
+    }
     OTHERS
         .iter()
         .filter(|(at, _, _)| *at < 512)
@@ -224,6 +227,16 @@ pub(super) fn kind<R: ReadAt + ?Sized>(
     }
     if let Some((fat, label)) = crate::fs_fat::probe_head(&head) {
         return (FsKind::Fat(fat), label, None);
+    }
+    if crate::fs_ntfs::probe(&head).is_some()
+        || crate::fs_ntfs::probe_backup_at(len, |at, buf| {
+            ctx.read(start.saturating_add(at), buf.len()).map(|bytes| {
+                buf.copy_from_slice(&bytes);
+            })
+        })
+        .is_some()
+    {
+        return (FsKind::Ntfs, None, None);
     }
     if let Some((_, _, name)) = OTHERS
         .iter()

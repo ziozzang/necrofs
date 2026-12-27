@@ -165,6 +165,7 @@ impl Lang {
             Engine::Carve => self.t("free space contents"),
             Engine::Auxiliary => self.t("Git/Vim trace"),
             Engine::Directory => self.t("FAT/exFAT directory entry"),
+            Engine::Mft => self.t("NTFS MFT record"),
         }
     }
 
@@ -180,6 +181,8 @@ impl Lang {
             "superblock_search" => self.t("Search the disk for ext"),
             "fat_directories" => self.t("Read folders"),
             "fat_candidates" => self.t("Check deleted files"),
+            "ntfs_mft" => self.t("Read MFT records"),
+            "ntfs_candidates" => self.t("Check deleted MFT records"),
             "dump_files" => self.t("Write recovered files"),
             "verify_files" => self.t("Read back and verify"),
             other => other,

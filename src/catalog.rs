@@ -193,6 +193,7 @@ pub(crate) fn save(
                     crate::fs_ext::history::Engine::Carve => "carve",
                     crate::fs_ext::history::Engine::Auxiliary => "auxiliary",
                     crate::fs_ext::history::Engine::Directory => "directory",
+                    crate::fs_ext::history::Engine::Mft => "mft",
                 },
                 e.status,
                 e.uid,
